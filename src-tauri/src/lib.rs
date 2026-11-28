@@ -16,6 +16,7 @@ mod audiodetect;
 mod bar;
 mod camrec;
 mod clientpower;
+mod fpsmeter;
 mod capture;
 mod chatlog;
 mod clientbar;
@@ -505,6 +506,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             camrec::camrec_start,
             clientpower::client_power_get,
             clientpower::client_power_set,
+            clientpower::client_power_try,
+            clientpower::client_power_readings,
+            clientpower::client_power_results,
+            clientpower::client_power_note,
             camrec::camrec_stop,
             camrec::camrec_status,
             previews::preview_clients,

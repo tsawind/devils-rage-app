@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client power tests</title>
+<style>
+  :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92; --red:#a8181f; --red-hi:#d6242c; --ok:#7fd67f; --warn:#e8c25a; --bad:#ff6b6b; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; user-select: none; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header .logo { border: 2px solid #ff40aa; border-radius: 8px; padding: 1px 8px; color: #ff40aa; font-weight: 700; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .grow { flex: 1; }
+  button { font: inherit; cursor: pointer; }
+  .back { background: none; border: 0; color: var(--muted); }
+  .back:hover { color: var(--text); }
+  main { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+  .note { color: var(--muted); font-size: 13px; margin: 0; }
+  ol.steps { margin: 4px 0 0; padding-left: 20px; }
+  ol.steps li { margin: 2px 0; }
+  .stats { display: flex; gap: 22px; flex-wrap: wrap; }
+  .stat b { display: block; font-size: 20px; font-weight: 600; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0; }
+  select, input[type=number], input[type=text] { background: #0d0d10; border: 1px solid var(--line); border-radius: 5px; color: var(--text); padding: 3px 6px; font: inherit; }
+  input[type=number] { width: 72px; }
+  input[type=text] { width: 320px; }
+  .btn { border: 1px solid var(--line); border-radius: 7px; background: #121216; color: var(--text); padding: 4px 12px; }
+  .btn:hover { border-color: var(--red-hi); }
+  .btn.on { border-color: #ff40aa; color: #ff40aa; }
+  .btn.ok { border-color: #2f5f2f; } .btn.ok:hover { border-color: var(--ok); }
+  .btn.warn { border-color: #6a5a24; } .btn.warn:hover { border-color: var(--warn); }
+  .btn.bad { border-color: #6a2424; } .btn.bad:hover { border-color: var(--bad); }
+  .quick { display: flex; flex-wrap: wrap; gap: 6px; }
+  .badge { font-size: 12px; border: 1px solid #ff40aa; color: #ff40aa; border-radius: 6px; padding: 0 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+  td { padding: 3px 6px; border-bottom: 1px solid #1d1d22; white-space: nowrap; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
+  .st-front { color: var(--ok); } .st-previous { color: #9fd0ff; } .st-loading { color: var(--warn); } .st-parked { color: var(--muted); }
+  .s-clean { color: var(--ok); } .s-some { color: var(--warn); } .s-bad { color: var(--bad); }
+  .status { color: var(--muted); font-size: 13px; min-height: 1.4em; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">DP</span>
+  <h1>Client power tests</h1>
+  <span class="badge" id="testing" hidden>testing</span>
+  <span class="grow"></span>
+  <button class="back" id="home">← Peepshow</button>
+</header>
+<main>
+  <div class="card">
+    <h2>How to test</h2>
+    <ol class="steps">
+      <li>Open the clients you want to test with (for example all of DailyLogin) and let them finish loading.</li>
+      <li>Click one client so it's in front, then come back to this page. That client and the one before it run at full speed; the rest are “parked”.</li>
+      <li>Pick a test below. Wait about 15 seconds and listen to the clients' sound.</li>
+      <li>Press <b>Clean</b>, <b>Some stutter</b> or <b>Bad stutter</b>. The result is saved with the CPU, memory and frame numbers at that moment.</li>
+      <li>Go down the list of tests. When done, press <b>Back to the saved setting</b>, or <b>Use this in Peepshow</b> for the one you like.</li>
+    </ol>
+    <p class="note" style="margin-top:6px">Leaving this page puts the saved setting back by itself. Nothing inside EVE is changed: this is Windows' own control over each client's CPU, priority and threads, and frames are only counted, never read.</p>
+  </div>
+
+  <div class="card">
+    <div class="stats">
+      <div class="stat"><b id="sPc">–</b><span>whole PC CPU</span></div>
+      <div class="stat"><b id="sRam">–</b><span>RAM in use</span></div>
+      <div class="stat"><b id="sParked">–</b><span>parked clients' CPU (together)</span></div>
+      <div class="stat"><b id="sFront">–</b><span>client in front: CPU</span></div>
+      <div class="stat"><b id="sFps">–</b><span>parked clients: frames a second (average)</span></div>
+    </div>
+    <p class="note" style="margin-top:6px">Parked clients get: <b id="sRule">–</b></p>
+  </div>
+
+  <div class="cols">
+    <div class="card">
+      <h2>Try on the parked clients</h2>
+      <div class="quick" id="quick"></div>
+      <div class="row" style="margin-top:10px">
+        Way
+        <select id="method">
+          <option value="none">Priority only (no limit)</option>
+          <option value="cap">Hard CPU cap</option>
+          <option value="share">Smallest share when the PC is busy (no cap)</option>
+          <option value="cores">Only a few CPU threads</option>
+          <option value="fps">Frame-rate limit (ours)</option>
+        </select>
+        <span id="fCap">Cap <input type="number" id="cap" min="0.2" max="100" step="0.1" value="4">%</span>
+        <span id="fWeight">Share <input type="number" id="weight" min="1" max="9" step="1" value="1"> of 9</span>
+        <span id="fCores">Threads <input type="number" id="cores" min="1" max="64" step="1" value="2"> of <span id="threads">?</span></span>
+        <span id="fFps"><input type="number" id="fps" min="1" max="120" step="1" value="5"> frames a second</span>
+      </div>
+      <div class="row">
+        Priority <select id="priority"><option value="normal">Normal</option><option value="below" selected>Below normal</option><option value="idle">Low (idle)</option></select>
+        <label><input type="checkbox" id="eco" checked> Windows' efficiency mode</label>
+      </div>
+      <div class="row">
+        <button class="btn" id="try">Try it</button>
+        <button class="btn" id="full">Full speed for all</button>
+        <button class="btn" id="stop">Back to the saved setting</button>
+        <button class="btn" id="use">Use this in Peepshow</button>
+      </div>
+      <div class="status" id="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>How did the sound sound?</h2>
+      <div class="row">
+        <button class="btn ok" data-sound="clean">Clean</button>
+        <button class="btn warn" data-sound="some stutter">Some stutter</button>
+        <button class="btn bad" data-sound="bad stutter">Bad stutter</button>
+      </div>
+      <div class="row"><input type="text" id="noteText" maxlength="300" placeholder="Anything else (optional): lag when switching, fps in front…"></div>
+      <p class="note">Each press saves what's being tried and the numbers above. Claude can read the results in Peepshow's log.</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Clients <label class="note" style="font-weight:400;margin-left:10px"><input type="checkbox" id="countFrames" checked> Count frames</label></h2>
+    <table>
+      <thead><tr><th>Client</th><th>State</th><th class="n">CPU</th><th class="n">Memory (RAM)</th><th class="n">Memory (own)</th><th class="n">Frames a second</th><th class="n">Cap now</th></tr></thead>
+      <tbody id="clients"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Results</h2>
+    <table>
+      <thead><tr><th>Time</th><th>Tried</th><th>Sound</th><th class="n">Parked</th><th class="n">Parked CPU</th><th class="n">Parked fps</th><th class="n">Front CPU</th><th class="n">PC CPU</th><th class="n">RAM</th><th>Note</th></tr></thead>
+      <tbody id="results"></tbody>
+    </table>
+  </div>
+</main>
+<script>
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  const pct = (v) => (v == null ? "–" : (v < 10 ? v.toFixed(1) : v.toFixed(0)) + "%");
+  const mb = (v) => (v >= 1024 ? (v / 1024).toFixed(1) + " GB" : v + " MB");
+  const status = (t) => { $("status").textContent = t || ""; };
+
+  // The tests to go through, in order.
+  const TESTS = [
+    { label: "Full speed", rule: null },
+    { label: "Cap 10%", rule: { method: "cap", cap: 1000 } },
+    { label: "Cap 4%", rule: { method: "cap", cap: 400 } },
+    { label: "Cap 1.5%", rule: { method: "cap", cap: 150 } },
+    { label: "Share 1/9", rule: { method: "share", weight: 1 } },
+    { label: "4 threads", rule: { method: "cores", cores: 4 } },
+    { label: "2 threads", rule: { method: "cores", cores: 2 } },
+    { label: "1 thread", rule: { method: "cores", cores: 1 } },
+    { label: "15 fps", rule: { method: "fps", fps: 15 } },
+    { label: "10 fps", rule: { method: "fps", fps: 10 } },
+    { label: "5 fps", rule: { method: "fps", fps: 5 } },
+    { label: "2 fps", rule: { method: "fps", fps: 2 } },
+  ];
+  const full = (r) => r && Object.assign({ method: "none", cap: 400, weight: 1, cores: 2, fps: 5, priority: "below", eco: true }, r);
+
+  function fromForm() {
+    const m = $("method").value;
+    return { method: m, cap: Math.round(Number($("cap").value) * 100), weight: Number($("weight").value), cores: Number($("cores").value), fps: Number($("fps").value), priority: $("priority").value, eco: $("eco").checked };
+  }
+  function toForm(r) {
+    if (!r) return;
+    $("method").value = r.method; $("cap").value = (r.cap / 100).toString(); $("weight").value = r.weight; $("cores").value = r.cores; $("fps").value = r.fps;
+    $("priority").value = r.priority; $("eco").checked = !!r.eco; showFields();
+  }
+  function showFields() {
+    const m = $("method").value;
+    $("fCap").hidden = m !== "cap"; $("fWeight").hidden = m !== "share"; $("fCores").hidden = m !== "cores"; $("fFps").hidden = m !== "fps";
+  }
+  $("method").addEventListener("change", showFields);
+
+  let current = null;
+  async function tryRule(rule, label) {
+    current = rule;
+    await invoke("client_power_try", { rule, stop: false }).catch(e => status(String(e)));
+    document.querySelectorAll("#quick .btn").forEach(b => b.classList.toggle("on", b.textContent === label));
+    status(`Trying ${label}. Wait about 15 seconds, listen, then say how the sound was.`);
+  }
+  TESTS.forEach(t => {
+    const b = el("button", "btn", t.label);
+    b.addEventListener("click", () => { const r = full(t.rule); toForm(r); tryRule(r, t.label); });
+    $("quick").append(b);
+  });
+  $("try").addEventListener("click", () => { const r = fromForm(); tryRule(r, "your setting"); });
+  $("full").addEventListener("click", () => tryRule(null, "Full speed"));
+  $("stop").addEventListener("click", async () => {
+    current = null;
+    await invoke("client_power_try", { rule: null, stop: true }).catch(() => {});
+    document.querySelectorAll("#quick .btn").forEach(b => b.classList.remove("on"));
+    status("Back to the setting saved in Peepshow.");
+  });
+  $("use").addEventListener("click", async () => {
+    const rule = fromForm();
+    try {
+      const p = await invoke("client_power_get");
+      await invoke("client_power_set", { power: { level: "custom", trim: !!p.trim, custom: rule } });
+      await invoke("client_power_try", { rule: null, stop: true });
+      status("Saved: Peepshow's “Clients you're not looking at” now uses this (Custom).");
+    } catch (e) { status(String(e)); }
+  });
+
+  document.querySelectorAll("[data-sound]").forEach(b => b.addEventListener("click", async () => {
+    try {
+      const all = await invoke("client_power_note", { sound: b.dataset.sound, note: $("noteText").value.trim() || null });
+      $("noteText").value = "";
+      showResults(all);
+      status(`Saved: ${b.dataset.sound}. Next test?`);
+    } catch (e) { status(String(e)); }
+  }));
+
+  function showResults(all) {
+    const body = $("results"); body.innerHTML = "";
+    [...all].reverse().forEach(r => {
+      const tr = el("tr");
+      const t = new Date(r.at * 1000);
+      tr.append(el("td", null, t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), el("td", null, r.rule));
+      tr.append(el("td", r.sound === "clean" ? "s-clean" : r.sound === "bad stutter" ? "s-bad" : "s-some", r.sound));
+      tr.append(el("td", "n", String(r.parked)), el("td", "n", pct(r.parkedCpu)), el("td", "n", r.parkedFps == null ? "–" : r.parkedFps.toFixed(1)), el("td", "n", pct(r.frontCpu)), el("td", "n", pct(r.pcCpu)), el("td", "n", mb(r.ramUsedMb)), el("td", null, r.note || ""));
+      body.append(tr);
+    });
+  }
+  invoke("client_power_results").then(showResults).catch(() => {});
+
+  const STATE = { front: "in front", previous: "before it", loading: "loading (first minute)", parked: "parked" };
+  async function refresh() {
+    let r;
+    try { r = await invoke("client_power_readings", { countFrames: $("countFrames").checked }); } catch (e) { return; }
+    $("threads").textContent = r.threads || "?";
+    $("testing").hidden = !r.testing;
+    $("sPc").textContent = pct(r.pcCpu);
+    $("sRam").textContent = r.ramTotalMb ? `${mb(r.ramUsedMb)} of ${mb(r.ramTotalMb)}` : "–";
+    $("sRule").textContent = r.rule;
+    const parked = r.clients.filter(c => c.state === "parked");
+    $("sParked").textContent = `${pct(parked.reduce((a, c) => a + c.cpu, 0))} (${parked.length})`;
+    $("sFront").textContent = pct(r.clients.filter(c => c.state === "front").reduce((a, c) => a + c.cpu, 0));
+    const fps = parked.map(c => c.fps).filter(f => f != null);
+    $("sFps").textContent = fps.length ? (fps.reduce((a, f) => a + f, 0) / fps.length).toFixed(1) : "–";
+    const body = $("clients"); body.innerHTML = "";
+    const order = { front: 0, previous: 1, loading: 2, parked: 3 };
+    [...r.clients].sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name, undefined, { numeric: true })).forEach(c => {
+      const tr = el("tr");
+      tr.append(el("td", null, c.name), el("td", "st-" + c.state, STATE[c.state] || c.state), el("td", "n", pct(c.cpu)), el("td", "n", mb(c.memoryMb)), el("td", "n", mb(c.commitMb)), el("td", "n", c.fps == null ? "–" : c.fps.toFixed(0)), el("td", "n", c.cap == null ? "" : c.cap.toFixed(2) + "%"));
+      body.append(tr);
+    });
+    const tot = el("tr", "total");
+    tot.append(el("td", null, `All ${r.clients.length}`), el("td"), el("td", "n", pct(r.clients.reduce((a, c) => a + c.cpu, 0))), el("td", "n", mb(r.clients.reduce((a, c) => a + c.memoryMb, 0))), el("td", "n", mb(r.clients.reduce((a, c) => a + c.commitMb, 0))), el("td"), el("td"));
+    body.append(tot);
+  }
+  refresh();
+  setInterval(refresh, 1000);
+  showFields();
+
+  $("home").addEventListener("click", () => { location.href = "peepshow.html"; });
+  window.addEventListener("beforeunload", () => { invoke("client_power_try", { rule: null, stop: true }).catch(() => {}); });
+</script>
+</body>
+</html>
