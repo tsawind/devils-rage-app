@@ -320,6 +320,18 @@ fn visible_titled_windows() -> Vec<(String, isize)> {
     windows
 }
 
+/// 28 Nov: a client's own window, not a message box it shows (EVE's "connection lost" box is
+/// titled "EVE" too: 29 of them were taken for new login screens, Login 34–62).
+#[cfg(windows)]
+fn is_client_window(handle: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, GW_OWNER};
+    let mut class = [0u16; 64];
+    // SAFETY: plain queries on a window handle EnumWindows gave us, into a stack buffer.
+    let (owner, n) = unsafe { (GetWindow(handle as _, GW_OWNER), GetClassNameW(handle as _, class.as_mut_ptr(), class.len() as i32)) };
+    let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+    owner.is_null() && class != "#32770"
+}
+
 /// Cameras: each EVE client's window handle with its character, so the share page can tell
 /// which client a shared window is (the browser names a shared window "window:<handle>:0").
 #[cfg(windows)]
@@ -335,7 +347,7 @@ pub fn open_eve_windows() -> Vec<(String, isize)> {
 pub fn open_login_windows() -> Vec<isize> {
     let mut handles: Vec<isize> = visible_titled_windows()
         .into_iter()
-        .filter(|(title, _)| title.trim() == "EVE")
+        .filter(|(title, handle)| title.trim() == "EVE" && is_client_window(*handle))
         .map(|(_, handle)| handle)
         .collect();
     handles.sort_unstable();
