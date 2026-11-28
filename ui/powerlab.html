@@ -243,7 +243,7 @@
   }
   invoke("client_power_results").then(showResults).catch(() => {});
 
-  const STATE = { front: "in front", previous: "before it", loading: "loading (boosted)", waiting: "waiting to load", awake: "awake (cycling)", visible: "on screen", parked: "parked" };
+  const STATE = { front: "in front", previous: "before it", loading: "loading (boosted)", waiting: "waiting to load (paused)", awake: "awake (cycling)", visible: "on screen", parked: "parked" };
   async function refresh() {
     let r;
     try { r = await invoke("client_power_readings", { countFrames: $("countFrames").checked }); } catch (e) { return; }

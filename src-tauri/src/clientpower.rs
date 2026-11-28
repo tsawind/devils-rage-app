@@ -130,9 +130,9 @@ pub struct Power {
     #[serde(default = "yes")]
     pub visible: bool,
     /// 28 Nov: launching mode: when many clients start at once, they take turns loading at full
-    /// speed, as many at once as the free memory allows; the rest wait on one thread at low
-    /// priority. (dev.309 paused them instead: Windows then called them "Not Responding" and
-    /// covered them with ghost windows, and the queue was slower than letting them load.)
+    /// speed, as many at once as the free memory allows; the rest wait paused (Windows' suspend,
+    /// as in Task Manager), their memory handed back. (dev.310 let them run slowly instead: they
+    /// filled the memory to 99% and only one could load at a time.)
     #[serde(default = "yes")]
     pub launching: bool,
 }
@@ -424,6 +424,9 @@ fn awake_now() -> Vec<u32> {
     map.keys().copied().collect()
 }
 
+/// The longest a client waits paused for its turn.
+const PAUSE_AT_MOST: Duration = Duration::from_secs(240);
+
 /// Memory a client needs while it loads (Tsa's PC, 28 Nov: about 1–1.5 GB each).
 const LOAD_MB: u32 = 1300;
 /// Memory kept free for Windows and everything else.
@@ -484,6 +487,10 @@ pub fn start(app: &AppHandle) {
             let mut ram_free_mb: u32 = u32::MAX;
             // dev.310: a line in the log every 10 s while clients load (slots, memory).
             let mut last_launch_note = Instant::now();
+            // Clients paused while they wait their turn (pid → since when), and ones that waited
+            // too long (never paused again).
+            let mut paused: HashMap<u32, Instant> = HashMap::new();
+            let mut no_pause: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut loaded: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut boosted: std::collections::HashSet<u32> = std::collections::HashSet::new();
             loop {
@@ -519,6 +526,8 @@ pub fn start(app: &AppHandle) {
                 last_mem.retain(|pid, _| pids.contains(pid));
                 stable_secs.retain(|pid, _| pids.contains(pid));
                 loaded.retain(|pid| pids.contains(pid));
+                paused.retain(|pid, _| pids.contains(pid));
+                no_pause.retain(|pid| pids.contains(pid));
                 boosted.retain(|pid| pids.contains(pid));
                 let second = last_reading.elapsed() >= Duration::from_secs(1);
                 let fps_method = rule.as_ref().is_some_and(|r| r.method == "fps");
@@ -565,12 +574,37 @@ pub fn start(app: &AppHandle) {
                         (*pid, state)
                     })
                     .collect();
+                // Launching mode: a client waiting its turn is paused and its memory handed back;
+                // it's unpaused the moment its turn comes (or after PAUSE_AT_MOST, whatever
+                // happens). Only EVE's own program is ever a client here (see clipboard).
+                for (pid, state) in &states {
+                    let wait = *state == "waiting" && power.launching && rule.is_some() && !no_pause.contains(pid);
+                    match (wait, paused.get(pid).copied()) {
+                        (true, None) => {
+                            imp::pause(*pid, true);
+                            imp::trim(*pid);
+                            paused.insert(*pid, Instant::now());
+                        }
+                        (true, Some(since)) if since.elapsed() > PAUSE_AT_MOST => {
+                            imp::pause(*pid, false);
+                            paused.remove(pid);
+                            no_pause.insert(*pid);
+                            log::info!("client power: client {pid} waited {} minutes paused: running it", PAUSE_AT_MOST.as_secs() / 60);
+                        }
+                        (false, Some(_)) => {
+                            imp::pause(*pid, false);
+                            paused.remove(pid);
+                        }
+                        _ => {}
+                    }
+                }
                 if power.launching && second && !waiting.is_empty() && last_launch_note.elapsed() >= Duration::from_secs(10) {
                     last_launch_note = Instant::now();
                     let loading = states.iter().filter(|(_, s)| *s == "loading").count();
                     log::info!(
-                        "client power: launching: {loading} loading, {} waiting, {} loaded; memory {ram_pct:.0}% used, {:.1} GB free",
+                        "client power: launching: {loading} loading, {} waiting ({} paused), {} loaded; memory {ram_pct:.0}% used, {:.1} GB free",
                         waiting.len() - loading,
+                        paused.len(),
                         pids.len() - waiting.len(),
                         ram_free_mb as f32 / 1024.0
                     );
