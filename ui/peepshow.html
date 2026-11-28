@@ -138,10 +138,10 @@
         <option value="off">Full speed (off)</option>
         <option value="light">Light: up to 10% of the CPU each</option>
         <option value="strong">Strong: up to 4% each</option>
-        <option value="max">Max: up to 1.5% each (login screens, AFK)</option>
+        <option value="max">Max: up to 1.5% each (login runs only: their sound stutters)</option>
       </select></div>
     <label title="Every 2 minutes, parked clients hand their memory back to Windows; it comes back as they need it (a short hitch when you switch to one)"><input type="checkbox" id="cpTrim"> Hand their memory back to Windows</label>
-    <label title="Parked clients are muted (Windows' per-app volume, like the Volume Mixer) and unmuted the moment you switch to them. A capped client's sound cuts in and out."><input type="checkbox" id="cpMute"> Mute them while parked</label>
+    <label title="Only for login runs like DailyLogin: parked clients are muted (Windows' per-app volume, like the Volume Mixer) and unmuted the moment you switch to them. Leave it off while playing so you hear clients being shot at or a hole activating."><input type="checkbox" id="cpMute"> Mute them while parked (login runs only)</label>
     <div class="note">The client in front, the one before it (for the pedal's back-and-forth) and clients in their first minute (still loading) run at full speed. Others get a CPU cap, low priority and Windows' efficiency mode. Turn off NVIDIA's “Background Application Max Frame Rate” for EVE so the two don't fight. Nothing inside EVE is changed.</div>
   </div>
   <details class="more"><summary>More options</summary>
@@ -206,7 +206,7 @@
   qApp.addEventListener("click", async () => { try { soon.textContent = await invoke("open_devils_app"); } catch (e) { soon.textContent = String(e); } });
   // 28 Nov: client power.
   const cpLevel = document.getElementById("cpLevel"), cpTrim = document.getElementById("cpTrim"), cpMute = document.getElementById("cpMute");
-  invoke("client_power_get").then(p => { cpLevel.value = p.level; cpTrim.checked = !!p.trim; cpMute.checked = p.mute !== false; }).catch(() => {});
+  invoke("client_power_get").then(p => { cpLevel.value = p.level; cpTrim.checked = !!p.trim; cpMute.checked = !!p.mute; }).catch(() => {});
   const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, trim: cpTrim.checked, mute: cpMute.checked } }).catch(e => { soon.textContent = String(e); });
   cpLevel.addEventListener("change", cpSave);
   cpTrim.addEventListener("change", cpSave);

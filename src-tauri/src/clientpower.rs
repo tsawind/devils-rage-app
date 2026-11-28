@@ -25,18 +25,15 @@ pub struct Power {
     #[serde(default)]
     pub trim: bool,
     /// 28 Nov: mute parked clients (Windows' per-app volume, as in the Volume Mixer). A capped
-    /// client's sound cut in and out about twice a second.
-    #[serde(default = "yes")]
+    /// client's sound cut in and out about twice a second. Off unless ticked: a client you're
+    /// not looking at must still be heard (getting shot, a hole activating).
+    #[serde(default)]
     pub mute: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Default for Power {
     fn default() -> Self {
-        Power { level: "off".into(), trim: false, mute: true }
+        Power { level: "off".into(), trim: false, mute: false }
     }
 }
 
