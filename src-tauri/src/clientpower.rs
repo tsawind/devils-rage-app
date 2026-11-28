@@ -125,11 +125,15 @@ pub struct Power {
     /// for `AWAKE_FOR` after the last pedal press.
     #[serde(default = "yes")]
     pub awake: bool,
+    /// 28 Nov: clients you can see on a screen (not covered by other windows) aren't parked;
+    /// only the ones hidden in a stack or behind other windows are.
+    #[serde(default = "yes")]
+    pub visible: bool,
 }
 
 impl Default for Power {
     fn default() -> Self {
-        Power { level: "off".into(), trim: false, custom: None, awake: true }
+        Power { level: "off".into(), trim: false, custom: None, awake: true, visible: true }
     }
 }
 
@@ -219,7 +223,8 @@ pub fn client_power_try(rule: Option<Rule>, stop: Option<bool>) {
 pub struct ClientReading {
     pub name: String,
     pub pid: u32,
-    /// "front", "previous", "loading", "awake" (the group you're cycling) or "parked".
+    /// "front", "previous", "loading", "awake" (the group you're cycling), "visible" (you can
+    /// see it on a screen) or "parked".
     pub state: String,
     /// Percent of the whole CPU over the last second.
     pub cpu: f32,
@@ -433,6 +438,7 @@ pub fn start(app: &AppHandle) {
                 let testing = lab.is_some();
                 let mut rule = lab.unwrap_or_else(|| power.rule());
                 let awake = awake_now();
+                let on_screen = if power.visible { imp::on_screen(&crate::clipboard::open_clients().into_iter().map(|(_, h)| h).collect::<Vec<_>>()) } else { Default::default() };
                 let clients: Vec<(String, isize, u32)> = crate::clipboard::open_clients().into_iter().filter_map(|(n, h)| imp::pid_of_window(h).map(|p| (n, h, p))).collect();
                 let pids: Vec<u32> = clients.iter().map(|c| c.2).collect();
                 let front = imp::pid_of_window(crate::clipboard::foreground_handle());
@@ -466,6 +472,8 @@ pub fn start(app: &AppHandle) {
                             "loading"
                         } else if awake.contains(pid) {
                             "awake"
+                        } else if clients.iter().any(|(_, h, p)| p == pid && on_screen.contains(h)) {
+                            "visible"
                         } else {
                             "parked"
                         };
@@ -897,6 +905,110 @@ mod imp {
         }
     }
 
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(callback: unsafe extern "system" fn(Handle, isize) -> i32, data: isize) -> i32;
+        fn IsWindowVisible(hwnd: Handle) -> i32;
+        fn IsIconic(hwnd: Handle) -> i32;
+        fn GetWindowRect(hwnd: Handle, rect: *mut Rect) -> i32;
+        fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
+        fn MonitorFromPoint(point: Point, flags: u32) -> Handle;
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(hwnd: Handle, attribute: u32, value: *mut c_void, size: u32) -> i32;
+    }
+
+    /// Which of these EVE windows you can see: on a screen, not minimized, and at least 40% of
+    /// it not covered by other windows above it (our own previews and bars, and small tool
+    /// windows, don't count as covering).
+    pub fn on_screen(clients: &[isize]) -> HashSet<isize> {
+        const GWL_EXSTYLE: i32 = -20;
+        const WS_EX_TOOLWINDOW: isize = 0x80;
+        const DWMWA_CLOAKED: u32 = 14;
+        unsafe extern "system" fn each(hwnd: Handle, data: isize) -> i32 {
+            // SAFETY: `data` is the Vec passed below, alive for the whole EnumWindows call.
+            let list = unsafe { &mut *(data as *mut Vec<isize>) };
+            list.push(hwnd as isize);
+            1
+        }
+        let mut order: Vec<isize> = Vec::new();
+        // SAFETY: the callback only pushes handles into the Vec; windows come top first.
+        unsafe { EnumWindows(each, &mut order as *mut Vec<isize> as isize) };
+        let me = std::process::id();
+        let mut above: Vec<Rect> = Vec::new();
+        let mut seen = HashSet::new();
+        for h in order {
+            let hwnd = h as Handle;
+            // SAFETY: plain queries on a window handle EnumWindows gave us.
+            let (shown, rect, mine, tool, cloaked) = unsafe {
+                if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                    continue;
+                }
+                let mut r = Rect::default();
+                if GetWindowRect(hwnd, &mut r) == 0 {
+                    continue;
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                let mut cloak = 0u32;
+                DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloak as *mut u32 as *mut c_void, 4);
+                (true, r, pid == me, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW != 0, cloak != 0)
+            };
+            if !shown || cloaked {
+                continue;
+            }
+            if clients.contains(&h) {
+                if visible_share(rect, &above) >= 0.4 {
+                    seen.insert(h);
+                }
+                above.push(rect);
+            } else if !mine && !tool && (rect.right - rect.left) * (rect.bottom - rect.top) > 0 {
+                above.push(rect);
+            }
+        }
+        seen
+    }
+
+    /// How much of `r` (sampled on a grid) is on a screen and outside every rect in `above`.
+    fn visible_share(r: Rect, above: &[Rect]) -> f32 {
+        const MONITOR_DEFAULTTONULL: u32 = 0;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return 0.0;
+        }
+        let (mut total, mut open) = (0, 0);
+        for i in 0..8 {
+            for j in 0..6 {
+                let p = Point { x: r.left + w * (2 * i + 1) / 16, y: r.top + h * (2 * j + 1) / 12 };
+                total += 1;
+                // SAFETY: a plain lookup of which screen a point is on.
+                let on_a_screen = !unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONULL) }.is_null();
+                let covered = above.iter().any(|a| p.x >= a.left && p.x < a.right && p.y >= a.top && p.y < a.bottom);
+                if on_a_screen && !covered {
+                    open += 1;
+                }
+            }
+        }
+        open as f32 / total as f32
+    }
+
     /// A loading client: above-normal priority and out of efficiency mode (on), or back to
     /// normal (off).
     pub fn boost(pid: u32, on: bool) {
@@ -1079,6 +1191,9 @@ mod imp {
     pub fn set(_pid: u32, _rule: Option<&Rule>, _fps_cap: Option<u32>) {}
     pub fn rate_of(_pid: u32, _cap: Option<u32>) {}
     pub fn boost(_pid: u32, _on: bool) {}
+    pub fn on_screen(_clients: &[isize]) -> std::collections::HashSet<isize> {
+        std::collections::HashSet::new()
+    }
     pub fn trim(_pid: u32) {}
     pub fn memory(_pid: u32) -> (u32, u32) {
         (0, 0)
