@@ -121,11 +121,15 @@ pub struct Power {
     pub trim: bool,
     #[serde(default)]
     pub custom: Option<Rule>,
+    /// 28 Nov: the group you're cycling stays awake (no thread limit, no memory handed back)
+    /// for `AWAKE_FOR` after the last pedal press.
+    #[serde(default = "yes")]
+    pub awake: bool,
 }
 
 impl Default for Power {
     fn default() -> Self {
-        Power { level: "off".into(), trim: false, custom: None }
+        Power { level: "off".into(), trim: false, custom: None, awake: true }
     }
 }
 
@@ -215,7 +219,7 @@ pub fn client_power_try(rule: Option<Rule>, stop: Option<bool>) {
 pub struct ClientReading {
     pub name: String,
     pub pid: u32,
-    /// "front", "previous", "loading" or "parked".
+    /// "front", "previous", "loading", "awake" (the group you're cycling) or "parked".
     pub state: String,
     /// Percent of the whole CPU over the last second.
     pub cpu: f32,
@@ -349,6 +353,50 @@ pub fn client_power_note(app: AppHandle, sound: String, note: Option<String>) ->
     Ok(all)
 }
 
+// ---- The pedal ----
+
+/// How long the group you're cycling stays awake after the last press.
+const AWAKE_FOR: Duration = Duration::from_secs(120);
+/// Clients the pedal woke: pid → until when they stay awake.
+static AWAKE: Mutex<Option<HashMap<u32, Instant>>> = Mutex::new(None);
+static AWAKE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// 28 Nov: called by the pedal / cycle hotkey before it brings `target` forward. The target is
+/// woken at once (full speed, all threads) instead of on the watcher's next look, and the rest of
+/// the group stays awake for a while so pressing through it doesn't hit parked clients.
+pub fn pedal(target: isize, group: &[isize]) {
+    let until = Instant::now() + AWAKE_FOR;
+    let group_too = AWAKE_ON.load(std::sync::atomic::Ordering::Relaxed);
+    let target_pid = imp::pid_of_window(target);
+    {
+        let mut awake = AWAKE.lock().unwrap();
+        let awake = awake.get_or_insert_with(HashMap::new);
+        if group_too {
+            for pid in group.iter().filter_map(|h| imp::pid_of_window(*h)) {
+                awake.insert(pid, until);
+            }
+        }
+        if let Some(pid) = target_pid {
+            awake.insert(pid, until.max(Instant::now() + Duration::from_secs(3)));
+        }
+    }
+    if let Some(pid) = target_pid {
+        let mut guard = STATE.lock().unwrap();
+        let state = guard.get_or_insert_with(HashMap::new);
+        if state.get(&pid).is_some_and(Option::is_some) {
+            imp::set(pid, None, None);
+            state.insert(pid, None);
+        }
+    }
+}
+
+fn awake_now() -> Vec<u32> {
+    let mut guard = AWAKE.lock().unwrap();
+    let map = guard.get_or_insert_with(HashMap::new);
+    map.retain(|_, until| *until > Instant::now());
+    map.keys().copied().collect()
+}
+
 // ---- The watcher ----
 
 /// What the loop has done to each client: pid → the rule it's parked with (None: full speed).
@@ -370,15 +418,21 @@ pub fn start(app: &AppHandle) {
             let mut last_reading = Instant::now();
             // The frame-rate limiter: each parked client's current cap (hundredths of a percent).
             let mut fps_caps: HashMap<u32, u32> = HashMap::new();
+            // 28 Nov: loading ends early once a client goes quiet (it reached the login screen).
+            let mut quiet_secs: HashMap<u32, u32> = HashMap::new();
+            let mut loaded: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            let mut boosted: std::collections::HashSet<u32> = std::collections::HashSet::new();
             loop {
                 std::thread::sleep(Duration::from_millis(150));
                 if !crate::clienttools::on() && crate::clienttools::peepshow_owns() {
                     continue;
                 }
                 let power = load(&app);
+                AWAKE_ON.store(power.awake, std::sync::atomic::Ordering::Relaxed);
                 let lab = lab_rule();
                 let testing = lab.is_some();
-                let rule = lab.unwrap_or_else(|| power.rule());
+                let mut rule = lab.unwrap_or_else(|| power.rule());
+                let awake = awake_now();
                 let clients: Vec<(String, isize, u32)> = crate::clipboard::open_clients().into_iter().filter_map(|(n, h)| imp::pid_of_window(h).map(|p| (n, h, p))).collect();
                 let pids: Vec<u32> = clients.iter().map(|c| c.2).collect();
                 let front = imp::pid_of_window(crate::clipboard::foreground_handle());
@@ -395,24 +449,47 @@ pub fn start(app: &AppHandle) {
                 }
                 first_seen.retain(|pid, _| pids.contains(pid));
                 fps_caps.retain(|pid, _| pids.contains(pid));
+                quiet_secs.retain(|pid, _| pids.contains(pid));
+                loaded.retain(|pid| pids.contains(pid));
+                boosted.retain(|pid| pids.contains(pid));
                 let second = last_reading.elapsed() >= Duration::from_secs(1);
                 let fps_method = rule.as_ref().is_some_and(|r| r.method == "fps");
                 let states: Vec<(u32, &'static str)> = pids
                     .iter()
                     .map(|pid| {
-                        let warming = first_seen.entry(*pid).or_insert_with(Instant::now).elapsed() < WARM_UP;
+                        let warming = first_seen.entry(*pid).or_insert_with(Instant::now).elapsed() < WARM_UP && !loaded.contains(pid);
                         let state = if Some(*pid) == recent.first().copied() {
                             "front"
                         } else if recent.contains(pid) {
                             "previous"
                         } else if warming {
                             "loading"
+                        } else if awake.contains(pid) {
+                            "awake"
                         } else {
                             "parked"
                         };
                         (*pid, state)
                     })
                     .collect();
+                // While clients are loading, parked ones that share threads get just one, so the
+                // loading ones have the rest of the PC.
+                let any_loading = states.iter().any(|(_, s)| *s == "loading");
+                if any_loading {
+                    if let Some(r) = rule.as_mut().filter(|r| r.method == "cores") {
+                        r.cores = 1;
+                    }
+                }
+                // Loading clients: above-normal priority until they're loaded.
+                if rule.is_some() {
+                    for (pid, state) in &states {
+                        if *state == "loading" && boosted.insert(*pid) {
+                            imp::boost(*pid, true);
+                        } else if *state != "loading" && boosted.remove(pid) {
+                            imp::boost(*pid, false);
+                        }
+                    }
+                }
                 {
                     let mut guard = STATE.lock().unwrap();
                     let state_map = guard.get_or_insert_with(HashMap::new);
@@ -470,6 +547,22 @@ pub fn start(app: &AppHandle) {
                 }
                 // Readings, for the test page.
                 let cpu = meter.sample(&pids);
+                // A loading client using under 1.5% of the PC for 3 seconds in a row (after its
+                // first 12) has reached the login screen: its loading time is over.
+                for (pid, state) in &states {
+                    if *state != "loading" {
+                        continue;
+                    }
+                    let age = first_seen.get(pid).map(|t| t.elapsed()).unwrap_or_default();
+                    let quiet = cpu.get(pid).is_some_and(|c| *c < 1.5) && age > Duration::from_secs(12);
+                    let n = quiet_secs.entry(*pid).or_insert(0);
+                    *n = if quiet { *n + 1 } else { 0 };
+                    if *n >= 3 {
+                        loaded.insert(*pid);
+                        log::info!("client power: client {pid} loaded in {:.0} s", age.as_secs_f32());
+                    }
+                }
+
                 let (ram_used_mb, ram_total_mb) = imp::ram();
                 let readings = Readings {
                     clients: clients
@@ -804,6 +897,23 @@ mod imp {
         }
     }
 
+    /// A loading client: above-normal priority and out of efficiency mode (on), or back to
+    /// normal (off).
+    pub fn boost(pid: u32, on: bool) {
+        const ABOVE_NORMAL_PRIORITY: u32 = 0x8000;
+        // SAFETY: plain priority and power-throttling settings on a process opened here.
+        unsafe {
+            let process = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+            if process.is_null() {
+                return;
+            }
+            SetPriorityClass(process, if on { ABOVE_NORMAL_PRIORITY } else { NORMAL_PRIORITY });
+            let t = Throttle { version: 1, control: THROTTLE_EXECUTION_SPEED, state: 0 };
+            SetProcessInformation(process, PROCESS_POWER_THROTTLING, &t as *const Throttle as *const c_void, std::mem::size_of::<Throttle>() as u32);
+            CloseHandle(process);
+        }
+    }
+
     /// Hand a parked client's memory back to Windows (it comes back as the client needs it).
     pub fn trim(pid: u32) {
         // SAFETY: opened with the rights EmptyWorkingSet needs, closed after.
@@ -968,6 +1078,7 @@ mod imp {
     }
     pub fn set(_pid: u32, _rule: Option<&Rule>, _fps_cap: Option<u32>) {}
     pub fn rate_of(_pid: u32, _cap: Option<u32>) {}
+    pub fn boost(_pid: u32, _on: bool) {}
     pub fn trim(_pid: u32) {}
     pub fn memory(_pid: u32) -> (u32, u32) {
         (0, 0)

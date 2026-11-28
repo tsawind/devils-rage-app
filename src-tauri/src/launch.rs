@@ -1042,6 +1042,13 @@ mod hotkeys {
             crate::clipboard::foreground_client()
         };
         if let Some(next) = crate::cycle::advance(&group_id, &order, &open, focused.as_deref(), forward) {
+            let handle_of = |name: &String| crate::cycle::login_handle(name).or_else(|| clients.iter().find(|(n, _)| n == name).map(|(_, h)| *h));
+            // 28 Nov: wake the client before it comes forward (and keep the group awake while
+            // you press through it), not on client power's next look.
+            if let Some(target) = handle_of(&next) {
+                let group: Vec<isize> = order.iter().filter_map(handle_of).collect();
+                crate::clientpower::pedal(target, &group);
+            }
             match crate::cycle::login_handle(&next).or_else(|| super::login_number(&next).and_then(|_| clients.iter().find(|(n, _)| *n == next).map(|(_, h)| *h))) {
                 Some(handle) => crate::capture::focus_handle(handle),
                 None => crate::capture::focus_client(&next),
