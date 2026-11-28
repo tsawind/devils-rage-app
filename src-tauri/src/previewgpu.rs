@@ -105,6 +105,9 @@ pub fn sync(previews: &[(String, isize, Option<isize>, f64)]) {
         }
         let (rect, shown) = imp::placement(*overlay);
         let src_size = imp::client_size(h.source);
+        // dev.311: no picture to show (its client closed or is minimized): no host either, or
+        // it's a black box on screen (28 Nov: dead previews left black boxes over a client).
+        let shown = shown && src_size.0 > 0 && src_size.1 > 0;
         let alpha = (opacity.clamp(0.05, 1.0) * 255.0).round() as u8;
         if rect != h.rect || shown != h.shown {
             imp::place(h.host, *overlay, rect, shown);

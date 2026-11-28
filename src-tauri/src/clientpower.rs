@@ -389,7 +389,17 @@ pub fn pedal(target: isize, group: &[isize]) {
                 Some(i) if group.len() > 12 => (0..9).map(|k| group[(i + group.len() * 2 + k - 4) % group.len()]).collect(),
                 _ => group.to_vec(),
             };
-            for pid in near.iter().filter_map(|h| imp::pid_of_window(*h)) {
+            let near_pids: Vec<u32> = near.iter().filter_map(|h| imp::pid_of_window(*h)).collect();
+            // dev.311: and only those: the ones you've moved past go back to sleep at once
+            // (28 Nov: cycling all 33 once woke every one of them for 2 minutes, PC at 100%).
+            if group.len() > 12 {
+                for pid in group.iter().filter_map(|h| imp::pid_of_window(*h)) {
+                    if !near_pids.contains(&pid) {
+                        awake.remove(&pid);
+                    }
+                }
+            }
+            for pid in near_pids {
                 awake.insert(pid, until);
             }
         }
