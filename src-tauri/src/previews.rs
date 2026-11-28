@@ -422,6 +422,9 @@ mod orphans {
         use windows_sys::Win32::Foundation::{HWND, LPARAM};
         use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, ShowWindow, GWL_EXSTYLE, SW_HIDE, WM_CLOSE, WS_EX_TOOLWINDOW};
         let known: Vec<isize> = app.webview_windows().values().filter_map(crate::clientbar::our_hwnd).collect();
+        // 28 Nov (dev.308): a preview Tauri still lists but can't reach ("failed to acquire
+        // webview reference") is closed too once its client is gone.
+        let open: Vec<String> = crate::clipboard::open_clients().into_iter().map(|(n, _)| n).collect();
         let me = std::process::id();
         let mut found: Vec<isize> = Vec::new();
         unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> i32 {
@@ -433,9 +436,6 @@ mod orphans {
         // SAFETY: the callback only pushes handles into the Vec.
         unsafe { EnumWindows(Some(each), &mut found as *mut Vec<isize> as LPARAM) };
         for h in found {
-            if known.contains(&h) {
-                continue;
-            }
             let hwnd = h as HWND;
             let mut pid = 0u32;
             // SAFETY: plain queries on a window handle.
@@ -459,6 +459,9 @@ mod orphans {
             let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
             let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
             if !is_lost_preview(&title, &class) {
+                continue;
+            }
+            if known.contains(&h) && title.strip_suffix(" · preview").is_none_or(|name| open.iter().any(|n| n == name)) {
                 continue;
             }
             log::info!("previews: closed a leftover window Tauri had lost ({title})");

@@ -99,6 +99,11 @@ pub fn known_account_of_window(handle: isize) -> Option<u64> {
     ACCOUNTS.lock().unwrap().as_ref().and_then(|c| c.get(&pid).copied()).flatten()
 }
 
+/// 28 Nov: whether this window's program had its start-up line read (not just "couldn't read").
+pub fn line_was_read(handle: isize) -> bool {
+    pid_of(handle).is_some_and(|pid| READABLE.lock().unwrap().as_ref().is_some_and(|r| r.contains(&pid)))
+}
+
 /// The EVE account a client window was signed in to (cached per process; read with its profile).
 pub fn account_of_window(handle: isize) -> Option<u64> {
     let pid = pid_of(handle)?;

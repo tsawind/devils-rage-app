@@ -382,6 +382,8 @@ pub fn open_clients() -> Vec<(String, isize)> {
 /// Each login-screen window keeps its number while it's open (others logging in or closing
 /// don't renumber it).
 static LOGIN_NUMBERS: Mutex<Vec<(isize, usize)>> = Mutex::new(Vec::new());
+/// Windows titled "EVE" that aren't launcher-started clients (no account in their start-up line).
+static NOT_CLIENTS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 /// Patch 74: login screens are tied to accounts. Account N in Your accounts order (by nickname)
 /// owns "Login N"; this holds each account's settings profile and EVE account number in that order.
@@ -476,6 +478,21 @@ fn login_numbers(handles: &[isize]) -> Vec<Option<usize>> {
             Some(profile) => {
                 let used: Vec<usize> = known.iter().map(|(_, n)| *n).collect();
                 let user = crate::startline::known_account_of_window(*handle);
+                // 28 Nov (dev.308): a window titled "EVE" whose program has no EVE account in
+                // its start-up line isn't a client the launcher started (every one of those
+                // carries its account): 20+ of them came and went during a launch, each with a
+                // preview that died. Left out, once Your accounts are known.
+                if user.is_none() && !accounts.is_empty() && crate::startline::line_was_read(*handle) {
+                    let mut skipped = NOT_CLIENTS.lock().unwrap();
+                    if !skipped.contains(handle) {
+                        skipped.push(*handle);
+                        if skipped.len() > 500 {
+                            skipped.drain(..250);
+                        }
+                        log::info!("a window titled EVE with no account in its start-up line: not counted as a login screen");
+                    }
+                    continue;
+                }
                 let n = pick_login_number(user, profile.as_deref(), &accounts, &used);
                 if let Some(u) = user {
                     if n < accounts.len() && accounts[n].1.is_none() {
