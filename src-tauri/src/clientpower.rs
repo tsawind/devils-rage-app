@@ -271,6 +271,9 @@ pub struct TestResult {
     pub pc_cpu: f32,
     pub ram_used_mb: u32,
     pub parked_fps: Option<f32>,
+    /// What the sound check heard from one parked client during the test.
+    #[serde(default)]
+    pub sound_check: Option<crate::soundcheck::SoundCheck>,
 }
 
 fn results_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -299,6 +302,7 @@ pub fn client_power_note(app: AppHandle, sound: String, note: Option<String>) ->
         pc_cpu: r.pc_cpu,
         ram_used_mb: r.ram_used_mb,
         parked_fps: (!fps.is_empty()).then(|| fps.iter().sum::<f32>() / fps.len() as f32),
+        sound_check: crate::soundcheck::now().filter(|c| c.seconds > 0.0),
     };
     log::info!(
         "client power test result: {} | sound {} | {} parked use {:.1}% CPU, avg {} fps | front {:.1}% | PC {:.0}% CPU, RAM {} MB{}",
@@ -312,6 +316,18 @@ pub fn client_power_note(app: AppHandle, sound: String, note: Option<String>) ->
         result.ram_used_mb,
         if result.note.is_empty() { String::new() } else { format!(" | {}", result.note) }
     );
+    if let Some(c) = &result.sound_check {
+        log::info!(
+            "client power test sound check: {} for {:.0} s: {} dropouts ({:.1} a minute, {:.2}% of the time), sound {:.0}% of the time, {} glitch marks",
+            c.name,
+            c.seconds,
+            c.dropouts,
+            c.dropouts_per_min,
+            c.dropout_pct,
+            c.audible_pct,
+            c.glitches
+        );
+    }
     let mut all = client_power_results(app.clone());
     all.push(result);
     if all.len() > 200 {

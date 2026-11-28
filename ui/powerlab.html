@@ -60,6 +60,7 @@
 <main>
   <div class="card">
     <h2>How to test</h2>
+    <p class="note" style="margin:0 0 6px"><b>Easiest:</b> click one client so it's in front, come back here, pick a parked client under <b>Sound check</b> and press <b>Run every test by itself</b>. It takes about 6 minutes: each test settles for 10 seconds, then Peepshow listens to that client for 20 seconds, counts its sound dropouts and saves the numbers. You don't have to listen. By hand:</p>
     <ol class="steps">
       <li>Open the clients you want to test with (for example all of DailyLogin) and let them finish loading.</li>
       <li>Click one client so it's in front, then come back to this page. That client and the one before it run at full speed; the rest are “parked”.</li>
@@ -113,7 +114,14 @@
     </div>
 
     <div class="card">
-      <h2>How did the sound sound?</h2>
+      <h2>Sound check</h2>
+      <div class="row">
+        Listen to <select id="scClient"></select>
+        <button class="btn" id="scListen">Listen</button>
+        <button class="btn" id="runAll">Run every test by itself</button>
+      </div>
+      <p class="note" id="scNow">Peepshow listens to one parked client's own sound (like a camera recording does, nothing is kept) and counts the gaps where it drops out. A parked client that's playing music works best.</p>
+      <h2 style="margin-top:10px">Or by ear</h2>
       <div class="row">
         <button class="btn ok" data-sound="clean">Clean</button>
         <button class="btn warn" data-sound="some stutter">Some stutter</button>
@@ -135,7 +143,7 @@
   <div class="card">
     <h2>Results</h2>
     <table>
-      <thead><tr><th>Time</th><th>Tried</th><th>Sound</th><th class="n">Parked</th><th class="n">Parked CPU</th><th class="n">Parked fps</th><th class="n">Front CPU</th><th class="n">PC CPU</th><th class="n">RAM</th><th>Note</th></tr></thead>
+      <thead><tr><th>Time</th><th>Tried</th><th>Sound</th><th class="n">Dropouts / min</th><th class="n">Sound lost</th><th class="n">Sound on</th><th class="n">Parked</th><th class="n">Parked CPU</th><th class="n">Parked fps</th><th class="n">Front CPU</th><th class="n">PC CPU</th><th class="n">RAM</th><th>Note</th></tr></thead>
       <tbody id="results"></tbody>
     </table>
   </div>
@@ -225,7 +233,10 @@
       const tr = el("tr");
       const t = new Date(r.at * 1000);
       tr.append(el("td", null, t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), el("td", null, r.rule));
-      tr.append(el("td", r.sound === "clean" ? "s-clean" : r.sound === "bad stutter" ? "s-bad" : "s-some", r.sound));
+      tr.append(el("td", r.sound === "clean" ? "s-clean" : r.sound === "bad stutter" ? "s-bad" : r.sound === "measured" ? "" : "s-some", r.sound));
+      const c = r.soundCheck;
+      const dpm = c ? c.dropoutsPerMin : null;
+      tr.append(el("td", "n " + (dpm == null ? "" : dpm < 1 ? "s-clean" : dpm < 10 ? "s-some" : "s-bad"), dpm == null ? "–" : dpm.toFixed(1)), el("td", "n", c ? c.dropoutPct.toFixed(2) + "%" : "–"), el("td", "n", c ? c.audiblePct.toFixed(0) + "%" : "–"));
       tr.append(el("td", "n", String(r.parked)), el("td", "n", pct(r.parkedCpu)), el("td", "n", r.parkedFps == null ? "–" : r.parkedFps.toFixed(1)), el("td", "n", pct(r.frontCpu)), el("td", "n", pct(r.pcCpu)), el("td", "n", mb(r.ramUsedMb)), el("td", null, r.note || ""));
       body.append(tr);
     });
@@ -246,6 +257,7 @@
     $("sFront").textContent = pct(r.clients.filter(c => c.state === "front").reduce((a, c) => a + c.cpu, 0));
     const fps = parked.map(c => c.fps).filter(f => f != null);
     $("sFps").textContent = fps.length ? (fps.reduce((a, f) => a + f, 0) / fps.length).toFixed(1) : "–";
+    fillClients(r.clients);
     const body = $("clients"); body.innerHTML = "";
     const order = { front: 0, previous: 1, loading: 2, parked: 3 };
     [...r.clients].sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name, undefined, { numeric: true })).forEach(c => {
@@ -257,12 +269,55 @@
     tot.append(el("td", null, `All ${r.clients.length}`), el("td"), el("td", "n", pct(r.clients.reduce((a, c) => a + c.cpu, 0))), el("td", "n", mb(r.clients.reduce((a, c) => a + c.memoryMb, 0))), el("td", "n", mb(r.clients.reduce((a, c) => a + c.commitMb, 0))), el("td"), el("td"));
     body.append(tot);
   }
+  // ---- Sound check ----
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  function fillClients(clients) {
+    const sel = $("scClient"), keep = sel.value;
+    const names = clients.filter(c => c.state === "parked").map(c => c.name).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (sel.options.length === names.length && [...sel.options].every((o, i) => o.value === names[i])) return;
+    sel.innerHTML = "";
+    names.forEach(n => sel.append(new Option(n, n)));
+    if (names.includes(keep)) sel.value = keep; else if (names.length) sel.value = names[names.length - 1];
+  }
+  async function scRefresh() {
+    const c = await invoke("soundcheck_status").catch(() => null);
+    if (!c) return;
+    if (c.error) { $("scNow").textContent = `Sound check: ${c.error}`; return; }
+    $("scNow").textContent = `${c.name}${c.running ? "" : " (stopped)"}: ${c.dropouts} dropouts in ${c.seconds.toFixed(0)} s (${c.dropoutsPerMin.toFixed(1)} a minute, ${c.dropoutPct.toFixed(2)}% of the sound lost) · sound on ${c.audiblePct.toFixed(0)}% of the time${c.audiblePct < 20 ? ": too quiet to judge, pick a client playing music" : ""}`;
+  }
+  $("scListen").addEventListener("click", async () => {
+    try { await invoke("soundcheck_start", { name: $("scClient").value }); status("Listening to " + $("scClient").value + "."); } catch (e) { status(String(e)); }
+  });
+  let running = false;
+  $("runAll").addEventListener("click", async () => {
+    if (running) { running = false; return; }
+    const who = $("scClient").value;
+    if (!who) { status("No parked client to listen to: click one client so it's in front, then come back."); return; }
+    try { await invoke("soundcheck_start", { name: who }); } catch (e) { status(String(e)); return; }
+    running = true; $("runAll").textContent = "Stop the run";
+    for (let i = 0; i < TESTS.length && running; i++) {
+      const t = TESTS[i];
+      const r = full(t.rule); toForm(r); await tryRule(r, t.label);
+      for (let s = 10; s > 0 && running; s--) { status(`Test ${i + 1} of ${TESTS.length}: ${t.label}. Settling, ${s} s…`); await sleep(1000); }
+      if (!running) break;
+      await invoke("soundcheck_reset").catch(() => {});
+      for (let s = 20; s > 0 && running; s--) { status(`Test ${i + 1} of ${TESTS.length}: ${t.label}. Listening to ${who}, ${s} s…`); await sleep(1000); }
+      if (!running) break;
+      try { showResults(await invoke("client_power_note", { sound: "measured", note: "auto run: " + t.label })); } catch (e) { status(String(e)); }
+    }
+    const finished = running;
+    running = false; $("runAll").textContent = "Run every test by itself";
+    await invoke("client_power_try", { rule: null, stop: true }).catch(() => {});
+    document.querySelectorAll("#quick .btn").forEach(b => b.classList.remove("on"));
+    status(finished ? "Done: every test is saved below and in Peepshow's log. Back to the saved setting." : "Run stopped. Back to the saved setting.");
+  });
+
   refresh();
-  setInterval(refresh, 1000);
+  setInterval(() => { refresh(); scRefresh(); }, 1000);
   showFields();
 
   $("home").addEventListener("click", () => { location.href = "peepshow.html"; });
-  window.addEventListener("beforeunload", () => { invoke("client_power_try", { rule: null, stop: true }).catch(() => {}); });
+  window.addEventListener("beforeunload", () => { invoke("client_power_try", { rule: null, stop: true }).catch(() => {}); invoke("soundcheck_stop").catch(() => {}); });
 </script>
 </body>
 </html>
