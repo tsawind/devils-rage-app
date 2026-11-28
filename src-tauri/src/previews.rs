@@ -403,6 +403,62 @@ pub(crate) fn build_preview(app: &AppHandle, name: &str) {
     });
 }
 
+/// 28 Nov: a preview window Tauri lost track of (closed and opened again in a moment while a
+/// dozen clients started) stayed on screen saying "failed to acquire webview reference", with
+/// nothing to close it. Every few seconds: any visible tool window of ours that Tauri doesn't
+/// know is hidden and closed.
+mod orphans {
+    #[cfg(windows)]
+    pub fn sweep(app: &tauri::AppHandle) {
+        use tauri::Manager;
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, ShowWindow, GWL_EXSTYLE, SW_HIDE, WM_CLOSE, WS_EX_TOOLWINDOW};
+        let known: Vec<isize> = app.webview_windows().values().filter_map(crate::clientbar::our_hwnd).collect();
+        let me = std::process::id();
+        let mut found: Vec<isize> = Vec::new();
+        unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> i32 {
+            // SAFETY: `data` is the Vec passed below, alive for the whole EnumWindows call.
+            let list = unsafe { &mut *(data as *mut Vec<isize>) };
+            list.push(hwnd as isize);
+            1
+        }
+        // SAFETY: the callback only pushes handles into the Vec.
+        unsafe { EnumWindows(Some(each), &mut found as *mut Vec<isize> as LPARAM) };
+        for h in found {
+            if known.contains(&h) {
+                continue;
+            }
+            let hwnd = h as HWND;
+            let mut pid = 0u32;
+            // SAFETY: plain queries on a window handle.
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != me || unsafe { IsWindowVisible(hwnd) } == 0 {
+                continue;
+            }
+            let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            if ex & WS_EX_TOOLWINDOW == 0 {
+                continue;
+            }
+            let mut class = [0u16; 64];
+            let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+            let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+            // Menus, tooltips and the like are Windows' own; only our webview windows count.
+            if class.starts_with('#') || class.contains("tooltip") || class.contains("Tray") {
+                continue;
+            }
+            log::info!("previews: closed a leftover window Tauri had lost ({class})");
+            // SAFETY: hide it at once; ask it to close.
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn sweep(_app: &tauri::AppHandle) {}
+}
+
 /// 27 Nov: Windows wouldn't let a preview be dragged smaller than 136 × 39 (its default smallest
 /// window, which Tauri's minimum size didn't lower): a preview couldn't be resized by hand to one
 /// cell of a 64×64 grid. The preview's window now answers that question itself.
@@ -676,6 +732,9 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
     }
     st.tick += 1;
     hover_square(app);
+    if st.tick % 40 == 0 {
+        orphans::sweep(app);
+    }
     if st.tick % 12 == 0 && !crate::arrange::arranging() {
         crate::clientwindows::hold(app);
     }
