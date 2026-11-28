@@ -422,7 +422,17 @@ pub fn on_new_clients(app: &AppHandle, names: &[String]) {
     if names.is_empty() || !with(app, |layout| layout.auto) {
         return;
     }
-    let names: Vec<String> = names.iter().filter(|n| keeps_a_spot(n)).cloned().collect();
+    // 28 Nov: a client started in a launch group's own profile (New launch group) opens where
+    // that group's window says; moving it to its own spot here made EVE save that size into the
+    // profile every client of the group shares (Tsa's DailyLogin opened 1918×1024 instead of
+    // 1024×768).
+    let clients = crate::clipboard::open_clients();
+    let in_group = |name: &String| {
+        let Some((_, handle)) = clients.iter().find(|(n, _)| n == name) else { return false };
+        let Some(Some(profile)) = crate::startline::known_profile_of_window(*handle) else { return false };
+        crate::groupsetup::is_group_profile(&profile)
+    };
+    let names: Vec<String> = names.iter().filter(|n| keeps_a_spot(n) && !in_group(n)).cloned().collect();
     if !names.is_empty() {
         let moved = place_these(app, Some(&names));
         if moved > 0 {

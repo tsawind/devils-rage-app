@@ -63,6 +63,12 @@ struct Marker {
     logins: Vec<String>,
 }
 
+/// 28 Nov: whether a profile folder was made on the New launch group page (its window belongs
+/// to the group: Peepshow doesn't move its clients to their own spots).
+pub fn is_group_profile(profile: &str) -> bool {
+    crate::profiles::safe_name(profile) && crate::profiles::root().is_ok_and(|root| root.join(format!("settings_{profile}")).join(MARKER).is_file())
+}
+
 /// "Roll Fleet #2" -> "RollFleet2" (what the launcher's client profile box shows).
 pub fn folder_name(name: &str) -> String {
     name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(30).collect()
