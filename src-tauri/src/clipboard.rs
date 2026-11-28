@@ -324,12 +324,17 @@ fn visible_titled_windows() -> Vec<(String, isize)> {
 /// titled "EVE" too: 29 of them were taken for new login screens, Login 34–62).
 #[cfg(windows)]
 fn is_client_window(handle: isize) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, GW_OWNER};
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, GetWindowRect, GW_OWNER};
     let mut class = [0u16; 64];
-    // SAFETY: plain queries on a window handle EnumWindows gave us, into a stack buffer.
-    let (owner, n) = unsafe { (GetWindow(handle as _, GW_OWNER), GetClassNameW(handle as _, class.as_mut_ptr(), class.len() as i32)) };
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: plain queries on a window handle EnumWindows gave us, into stack buffers.
+    let (owner, n, sized) = unsafe { (GetWindow(handle as _, GW_OWNER), GetClassNameW(handle as _, class.as_mut_ptr(), class.len() as i32), GetWindowRect(handle as _, &mut rect)) };
     let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
-    owner.is_null() && class != "#32770"
+    // 28 Nov (dev.306): and not the small window each client shows for a moment while it starts
+    // (it got a preview that said "couldn't read the window").
+    let big_enough = sized != 0 && rect.right - rect.left >= 300 && rect.bottom - rect.top >= 200;
+    owner.is_null() && class != "#32770" && big_enough
 }
 
 /// Cameras: each EVE client's window handle with its character, so the share page can tell

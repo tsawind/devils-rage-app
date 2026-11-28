@@ -223,8 +223,8 @@ pub fn client_power_try(rule: Option<Rule>, stop: Option<bool>) {
 pub struct ClientReading {
     pub name: String,
     pub pid: u32,
-    /// "front", "previous", "loading", "awake" (the group you're cycling), "visible" (you can
-    /// see it on a screen) or "parked".
+    /// "front", "previous", "loading", "waiting" (for a loading slot), "awake" (the group you're
+    /// cycling), "visible" (you can see it on a screen) or "parked".
     pub state: String,
     /// Percent of the whole CPU over the last second.
     pub cpu: f32,
@@ -425,6 +425,14 @@ pub fn start(app: &AppHandle) {
             let mut fps_caps: HashMap<u32, u32> = HashMap::new();
             // 28 Nov: loading ends early once a client goes quiet (it reached the login screen).
             let mut quiet_secs: HashMap<u32, u32> = HashMap::new();
+            // 28 Nov (dev.306): loading slots. Only a few clients load at full speed at once
+            // (33 at once filled the RAM); the rest wait, parked, for a slot. A slot is given
+            // back when the client goes quiet or its memory stops growing (it's at the login
+            // screen), or after WARM_UP at most.
+            let mut slot_since: HashMap<u32, Instant> = HashMap::new();
+            let mut last_mem: HashMap<u32, u32> = HashMap::new();
+            let mut stable_secs: HashMap<u32, u32> = HashMap::new();
+            let mut ram_pct: f32 = 0.0;
             let mut loaded: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut boosted: std::collections::HashSet<u32> = std::collections::HashSet::new();
             loop {
@@ -456,20 +464,51 @@ pub fn start(app: &AppHandle) {
                 first_seen.retain(|pid, _| pids.contains(pid));
                 fps_caps.retain(|pid, _| pids.contains(pid));
                 quiet_secs.retain(|pid, _| pids.contains(pid));
+                slot_since.retain(|pid, _| pids.contains(pid));
+                last_mem.retain(|pid, _| pids.contains(pid));
+                stable_secs.retain(|pid, _| pids.contains(pid));
                 loaded.retain(|pid| pids.contains(pid));
                 boosted.retain(|pid| pids.contains(pid));
                 let second = last_reading.elapsed() >= Duration::from_secs(1);
                 let fps_method = rule.as_ref().is_some_and(|r| r.method == "fps");
+                // Loading pipeline: clients already running a while when first seen count as
+                // loaded; a slot that ran WARM_UP is over; free slots go to the oldest waiting.
+                for pid in &pids {
+                    if !first_seen.contains_key(pid) {
+                        first_seen.insert(*pid, Instant::now());
+                        if imp::age(*pid).is_some_and(|a| a > Duration::from_secs(120)) {
+                            loaded.insert(*pid);
+                        }
+                    }
+                    if slot_since.get(pid).is_some_and(|t| t.elapsed() >= WARM_UP) && loaded.insert(*pid) {
+                        log::info!("client power: client {pid} had its loading slot for {} s", WARM_UP.as_secs());
+                    }
+                }
+                let slots = if ram_pct > 95.0 {
+                    0
+                } else if ram_pct > 90.0 {
+                    1
+                } else {
+                    (imp::threads() / 3).max(2) as usize
+                };
+                let mut waiting: Vec<u32> = pids.iter().copied().filter(|p| !loaded.contains(p)).collect();
+                waiting.sort_by_key(|p| first_seen.get(p).copied());
+                let in_slot = waiting.iter().filter(|p| slot_since.contains_key(p)).count();
+                let next: Vec<u32> = waiting.iter().copied().filter(|p| !slot_since.contains_key(p)).take(slots.saturating_sub(in_slot)).collect();
+                for pid in next {
+                    slot_since.insert(pid, Instant::now());
+                }
                 let states: Vec<(u32, &'static str)> = pids
                     .iter()
                     .map(|pid| {
-                        let warming = first_seen.entry(*pid).or_insert_with(Instant::now).elapsed() < WARM_UP && !loaded.contains(pid);
                         let state = if Some(*pid) == recent.first().copied() {
                             "front"
                         } else if recent.contains(pid) {
                             "previous"
-                        } else if warming {
+                        } else if !loaded.contains(pid) && slot_since.contains_key(pid) {
                             "loading"
+                        } else if !loaded.contains(pid) {
+                            "waiting"
                         } else if awake.contains(pid) {
                             "awake"
                         } else if clients.iter().any(|(_, h, p)| p == pid && on_screen.contains(h)) {
@@ -482,7 +521,7 @@ pub fn start(app: &AppHandle) {
                     .collect();
                 // While clients are loading, parked ones that share threads get just one, so the
                 // loading ones have the rest of the PC.
-                let any_loading = states.iter().any(|(_, s)| *s == "loading");
+                let any_loading = states.iter().any(|(_, s)| *s == "loading" || *s == "waiting");
                 if any_loading {
                     if let Some(r) = rule.as_mut().filter(|r| r.method == "cores") {
                         r.cores = 1;
@@ -503,7 +542,8 @@ pub fn start(app: &AppHandle) {
                     let state_map = guard.get_or_insert_with(HashMap::new);
                     state_map.retain(|pid, _| pids.contains(pid));
                     for (pid, state) in &states {
-                        let parked = *state == "parked" && rule.is_some();
+                        let waiting = *state == "waiting" && rule.is_some();
+                        let parked = (*state == "parked" || *state == "waiting") && rule.is_some();
                         let want = if parked { rule.clone() } else { None };
                         // A client never parked and still not: leave it as it is (don't touch
                         // the priority of clients when this is off).
@@ -513,13 +553,14 @@ pub fn start(app: &AppHandle) {
                         if state_map.get(pid) != Some(&want) {
                             let start_cap = want.as_ref().filter(|r| r.method == "fps").map(|_| *fps_caps.entry(*pid).or_insert(400));
                             imp::set(*pid, want.as_ref(), start_cap);
-                            // Just parked: hand its memory back now, not in two minutes.
-                            if parked && power.trim {
+                            // Just parked: hand its memory back now, not in two minutes (not a
+                            // client still waiting to load).
+                            if parked && !waiting && power.trim {
                                 imp::trim(*pid);
                             }
                             state_map.insert(*pid, want);
                         }
-                        if parked && trim_now {
+                        if parked && !waiting && trim_now {
                             imp::trim(*pid);
                         }
                     }
@@ -557,27 +598,38 @@ pub fn start(app: &AppHandle) {
                 let cpu = meter.sample(&pids);
                 // A loading client using under 1.5% of the PC for 3 seconds in a row (after its
                 // first 12) has reached the login screen: its loading time is over.
+                // ...or whose memory has stopped growing for 4 seconds (at the login screen
+                // it draws, so it isn't always quiet, but it no longer loads).
+                let mems: HashMap<u32, (u32, u32)> = pids.iter().map(|p| (*p, imp::memory(*p))).collect();
                 for (pid, state) in &states {
-                    if *state != "loading" {
+                    let ws = mems.get(pid).map(|m| m.0).unwrap_or(0);
+                    let before = last_mem.insert(*pid, ws);
+                    if *state != "loading" && !(slot_since.contains_key(pid) && !loaded.contains(pid)) {
                         continue;
                     }
-                    let age = first_seen.get(pid).map(|t| t.elapsed()).unwrap_or_default();
-                    let quiet = cpu.get(pid).is_some_and(|c| *c < 1.5) && age > Duration::from_secs(12);
+                    let age = slot_since.get(pid).map(|t| t.elapsed()).unwrap_or_default();
+                    let quiet = cpu.get(pid).is_some_and(|c| *c < 1.5) && age > Duration::from_secs(8);
                     let n = quiet_secs.entry(*pid).or_insert(0);
                     *n = if quiet { *n + 1 } else { 0 };
-                    if *n >= 3 {
-                        loaded.insert(*pid);
-                        log::info!("client power: client {pid} loaded in {:.0} s", age.as_secs_f32());
+                    let steady = age > Duration::from_secs(8) && ws > 400 && before.is_some_and(|b| b.abs_diff(ws) < 20);
+                    let m = stable_secs.entry(*pid).or_insert(0);
+                    *m = if steady { *m + 1 } else { 0 };
+                    if (*n >= 3 || *m >= 4) && loaded.insert(*pid) {
+                        let since = first_seen.get(pid).map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+                        log::info!("client power: client {pid} loaded: {:.0} s in its slot, {since:.0} s since it opened", age.as_secs_f32());
                     }
                 }
 
                 let (ram_used_mb, ram_total_mb) = imp::ram();
+                if ram_total_mb > 0 {
+                    ram_pct = ram_used_mb as f32 / ram_total_mb as f32 * 100.0;
+                }
                 let readings = Readings {
                     clients: clients
                         .iter()
                         .map(|(name, handle, pid)| {
                             let state = states.iter().find(|(p, _)| p == pid).map(|s| s.1).unwrap_or("parked");
-                            let (memory_mb, commit_mb) = imp::memory(*pid);
+                            let (memory_mb, commit_mb) = mems.get(pid).copied().unwrap_or((0, 0));
                             let parked_rule = (state == "parked").then_some(rule.as_ref()).flatten();
                             ClientReading {
                                 name: name.clone(),
@@ -1009,6 +1061,30 @@ mod imp {
         open as f32 / total as f32
     }
 
+    /// How long ago this client's program started.
+    pub fn age(pid: u32) -> Option<std::time::Duration> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemTimeAsFileTime(time: *mut FileTime);
+        }
+        // SAFETY: read-only queries on a process opened and closed here.
+        unsafe {
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if p.is_null() {
+                return None;
+            }
+            let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+            let ok = GetProcessTimes(p, &mut c, &mut e, &mut k, &mut u) != 0;
+            CloseHandle(p);
+            if !ok {
+                return None;
+            }
+            let mut now = FileTime::default();
+            GetSystemTimeAsFileTime(&mut now);
+            Some(std::time::Duration::from_nanos(now.ticks().saturating_sub(c.ticks()) * 100))
+        }
+    }
+
     /// A loading client: above-normal priority and out of efficiency mode (on), or back to
     /// normal (off).
     pub fn boost(pid: u32, on: bool) {
@@ -1191,6 +1267,9 @@ mod imp {
     pub fn set(_pid: u32, _rule: Option<&Rule>, _fps_cap: Option<u32>) {}
     pub fn rate_of(_pid: u32, _cap: Option<u32>) {}
     pub fn boost(_pid: u32, _on: bool) {}
+    pub fn age(_pid: u32) -> Option<std::time::Duration> {
+        None
+    }
     pub fn on_screen(_clients: &[isize]) -> std::collections::HashSet<isize> {
         std::collections::HashSet::new()
     }
