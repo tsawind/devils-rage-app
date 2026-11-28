@@ -165,6 +165,26 @@
   <section class="page" data-step="review">
     <h2 id="reviewTitle">Check and create</h2>
     <ul class="review" id="review"></ul>
+    <!-- 28 Nov: what happens, step by step, then the details. -->
+    <div id="howTo" style="margin-top: 12px">
+      <b>What to do</b>
+      <ol style="margin: 4px 0 8px; padding-left: 20px">
+        <li>Click <b>Create the group</b> below and wait for the green box. EVE clients can stay open.</li>
+        <li>Close the EVE launcher completely (right-click its tray icon → Exit), then open it again (the green box has a button).</li>
+        <li>In the launcher: <b>⚙ Settings → EVE Online → Launch Groups</b>, type the group's name, <b>Create</b>.</li>
+        <li>Add each account the green box lists, with <b>Client profile</b> set to this group's profile<span id="howNone">, and <b>Character: None</b> for the login-screen ones</span>.</li>
+        <li>Launch the group.</li>
+      </ol>
+      <details><summary class="muted" style="cursor: pointer">What Create does</summary>
+        <ul class="muted" style="font-size: 12px; margin-top: 6px">
+          <li>Makes a new profile folder next to your others (built in a scratch copy first, so a half-made profile never shows up). Your other profiles aren't touched.</li>
+          <li>Copies each member's settings in: with “keeps its own windows” from whichever profile it last played in; otherwise the baseline's. A character with no settings anywhere gets the baseline's.</li>
+          <li>Writes the chosen sound &amp; graphics and the window into the new folder only. Every client of the group shares that folder, so they all open in the same spot and size.</li>
+          <li>Saves the group in Your accounts (SeAT) and its pedal keys on this PC.</li>
+          <li>The launcher's own groups can't be set from here (the app never touches the launcher's settings), hence the steps above. To change the group later: Start → Edit next to it (a copy of the folder is put aside first).</li>
+        </ul>
+      </details>
+    </div>
     <div class="muted small" id="editNote" hidden style="font-size: 12px; margin-top: 6px">Editing keeps everything the clients saved in this group's folder (windows, overview, modules). Members you add get settings as step 4 says; characters no member needs leave the folder. Only the sound &amp; graphics settings ticked in step 5, and the window if it's ticked in step 6, are written. Close the EVE clients first.</div>
     <div class="row" style="margin-top: 10px">
       <button class="btn red" id="create" disabled>Create the group</button>
@@ -394,6 +414,8 @@
     const p = PRESETS.find(x => x.id === $("preset").value);
     li(`<b>Sound &amp; graphics:</b> ${esc(p ? p.name : "—")}${Object.keys(values).length || Object.keys(prefs).length ? ` (${Object.keys(values).length + Object.keys(prefs).length} settings written)` : ""}`);
     li(win.on ? `<b>Window:</b> ${win.fixed ? "Fixed" : "Window mode"} ${win.w} × ${win.h}${win.fixed ? "" : ` at ${win.left}, ${win.top}`}, the same for every client` : `<b>Window:</b> as the baseline's profile has it`);
+    $("howNone").hidden = !logins.length;
+    $("howTo").hidden = !!editing;
     li(`<b>Pedal keys:</b> ${esc(keys.forward || "—")} / ${esc(keys.backward || "—")}${$("logins").checked || logins.length ? "; login screens cycle too" : ""}`);
   }
 
