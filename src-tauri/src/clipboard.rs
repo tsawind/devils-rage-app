@@ -334,7 +334,62 @@ fn is_client_window(handle: isize) -> bool {
     // 28 Nov (dev.306): and not the small window each client shows for a moment while it starts
     // (it got a preview that said "couldn't read the window").
     let big_enough = sized != 0 && rect.right - rect.left >= 300 && rect.bottom - rect.top >= 200;
-    owner.is_null() && class != "#32770" && big_enough
+    owner.is_null() && class != "#32770" && class != "Ghost" && big_enough && is_eve_program(handle)
+}
+
+/// Whether each process is EVE's own program (exefile.exe), by process id.
+#[cfg(windows)]
+static EVE_PROGRAMS: Mutex<Option<std::collections::HashMap<u32, bool>>> = Mutex::new(None);
+
+/// 28 Nov (dev.310): whether a window belongs to EVE's own program (exefile.exe). When a client
+/// stops answering for 5 s, Windows covers it with a "ghost" copy of its window, same title,
+/// owned by Windows' desktop window manager: 17 of them were taken for login screens
+/// (Login 34–50) during a launch, and one was even given a loading slot.
+#[cfg(windows)]
+fn is_eve_program(handle: isize) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    // SAFETY: reads which process owns a window.
+    unsafe { GetWindowThreadProcessId(handle as _, &mut pid) };
+    if pid == 0 {
+        return false;
+    }
+    if let Some(known) = EVE_PROGRAMS.lock().unwrap().as_ref().and_then(|m| m.get(&pid).copied()) {
+        return known;
+    }
+    // SAFETY: opens the process for limited queries only, and closes it below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        // Not ours to read (Windows' own processes): not an EVE client. Not cached, in case it
+        // was only a moment's refusal.
+        return false;
+    }
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` holds `len` characters; Windows writes the path and its length.
+    let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } != 0;
+    // SAFETY: the handle opened above.
+    unsafe { CloseHandle(process) };
+    if !ok {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    let eve = is_eve_program_path(&path);
+    let mut guard = EVE_PROGRAMS.lock().unwrap();
+    let map = guard.get_or_insert_with(std::collections::HashMap::new);
+    if map.len() > 500 {
+        map.clear();
+    }
+    map.insert(pid, eve);
+    eve
+}
+
+/// Whether a program path is EVE's client program.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_eve_program_path(path: &str) -> bool {
+    path.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("exefile.exe"))
 }
 
 /// Cameras: each EVE client's window handle with its character, so the share page can tell
@@ -344,6 +399,7 @@ pub fn open_eve_windows() -> Vec<(String, isize)> {
     visible_titled_windows()
         .into_iter()
         .filter_map(|(title, handle)| Some((eve_character_from_title(&title)?, handle)))
+        .filter(|(_, handle)| is_eve_program(*handle))
         .collect()
 }
 
@@ -601,6 +657,15 @@ pub fn open_eve_windows() -> Vec<(String, isize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_eves_own_program_is_a_client() {
+        assert!(is_eve_program_path(r"C:\EVE\SharedCache\tq\bin64\exefile.exe"));
+        assert!(is_eve_program_path(r"D:\Games\EVE\bin64\ExeFile.EXE"));
+        assert!(!is_eve_program_path(r"C:\Windows\System32\dwm.exe"));
+        assert!(!is_eve_program_path(r"C:\Users\me\AppData\Local\eve-online\eve-online.exe"));
+        assert!(!is_eve_program_path("exefile.exe.bak"));
+    }
 
     const SCAN: &str = "ABC-123\tCosmic Signature\tWormhole\tUnstable Wormhole\t100.0%\t4.32 AU\n\
                         DEF-456\tCosmic Signature\t\t\t12.5%\t9.10 AU\n\

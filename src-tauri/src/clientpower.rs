@@ -129,8 +129,10 @@ pub struct Power {
     /// only the ones hidden in a stack or behind other windows are.
     #[serde(default = "yes")]
     pub visible: bool,
-    /// 28 Nov: launching mode: clients waiting for a loading slot are paused (Windows' suspend,
-    /// as in Task Manager / Process Explorer), so they don't fill the RAM while they wait.
+    /// 28 Nov: launching mode: when many clients start at once, they take turns loading at full
+    /// speed, as many at once as the free memory allows; the rest wait on one thread at low
+    /// priority. (dev.309 paused them instead: Windows then called them "Not Responding" and
+    /// covered them with ghost windows, and the queue was slower than letting them load.)
     #[serde(default = "yes")]
     pub launching: bool,
 }
@@ -412,6 +414,26 @@ fn awake_now() -> Vec<u32> {
     map.keys().copied().collect()
 }
 
+/// Memory a client needs while it loads (Tsa's PC, 28 Nov: about 1–1.5 GB each).
+const LOAD_MB: u32 = 1300;
+/// Memory kept free for Windows and everything else.
+const RESERVE_MB: u32 = 3000;
+
+/// dev.310: how many clients may load at full speed at once: as many as the free memory has
+/// room for (on top of the ones already loading), at most one per CPU thread; none past 95%
+/// used, one past 90%. 28 Nov: a fixed 4 was slower than letting 17 load at once (each still
+/// took about 23 s), while memory stayed under 85%.
+pub fn launch_slots(in_slot: usize, ram_pct: f32, free_mb: u32, threads: u32) -> usize {
+    if ram_pct > 95.0 {
+        return 0;
+    }
+    if ram_pct > 90.0 {
+        return 1;
+    }
+    let room = (free_mb.saturating_sub(RESERVE_MB) / LOAD_MB) as usize;
+    (in_slot + room).clamp(2, (threads as usize).max(2))
+}
+
 // ---- The watcher ----
 
 /// What the loop has done to each client: pid → the rule it's parked with (None: full speed).
@@ -449,10 +471,9 @@ pub fn start(app: &AppHandle) {
             let mut last_mem: HashMap<u32, u32> = HashMap::new();
             let mut stable_secs: HashMap<u32, u32> = HashMap::new();
             let mut ram_pct: f32 = 0.0;
-            // Launching mode: clients paused while they wait (pid → since when), and ones that
-            // waited too long paused (never paused again).
-            let mut paused: HashMap<u32, Instant> = HashMap::new();
-            let mut no_pause: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            let mut ram_free_mb: u32 = u32::MAX;
+            // dev.310: a line in the log every 10 s while clients load (slots, memory).
+            let mut last_launch_note = Instant::now();
             let mut loaded: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut boosted: std::collections::HashSet<u32> = std::collections::HashSet::new();
             loop {
@@ -485,8 +506,6 @@ pub fn start(app: &AppHandle) {
                 fps_caps.retain(|pid, _| pids.contains(pid));
                 quiet_secs.retain(|pid, _| pids.contains(pid));
                 slot_since.retain(|pid, _| pids.contains(pid));
-                paused.retain(|pid, _| pids.contains(pid));
-                no_pause.retain(|pid| pids.contains(pid));
                 last_mem.retain(|pid, _| pids.contains(pid));
                 stable_secs.retain(|pid, _| pids.contains(pid));
                 loaded.retain(|pid| pids.contains(pid));
@@ -506,17 +525,12 @@ pub fn start(app: &AppHandle) {
                         log::info!("client power: client {pid} had its loading slot for {} s", WARM_UP.as_secs());
                     }
                 }
-                let slots = if ram_pct > 95.0 {
-                    0
-                } else if ram_pct > 90.0 {
-                    1
-                } else {
-                    (imp::threads() / 3).max(2) as usize
-                };
                 let mut waiting: Vec<u32> = pids.iter().copied().filter(|p| !loaded.contains(p)).collect();
                 waiting.sort_by_key(|p| first_seen.get(p).copied());
                 let in_slot = waiting.iter().filter(|p| slot_since.contains_key(p)).count();
-                let next: Vec<u32> = waiting.iter().copied().filter(|p| !slot_since.contains_key(p)).take(slots.saturating_sub(in_slot)).collect();
+                let slots = if power.launching { launch_slots(in_slot, ram_pct, ram_free_mb, imp::threads()) } else { usize::MAX };
+                // One new slot per tick at most, so the memory reading can catch up.
+                let next: Vec<u32> = waiting.iter().copied().filter(|p| !slot_since.contains_key(p)).take(slots.saturating_sub(in_slot).min(1)).collect();
                 for pid in next {
                     slot_since.insert(pid, Instant::now());
                 }
@@ -541,27 +555,15 @@ pub fn start(app: &AppHandle) {
                         (*pid, state)
                     })
                     .collect();
-                // Launching mode: a client waiting for its slot is paused; it's unpaused the
-                // moment it gets one (or after 2 minutes, whatever happens).
-                for (pid, state) in &states {
-                    let wait = *state == "waiting" && power.launching && rule.is_some() && !no_pause.contains(pid);
-                    match (wait, paused.get(pid).copied()) {
-                        (true, None) => {
-                            imp::pause(*pid, true);
-                            paused.insert(*pid, Instant::now());
-                        }
-                        (true, Some(since)) if since.elapsed() > Duration::from_secs(120) => {
-                            imp::pause(*pid, false);
-                            paused.remove(pid);
-                            no_pause.insert(*pid);
-                            log::info!("client power: client {pid} waited 2 minutes paused: running it");
-                        }
-                        (false, Some(_)) => {
-                            imp::pause(*pid, false);
-                            paused.remove(pid);
-                        }
-                        _ => {}
-                    }
+                if power.launching && second && !waiting.is_empty() && last_launch_note.elapsed() >= Duration::from_secs(10) {
+                    last_launch_note = Instant::now();
+                    let loading = states.iter().filter(|(_, s)| *s == "loading").count();
+                    log::info!(
+                        "client power: launching: {loading} loading, {} waiting, {} loaded; memory {ram_pct:.0}% used, {:.1} GB free",
+                        waiting.len() - loading,
+                        pids.len() - waiting.len(),
+                        ram_free_mb as f32 / 1024.0
+                    );
                 }
                 // While clients are loading, parked ones that share threads get just one, so the
                 // loading ones have the rest of the PC.
@@ -667,6 +669,7 @@ pub fn start(app: &AppHandle) {
                 let (ram_used_mb, ram_total_mb) = imp::ram();
                 if ram_total_mb > 0 {
                     ram_pct = ram_used_mb as f32 / ram_total_mb as f32 * 100.0;
+                    ram_free_mb = ram_total_mb.saturating_sub(ram_used_mb);
                 }
                 let readings = Readings {
                     clients: clients
@@ -738,6 +741,18 @@ pub fn release_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_slots_follow_free_memory() {
+        // Plenty free: one per 1.3 GB above the 3 GB kept back, at most one per thread.
+        assert_eq!(launch_slots(0, 40.0, 19_000, 12), 12);
+        assert_eq!(launch_slots(0, 70.0, 9_000, 12), 4);
+        assert_eq!(launch_slots(3, 80.0, 5_600, 12), 5);
+        // Tight: still two, then one past 90%, none past 95%.
+        assert_eq!(launch_slots(0, 88.0, 3_500, 12), 2);
+        assert_eq!(launch_slots(4, 92.0, 2_000, 12), 1);
+        assert_eq!(launch_slots(4, 96.0, 1_000, 12), 0);
+    }
 
     #[test]
     fn limiter_moves_toward_the_target() {
