@@ -51,6 +51,15 @@
   .made { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid #23232a; }
   .made:first-child { border-top: 0; }
   .made .grow { flex: 1; }
+  code.copy { cursor: pointer; border: 1px solid #2f4f2f; border-radius: 5px; padding: 0 6px; }
+  code.copy:hover { border-color: var(--ok); }
+  code.copy.copied { color: var(--ok); }
+  .mock { margin-top: 12px; background: #1e1e1e; border: 1px solid #333; border-radius: 6px; padding: 10px 14px; }
+  .mockHead { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .mockGroup { background: #151515; padding: 8px 10px; font-size: 14px; }
+  .mock table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .mock th { text-align: left; font-size: 12px; padding: 6px 8px 2px; }
+  .mock td { padding: 4px 8px; border-bottom: 1px solid #262626; }
   /* 27 Nov: one step at a time. */
   .steps { display: flex; gap: 4px; flex-wrap: wrap; margin: 0 0 12px; }
   .steps button { border: 1px solid var(--line); background: #121216; color: var(--muted); border-radius: 999px; padding: 3px 11px; font-size: 12px; }
@@ -208,7 +217,7 @@
     [1600, 900], [1600, 1024], [1600, 1200], [1680, 1050], [1920, 1080], [1920, 1200], [1920, 1440], [2048, 1536], [2560, 1440], [2560, 1600], [3840, 2160]];
   const STEPS = [["start", "Start"], ["name", "Name"], ["who", "Who's in it"], ["base", "Settings from"], ["sound", "Sound & graphics"], ["window", "Window"], ["keys", "Pedal keys"], ["review", "Create"]];
 
-  let accounts = [], pick = {}, keys = { forward: null, backward: null };
+  let accounts = [], pick = {}, keys = { forward: null, backward: null }, loginNames = {};
   let editing = null; // { profile, name } while changing a group made here
   let levers = [], prefsList = [], values = {}, prefs = {};
   let step = 0, reached = 0;
@@ -310,6 +319,7 @@
       const cur = pick[a.nickname];
       const box = el("div", "acct" + (cur === "login" ? " login" : cur ? " on" : ""));
       box.append(el("b", null, a.nickname));
+      if (loginNames[a.nickname]) box.append(el("span", "muted", " " + loginNames[a.nickname] + " "));
       const chip = (text, value, cls) => {
         const c = el("button", "chip" + (cls ? " " + cls : "") + (cur === value ? " on" : ""), text);
         c.addEventListener("click", () => { pick[a.nickname] = cur === value ? null : value; render(); });
@@ -408,7 +418,7 @@
     const chars = Object.entries(pick).filter(([, v]) => typeof v === "number").map(([n, id]) => `${esc(n)}: ${esc(nameOf(id))}`);
     const logins = loginAccounts().sort(natural);
     if (chars.length) li(`<b>${chars.length} character${chars.length === 1 ? "" : "s"}:</b> ${chars.join(", ")}`);
-    if (logins.length) li(`<b>${logins.length} account${logins.length === 1 ? "" : "s"} at the login screen:</b> ${logins.map(esc).join(", ")}`);
+    if (logins.length) li(`<b>${logins.length} account${logins.length === 1 ? "" : "s"} at the login screen:</b> ${logins.map(n => loginNames[n] ? `${esc(n)} (${esc(loginNames[n])})` : esc(n)).join(", ")}`);
     const b = $("baseline");
     li(`<b>Settings from:</b> ${esc(b.options[b.selectedIndex]?.text || "—")}; ${document.querySelector("input[name=chars]:checked").value === "own" ? "each character keeps its own windows" : "everyone gets the baseline's windows"}`);
     const p = PRESETS.find(x => x.id === $("preset").value);
@@ -449,6 +459,19 @@
       const row = el("div", "made");
       const who = [m.characters.length && !(m.logins || []).length ? `${m.characters.length} characters` : "", (m.logins || []).length ? `${m.logins.length} login screens` : ""].filter(Boolean).join(" · ");
       row.append(el("b", null, m.name), el("span", "muted", `client profile “${m.profile}”${who ? " · " + who : ""}`), el("span", "grow"));
+      // 28 Nov: the launcher steps again, with the table of who goes where.
+      const steps = el("button", "btn small", "Launcher steps");
+      steps.addEventListener("click", () => {
+        const rows = [];
+        (m.logins || []).forEach(n => rows.push({ account: n, login: true, characters: [] }));
+        m.characters.forEach(id => {
+          const a = accounts.find(x => x.characters.some(c => c.id === id));
+          if (a && !(m.logins || []).includes(a.nickname)) rows.push({ account: a.nickname, login: false, characters: [a.characters.find(c => c.id === id).name] });
+        });
+        rows.sort((x, y) => natural(x.account, y.account));
+        showResult({ profile: m.profile, accounts: rows, window: false }, m.name);
+      });
+      row.append(steps);
       const edit = el("button", "btn small", "Edit");
       edit.addEventListener("click", () => startEdit(m));
       row.append(edit);
@@ -463,32 +486,51 @@
     });
   }
 
+  // 28 Nov: click a name to copy it (to paste into the launcher).
+  async function copyText(text, node) {
+    try { await navigator.clipboard.writeText(text); }
+    catch { const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
+    if (node) { const was = node.textContent; node.classList.add("copied"); node.textContent = "copied ✓"; setTimeout(() => { node.textContent = was; node.classList.remove("copied"); }, 900); }
+  }
+  const copyChip = (text) => { const c = el("code", "copy", text); c.title = "Click to copy"; c.addEventListener("click", () => copyText(text, c)); return c; };
+  const who = (a) => loginNames[a.account] || null;
+
   function showResult(r, name) {
     const box = $("result"); box.hidden = false; box.innerHTML = "";
     box.append(el("h3", null, `✓ “${name}” is ready`));
     box.lastChild.style.margin = "0";
     const ol = el("ol");
-    const li0 = el("li"); li0.innerHTML = `<b>Close the EVE launcher</b> if it's open (File → Exit, or right-click its tray icon → Exit), then start it again so it sees the new client profile <code></code>.`;
-    li0.querySelector("code").textContent = r.profile; ol.append(li0);
+    const li0 = el("li"); li0.innerHTML = `<b>Close the EVE launcher</b> completely (right-click its tray icon → Exit), then start it again so it sees the new client profile. `;
     const open = el("button", "btn red small", "▶ Open the EVE launcher");
-    open.style.marginLeft = "8px";
     open.addEventListener("click", () => invoke("open_launcher").catch(e => status(String(e), "bad")));
-    li0.append(open);
-    const li1 = el("li"); li1.innerHTML = `In the launcher: <b>⚙ Settings → EVE Online → Launch Groups</b>, type <code></code> and <b>Create</b>.`;
-    li1.querySelector("code").textContent = name; ol.append(li1);
-    const logins = r.accounts.filter(a => a.login), chars = r.accounts.filter(a => !a.login);
-    chars.forEach(a => {
-      const li = el("li"); li.innerHTML = `Add account <b></b> (<span></span>) and set its <b>Client profile</b> to <code></code>.`;
-      li.querySelectorAll("b")[0].textContent = a.account; li.querySelector("span").textContent = a.characters.join(", "); li.querySelector("code").textContent = r.profile;
-      ol.append(li);
-    });
-    if (logins.length) {
-      const li = el("li"); li.innerHTML = `Add these accounts with <b>Client profile</b> <code></code> and <b>Character: None</b> (they stay at the login screen): <span></span>.`;
-      li.querySelector("code").textContent = r.profile; li.querySelector("span").textContent = logins.map(a => a.account).join(", ");
-      ol.append(li);
-    }
+    li0.append(open); ol.append(li0);
+    const li1 = el("li"); li1.innerHTML = `In the launcher: <b>⚙ Settings → EVE Online → Launch Groups</b>. Type the group's name `;
+    li1.append(copyChip(name), document.createTextNode(" (click it to copy) in “Add launch group” and press "), el("b", null, "CREATE"), document.createTextNode("."));
+    ol.append(li1);
+    const li2 = el("li"); li2.innerHTML = `Open the new group and add each account below: pick its <b>User account</b>, leave or pick the <b>Character</b> as shown, and set <b>Client profile</b> to `;
+    li2.append(copyChip(r.profile), document.createTextNode(". The launcher calls accounts by their EVE login name; the table shows which is which."));
+    ol.append(li2);
     const last = el("li"); last.textContent = "Launch the group. " + (r.window ? "Every client opens in the spot you picked. " : "") + "Previews open by themselves when the clients start; cycle with your pedal keys."; ol.append(last);
     box.append(ol);
+
+    // What the launcher's group should look like, row by row.
+    const mock = el("div", "mock");
+    mock.append(el("div", "mockHead", "In the launcher it should look like this"));
+    const grp = el("div", "mockGroup"); grp.append(el("span", null, "⌃ "), el("span", null, name)); mock.append(grp);
+    const table = el("table");
+    const hr = el("tr"); ["", "User account", "Character", "Client profile"].forEach(h => hr.append(el("th", null, h))); table.append(hr);
+    r.accounts.forEach(a => {
+      const tr = el("tr");
+      tr.append(el("td", "muted", a.account));
+      const user = el("td"); const login = a.loginName || who(a);
+      if (login) user.append(copyChip(login)); else user.append(el("span", "muted", `account ${a.account} (log it in once to see its login name)`));
+      tr.append(user);
+      tr.append(el("td", a.login ? "muted" : "", a.login ? "None (leave “Pick a character”)" : a.characters.join(", ")));
+      const prof = el("td"); prof.append(copyChip(r.profile)); tr.append(prof);
+      table.append(tr);
+    });
+    mock.append(table);
+    box.append(mock);
     box.scrollIntoView({ behavior: "smooth" });
   }
 
@@ -586,6 +628,7 @@
     $("keys").append(keyButton("Next", (k) => { keys.forward = k; }), keyButton("Prev", (k) => { keys.backward = k; }));
     try { await invoke("seat_refresh"); } catch (e) { status("Your accounts: " + e, "bad"); }
     accounts = (await invoke("seat_launch_groups").catch(() => ({ accounts: [] }))).accounts || [];
+    loginNames = await invoke("account_login_names").catch(() => ({}));
     accounts.sort((a, b) => natural(a.nickname, b.nickname));
     go(0);
     loadMade();

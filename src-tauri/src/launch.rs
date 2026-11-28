@@ -292,6 +292,19 @@ pub fn account_users(app: &AppHandle, accounts: &[&SeatAccount]) -> Vec<Option<u
             users[i] = Some(user);
         }
     }
+    // 28 Nov: an EVE login name ending in an account's number ("tsawind13" for account 13) ties
+    // the two, before the first-come guesses below (Tsa's Alphas got each other's numbers that
+    // way: account 13 had tsawind26).
+    for (user, info) in crate::pcaccounts::infos(app) {
+        if users.contains(&Some(user)) {
+            continue;
+        }
+        let Some(n) = info.login.as_deref().and_then(trailing_number) else { continue };
+        let matches: Vec<usize> = (0..accounts.len()).filter(|i| users[*i].is_none() && trailing_number(&accounts[*i].nickname) == Some(n)).collect();
+        if let [i] = matches[..] {
+            users[i] = Some(user);
+        }
+    }
     for (user, id) in crate::clipboard::learned_logins() {
         if users.contains(&Some(user)) {
             continue;
@@ -303,6 +316,12 @@ pub fn account_users(app: &AppHandle, accounts: &[&SeatAccount]) -> Vec<Option<u
         }
     }
     users
+}
+
+/// The number a name ends in: "tsawind13" → 13, "07" → 7, "tsawind" → None.
+pub(crate) fn trailing_number(name: &str) -> Option<u32> {
+    let digits: String = name.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
+    digits.parse().ok()
 }
 
 /// Read the saved accounts once on start-up so login screens get their account's number.
@@ -1080,6 +1099,14 @@ mod order_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_at_the_end_of_names() {
+        assert_eq!(trailing_number("tsawind13"), Some(13));
+        assert_eq!(trailing_number("07"), Some(7));
+        assert_eq!(trailing_number("tsawind"), None);
+        assert_eq!(trailing_number("Tsawind2"), Some(2));
+    }
 
     #[test]
     fn launcher_log_groups_characters_by_account() {

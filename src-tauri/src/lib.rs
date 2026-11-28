@@ -618,6 +618,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_login_profile,
             clientbar::clientbar_place_like,
             groupsetup::group_setup_create,
+            groupsetup::account_login_names,
             groupsetup::group_setup_update,
             piscan::piscan_planets,
             piscan::piscan_cells,

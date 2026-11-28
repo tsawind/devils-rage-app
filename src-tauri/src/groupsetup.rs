@@ -162,8 +162,17 @@ fn plan(root: &Path, setup: &NewGroup, members: &[Member], base_char: &Path, bas
     files
 }
 
-fn summary(members: &[Member]) -> Vec<serde_json::Value> {
-    members.iter().map(|m| serde_json::json!({ "account": m.nickname, "characters": m.names, "login": m.login })).collect()
+/// 28 Nov: with each account's EVE login name (what the launcher's "User account" list shows),
+/// when this PC has seen it.
+fn summary(app: &AppHandle, members: &[Member]) -> Vec<serde_json::Value> {
+    let infos = crate::pcaccounts::infos(app);
+    members
+        .iter()
+        .map(|m| {
+            let name = m.user.and_then(|u| infos.get(&u)).and_then(|i| i.login.clone());
+            serde_json::json!({ "account": m.nickname, "characters": m.names, "login": m.login, "loginName": name })
+        })
+        .collect()
 }
 
 /// The group's window, written into its folder's core_public__.yaml.
@@ -256,7 +265,7 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     let _ = crate::launch::seat_refresh(app.clone()).await;
     log::info!("new launch group {name}: settings_{folder}, {} characters, {} login screens", setup.character_ids.len(), setup.login_accounts.len());
 
-    Ok(serde_json::json!({ "groupId": group_id, "profile": folder, "accounts": summary(&members), "window": setup.window.is_some() }))
+    Ok(serde_json::json!({ "groupId": group_id, "profile": folder, "accounts": summary(&app, &members), "window": setup.window.is_some() }))
 }
 
 async fn save_seat_group(app: &AppHandle, name: &str, ids: &[u64], logins: &[u64]) -> Result<u64, String> {
@@ -445,4 +454,19 @@ mod tests {
         assert!(newest_anywhere(&root, "core_char_7.dat", None).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// 28 Nov: each account's EVE login name by nickname ("01" → "tsawind"), as far as this PC knows,
+/// so the steps can say what the launcher's "User account" list shows.
+#[tauri::command]
+pub fn account_login_names(app: AppHandle) -> std::collections::BTreeMap<String, String> {
+    let seat = crate::launch::load_seat(&app);
+    let accounts: Vec<&crate::launch::SeatAccount> = seat.accounts.iter().collect();
+    let users = crate::launch::account_users(&app, &accounts);
+    let infos = crate::pcaccounts::infos(&app);
+    accounts
+        .iter()
+        .zip(users)
+        .filter_map(|(a, u)| Some((a.nickname.clone(), infos.get(&u?)?.login.clone()?)))
+        .collect()
 }
