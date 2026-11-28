@@ -365,15 +365,114 @@ pub fn open_window(page: Option<String>) {
     if shown == Some(true) {
         return;
     }
+    let spot = spot::load(app);
     let built = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(page.into()))
         .title("Devil's Peepshow")
         .inner_size(860.0, 720.0)
         .min_inner_size(620.0, 480.0)
+        .visible(spot.is_none())
         .initialization_script("window.__PEEPSHOW__ = true;")
         .disable_drag_drop_handler()
         .build();
-    if let Err(err) = built {
-        log::warn!("couldn't open Peepshow's window: {err}");
+    match built {
+        Ok(window) => {
+            if let Some(spot) = spot {
+                spot::put(&window, spot);
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            let handle = window.clone();
+            window.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::CloseRequested { .. }) {
+                    spot::remember(&handle);
+                }
+            });
+        }
+        Err(err) => log::warn!("couldn't open Peepshow's window: {err}"),
+    }
+}
+
+/// 28 Nov: Peepshow's own window opens where it was last closed, at the same size
+/// (peepshow-window.json in Peepshow's settings folder). A spot that's no longer on any screen
+/// is ignored.
+mod spot {
+    use serde::{Deserialize, Serialize};
+    use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+    const FILE: &str = "peepshow-window.json";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Spot {
+        pub x: i32,
+        pub y: i32,
+        pub width: u32,
+        pub height: u32,
+    }
+
+    fn path(app: &AppHandle) -> Option<std::path::PathBuf> {
+        app.path().app_config_dir().ok().map(|d| d.join(FILE))
+    }
+
+    pub fn load(app: &AppHandle) -> Option<Spot> {
+        let text = std::fs::read_to_string(path(app)?).ok()?;
+        let spot: Spot = serde_json::from_str(&text).ok()?;
+        let screens: Vec<(i32, i32, i32, i32)> = app
+            .available_monitors()
+            .ok()?
+            .iter()
+            .map(|m| (m.position().x, m.position().y, m.size().width as i32, m.size().height as i32))
+            .collect();
+        on_a_screen(spot, &screens).then_some(spot)
+    }
+
+    /// Its title bar (the top 40 px, at least 120 px of it) is on one of the screens.
+    pub fn on_a_screen(spot: Spot, screens: &[(i32, i32, i32, i32)]) -> bool {
+        if spot.width < 200 || spot.height < 150 {
+            return false;
+        }
+        screens.iter().any(|&(x, y, w, h)| {
+            let left = spot.x.max(x);
+            let right = (spot.x + spot.width as i32).min(x + w);
+            right - left >= 120 && spot.y >= y && spot.y + 40 <= y + h
+        })
+    }
+
+    pub fn put(window: &WebviewWindow, spot: Spot) {
+        let _ = window.set_size(PhysicalSize::new(spot.width, spot.height));
+        let _ = window.set_position(PhysicalPosition::new(spot.x, spot.y));
+    }
+
+    pub fn remember(window: &WebviewWindow) {
+        if window.is_minimized().unwrap_or(false) || window.is_maximized().unwrap_or(false) {
+            return;
+        }
+        let (Ok(at), Ok(size)) = (window.outer_position(), window.inner_size()) else { return };
+        let spot = Spot { x: at.x, y: at.y, width: size.width, height: size.height };
+        // Minimized windows report -32000; never keep that.
+        if spot.x <= -30000 || spot.y <= -30000 {
+            return;
+        }
+        let Some(file) = path(window.app_handle()) else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, serde_json::to_string(&spot).unwrap_or_default());
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn spot_must_be_on_a_screen() {
+            let screens = [(0, 0, 1920, 1080), (1920, 0, 2560, 1440)];
+            let at = |x, y| Spot { x, y, width: 860, height: 720 };
+            assert!(on_a_screen(at(100, 100), &screens));
+            assert!(on_a_screen(at(2500, 200), &screens));
+            assert!(!on_a_screen(at(5000, 100), &screens));
+            assert!(!on_a_screen(at(100, -500), &screens));
+            assert!(!on_a_screen(Spot { x: 10, y: 10, width: 50, height: 50 }, &screens));
+        }
     }
 }
 

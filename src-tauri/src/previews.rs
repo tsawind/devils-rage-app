@@ -412,7 +412,7 @@ mod orphans {
     pub fn sweep(app: &tauri::AppHandle) {
         use tauri::Manager;
         use windows_sys::Win32::Foundation::{HWND, LPARAM};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, ShowWindow, GWL_EXSTYLE, SW_HIDE, WM_CLOSE, WS_EX_TOOLWINDOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, ShowWindow, GWL_EXSTYLE, SW_HIDE, WM_CLOSE, WS_EX_TOOLWINDOW};
         let known: Vec<isize> = app.webview_windows().values().filter_map(crate::clientbar::our_hwnd).collect();
         let me = std::process::id();
         let mut found: Vec<isize> = Vec::new();
@@ -439,14 +439,21 @@ mod orphans {
             if ex & WS_EX_TOOLWINDOW == 0 {
                 continue;
             }
+            // 28 Nov (dev.294): only a lost *preview* counts, known by its title ("Login 8 ·
+            // preview"). dev.292–293 also closed Tauri's own hidden "Tao Thread Event Target"
+            // window, which every window of the program needs: Peepshow stopped answering a few
+            // seconds after it started (its window wouldn't open, the pedal key couldn't be
+            // recorded).
+            let mut title = [0u16; 256];
+            let n = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+            let title = String::from_utf16_lossy(&title[..n.max(0) as usize]);
             let mut class = [0u16; 64];
             let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
             let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
-            // Menus, tooltips and the like are Windows' own; only our webview windows count.
-            if class.starts_with('#') || class.contains("tooltip") || class.contains("Tray") {
+            if !is_lost_preview(&title, &class) {
                 continue;
             }
-            log::info!("previews: closed a leftover window Tauri had lost ({class})");
+            log::info!("previews: closed a leftover window Tauri had lost ({title})");
             // SAFETY: hide it at once; ask it to close.
             unsafe {
                 ShowWindow(hwnd, SW_HIDE);
@@ -457,6 +464,26 @@ mod orphans {
 
     #[cfg(not(windows))]
     pub fn sweep(_app: &tauri::AppHandle) {}
+
+    /// A window of ours Tauri lost that the sweep may close: a preview (by its title), never
+    /// Tauri's or Windows' own windows.
+    pub(crate) fn is_lost_preview(title: &str, class: &str) -> bool {
+        title.ends_with(" · preview") && !class.starts_with("Tao") && !class.starts_with('#')
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::is_lost_preview;
+
+        #[test]
+        fn only_previews_are_swept() {
+            assert!(is_lost_preview("Login 8 · preview", "Window Class"));
+            assert!(!is_lost_preview("", "Tao Thread Event Target"));
+            assert!(!is_lost_preview("Login 8 · preview", "Tao Thread Event Target"));
+            assert!(!is_lost_preview("Devil's Peepshow", "Window Class"));
+            assert!(!is_lost_preview("", "#32768"));
+        }
+    }
 }
 
 /// 27 Nov: Windows wouldn't let a preview be dragged smaller than 136 × 39 (its default smallest
