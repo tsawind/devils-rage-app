@@ -23,6 +23,9 @@
   .b.cam { color: var(--purple); }
   .b.cam.rec { color: #ff4d4d; animation: recblink 1.6s infinite; }
   @keyframes recblink { 50% { opacity: .45; } }
+  .it.mode { display: block; text-align: left; cursor: pointer; }
+  .it.mode span { display: block; color: #9a9aa8; font-size: 11px; margin-left: 22px; }
+  .b.cam.sure { color: #ffb020; }
   .menu select { background: #0d0d10; color: var(--text); border: 1px solid #3a3a44; border-radius: 6px; font: inherit; padding: 2px 4px; margin-left: 6px; }
   .b.x:hover { background: var(--red); color: #fff; }
   .b.x.sure { background: var(--red-hi); color: #fff; width: 58px; font-size: 11px; font-weight: 600; }
@@ -138,15 +141,15 @@
 
 <div class="menu" id="camMenu">
   <h4 id="camTitle">Camera</h4>
-  <div class="m">Record this client to a video file on this PC (the app's Videos folder), with its own sound. Nothing leaves the PC.</div>
-  <button class="it" id="rec">⏺ Record this client</button>
-  <div class="row" id="recSpeed"><span class="m" style="margin:0">Pictures a second</span>
-    <select id="recFps"><option value="2">2 (long watches)</option><option value="5" selected>5</option><option value="10">10</option><option value="15">15 (smooth)</option></select></div>
+  <div class="m">Click the camera twice to start or stop. This picks what it does.</div>
+  <label class="it mode"><input type="radio" name="camMode" value="mapper"> 📡 <b>Mapper stream</b><span>Live on the mapper's camera wall (Share a camera), with its watch areas.</span></label>
+  <label class="it mode"><input type="radio" name="camMode" value="intel"> 🛰 <b>Intel watch</b><span>Long watches of a hole or a structure: a few sharp pictures a second, saved on this PC.</span></label>
+  <label class="it mode"><input type="radio" name="camMode" value="gameplay"> 🎬 <b>Gameplay</b><span>The client at its own size, as smooth as this PC manages, for videos to keep or share.</span></label>
+  <div class="row" id="fpsRow"><span class="m" style="margin:0">Pictures a second</span><select id="recFps"></select></div>
+  <div class="m" id="fpsNote"></div>
+  <button class="it" id="rec">⏺ Start</button>
   <button class="it" id="vidFolder">📁 Open the Videos folder</button>
   <button class="it" id="snap">📷 Snapshot of this client</button>
-  <hr>
-  <div class="m">Surveillance on the mapper (Share a camera): every camera and watch area set up for this client.</div>
-  <div class="row"><button id="camOn">Camera on</button><button id="camOff">Camera off</button></div>
   <button class="it" id="camShare">Open Share a camera</button>
   <div class="say" id="camSay"></div>
 </div>
@@ -337,50 +340,84 @@
     invoke("clientbar_close", { name: NAME }).catch(() => {});
   });
 
-  // 📹 Camera: record this client to a video file here (27 Nov), and the mapper's surveillance.
+  // 📹 Camera (28 Nov): click twice to start or stop, right-click for what it does: a mapper stream,
+  // an intel watch (long, slow, sharp) or gameplay (the client's own size, smooth).
   const target = { kind: "client", name: NAME };
-  const mmss = (t) => `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+  const mmss = (t) => `${Math.floor(t / 3600) ? Math.floor(t / 3600) + ":" + String(Math.floor(t / 60) % 60).padStart(2, "0") : Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+  const FPS = { intel: [[1, "1 (many hours)"], [2, "2"], [5, "5"]], gameplay: [[15, "15"], [30, "30"], [60, "60"]] };
+  const DEFAULT_FPS = { intel: 2, gameplay: 30 };
+  const camPref = (k, d) => { try { return localStorage.getItem("cam." + k) ?? d; } catch { return d; } };
+  const setCamPref = (k, v) => { try { localStorage.setItem("cam." + k, v); } catch {} };
+  let camMode = camPref("mode", "intel");
+  let mapperOn = false;
   async function videoState() {
     const all = await invoke("camrec_status").catch(() => []);
     const me = all.find(r => r.name === NAME);
-    $("cam").classList.toggle("rec", !!me);
-    $("cam").title = me ? `Recording ${mmss(me.secs)} · ${me.mb} MB${me.sound ? "" : " · no sound"}` : "Camera: record this client to a video, and the mapper's surveillance";
-    $("rec").textContent = me ? `⏹ Stop recording (${mmss(me.secs)}, ${me.mb} MB${me.sound ? ", with sound" : ", pictures only"})` : "⏺ Record this client";
-    $("recSpeed").style.display = me ? "none" : "";
+    const on = !!me || (camMode === "mapper" && mapperOn);
+    if (!$("cam").classList.contains("sure")) $("cam").classList.toggle("rec", on);
+    $("cam").title = me ? `Recording ${mmss(me.secs)} · ${me.mb} MB${me.sound ? "" : " · no sound"} · click twice to stop`
+      : camMode === "mapper" && mapperOn ? "Streaming to the mapper · click twice to stop"
+      : `Camera: click twice to start (${{ mapper: "mapper stream", intel: "intel watch", gameplay: "gameplay" }[camMode]}) · right-click for settings`;
+    $("rec").textContent = me ? `⏹ Stop recording (${mmss(me.secs)}, ${me.mb} MB${me.sound ? ", with sound" : ", pictures only"})`
+      : camMode === "mapper" ? (mapperOn ? "⏹ Stop the mapper stream" : "▶ Start the mapper stream") : "⏺ Start recording";
     return me;
   }
+  function renderCamMode() {
+    document.querySelectorAll("input[name=camMode]").forEach(r => { r.checked = r.value === camMode; });
+    const list = FPS[camMode];
+    $("fpsRow").style.display = list ? "" : "none";
+    if (list) {
+      const sel = $("recFps"); sel.innerHTML = "";
+      list.forEach(([v, t]) => sel.append(new Option(t, String(v))));
+      sel.value = camPref("fps." + camMode, String(DEFAULT_FPS[camMode]));
+    }
+    $("fpsNote").textContent = camMode === "gameplay" ? "Saved at the client's own size. How smooth it really is depends on this PC; 60 a second needs the GPU recorder (coming next)." : camMode === "intel" ? "1 a second is about 1 GB an hour of 1080p; 2 about twice that." : "";
+    videoState();
+  }
+  document.querySelectorAll("input[name=camMode]").forEach(r => r.addEventListener("change", () => { camMode = r.value; setCamPref("mode", camMode); renderCamMode(); }));
+  $("recFps").addEventListener("change", () => setCamPref("fps." + camMode, $("recFps").value));
+
+  async function camToggle() {
+    const me = await videoState();
+    if (me) {
+      say("camSay", await invoke("camrec_stop", { name: NAME }).catch(e => String(e)), "ok");
+    } else if (camMode === "mapper") {
+      try { say("camSay", await invoke("clientbar_camera", { name: NAME, on: !mapperOn }), "ok"); mapperOn = !mapperOn; } catch (e) { say("camSay", String(e), "bad"); }
+    } else {
+      const fps = Number(camPref("fps." + camMode, String(DEFAULT_FPS[camMode])));
+      try { say("camSay", await invoke("camrec_start", { name: NAME, fps, kind: camMode }), "ok"); } catch (e) { say("camSay", String(e), "bad"); }
+    }
+    setTimeout(videoState, 700);
+  }
+  // Click twice, like ✕.
+  let camArmed = null;
+  function disarmCam() { clearTimeout(camArmed); camArmed = null; $("cam").classList.remove("sure"); videoState(); }
+  $("cam").addEventListener("click", () => {
+    if (!camArmed) {
+      $("cam").classList.remove("rec");
+      $("cam").classList.add("sure");
+      camArmed = setTimeout(disarmCam, 2500);
+      return;
+    }
+    disarmCam();
+    camToggle();
+  });
   async function openCamera() {
     if (menu === "camMenu") { closeMenus(); back(); return; }
     $("camTitle").textContent = "Camera · " + NAME;
-    await videoState();
+    renderCamMode();
     openMenu("camMenu");
   }
-  $("cam").addEventListener("click", openCamera);
+  $("cam").addEventListener("contextmenu", (e) => { e.preventDefault(); openCamera(); });
   $("gCam").addEventListener("click", () => { closeMenus(); openCamera(); });
   $("snap").addEventListener("click", async () => {
     say("camSay", "Taking it…");
     try { say("camSay", "Saved " + await invoke("dev_snapshot_take", { target }), "ok"); } catch (e) { say("camSay", String(e), "bad"); }
   });
-  $("rec").addEventListener("click", async () => {
-    if (await videoState()) {
-      say("camSay", await invoke("camrec_stop", { name: NAME }).catch(e => String(e)), "ok");
-      setTimeout(videoState, 800);
-      return;
-    }
-    try {
-      say("camSay", await invoke("camrec_start", { name: NAME, fps: Number($("recFps").value) }), "ok");
-      setTimeout(videoState, 600);
-    } catch (e) { say("camSay", String(e), "bad"); }
-  });
+  $("rec").addEventListener("click", camToggle);
   $("vidFolder").addEventListener("click", () => invoke("dev_open_kind", { kind: "videos" }).then(m => say("camSay", "Opened " + m)).catch(e => say("camSay", String(e), "bad")));
   let camTick = 0;
   setInterval(() => { camTick++; if (menu === "camMenu" || camTick % 3 === 0) videoState(); }, 1000);
-  for (const [id, on] of [["camOn", true], ["camOff", false]]) {
-    $(id).addEventListener("click", async () => {
-      say("camSay", "…");
-      try { say("camSay", await invoke("clientbar_camera", { name: NAME, on }), "ok"); } catch (e) { say("camSay", String(e), "bad"); }
-    });
-  }
   $("camShare").addEventListener("click", async () => {
     try { say("camSay", await invoke("clientbar_camera", { name: NAME, on: true }).then(() => "Share a camera is open.")); } catch (e) { say("camSay", String(e), "bad"); }
   });

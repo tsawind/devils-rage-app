@@ -16,9 +16,15 @@ use tauri::AppHandle;
 
 const PART: Duration = Duration::from_secs(600);
 const PART_BYTES: u64 = 900 << 20;
-/// Pictures this wide at most (EVE's text stays readable).
-const WIDTH: u32 = 1280;
-const QUALITY: u8 = 70;
+/// 28 Nov: what each kind of recording uses: pictures this wide at most (0: the client's own
+/// size), and JPEG quality. Intel watches are long and slow; gameplay is the client as it is.
+fn look_for(kind: &str) -> (u32, u8) {
+    match kind {
+        "gameplay" => (0, 92),
+        "intel" => (1920, 85),
+        _ => (1920, 80),
+    }
+}
 pub const AUDIO_RATE: u32 = 48_000;
 
 struct Recording {
@@ -239,20 +245,22 @@ fn handle_of(character: &str) -> Option<isize> {
     crate::clipboard::open_clients().into_iter().find(|(name, _)| name == character).map(|(_, h)| h)
 }
 
-fn jpeg_of(handle: isize) -> Option<(u32, u32, Vec<u8>)> {
-    let pic = crate::capture::window_picture(handle, WIDTH).ok()?;
+fn jpeg_of(handle: isize, width: u32, quality: u8) -> Option<(u32, u32, Vec<u8>)> {
+    let pic = crate::capture::window_picture(handle, if width == 0 { 8192 } else { width }).ok()?;
     if pic.width < 16 || pic.height < 16 {
         return None;
     }
     let mut jpeg = Vec::with_capacity(200 * 1024);
-    jpeg_encoder::Encoder::new(&mut jpeg, QUALITY).encode(&pic.bgra, pic.width as u16, pic.height as u16, jpeg_encoder::ColorType::Bgra).ok()?;
+    jpeg_encoder::Encoder::new(&mut jpeg, quality).encode(&pic.bgra, pic.width as u16, pic.height as u16, jpeg_encoder::ColorType::Bgra).ok()?;
     Some((pic.width, pic.height, jpeg))
 }
 
 /// Start recording `character`'s client (already recording: nothing changes).
 #[tauri::command]
-pub fn camrec_start(app: AppHandle, name: String, fps: Option<u32>) -> Result<String, String> {
-    let fps = fps.unwrap_or(5).clamp(1, 30);
+pub fn camrec_start(app: AppHandle, name: String, fps: Option<u32>, kind: Option<String>) -> Result<String, String> {
+    let fps = fps.unwrap_or(5).clamp(1, 60);
+    let kind = kind.unwrap_or_else(|| "intel".into());
+    let (width, quality) = look_for(&kind);
     let mut all = RECORDINGS.lock().unwrap();
     if all.contains_key(&name) {
         return Ok(format!("Already recording {name}."));
@@ -273,17 +281,17 @@ pub fn camrec_start(app: AppHandle, name: String, fps: Option<u32>) -> Result<St
     std::thread::Builder::new()
         .name("camrec".into())
         .spawn(move || {
-            record(&who, handle, &dir, fps, &stop, &state, &sound, &hearing);
+            record(&who, handle, &dir, fps, (width, quality), &stop, &state, &sound, &hearing);
             RECORDINGS.lock().unwrap().remove(&who);
             stop.store(true, Ordering::SeqCst);
         })
         .map_err(|e| e.to_string())?;
-    log::info!("camera: recording {name} at {fps}/s");
+    log::info!("camera: recording {name} ({kind}) at {fps}/s");
     Ok(format!("Recording {name} to {}.", crate::devrec::kind_dir(&app, crate::devrec::Kind::Videos).map(|d| d.display().to_string()).unwrap_or_default()))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, stop: &AtomicBool, state: &Mutex<(PathBuf, u64, u32, bool)>, sound: &Mutex<Vec<u8>>, hearing: &AtomicBool) {
+fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality): (u32, u8), stop: &AtomicBool, state: &Mutex<(PathBuf, u64, u32, bool)>, sound: &Mutex<Vec<u8>>, hearing: &AtomicBool) {
     let every = Duration::from_secs_f64(1.0 / fps as f64);
     // Give the sound a moment to start, so the first file knows whether it has sound.
     std::thread::sleep(Duration::from_millis(400));
@@ -293,7 +301,7 @@ fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, stop: &AtomicBool
     let mut total_before = 0u64;
     while !stop.load(Ordering::SeqCst) {
         let tick = Instant::now();
-        let got = jpeg_of(handle);
+        let got = jpeg_of(handle, width, quality);
         match &got {
             Some(_) => gone_since = None,
             None => {
