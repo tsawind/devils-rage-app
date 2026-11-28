@@ -54,6 +54,10 @@ pub fn next_in_cycle(order: &[String], open: &HashSet<String>, current: Option<&
 /// The group's next client from the one in front right now (`focused`), not from where the
 /// pedal last went: clicking a client by hand and then pressing the pedal goes to its neighbour.
 pub fn advance(group_id: &str, order: &[String], open: &HashSet<String>, focused: Option<&str>, forward: bool) -> Option<String> {
+    // 28 Nov: when the window in front isn't one of the group's (this app, a browser), carry on
+    // from the one the pedal brought up last instead of starting over.
+    let last = CURSOR.lock().unwrap().as_ref().and_then(|m| m.get(group_id).cloned());
+    let focused = focused.filter(|f| order.iter().any(|o| o == f)).or(last.as_deref().filter(|l| open.contains(*l)));
     let next = next_in_cycle(order, open, focused, forward)?;
     let mut guard = CURSOR.lock().unwrap();
     guard.get_or_insert_with(HashMap::new).insert(group_id.to_string(), next.clone());
@@ -136,15 +140,27 @@ mod tests {
 
     #[test]
     fn advance_moves_on_from_the_client_in_front() {
-        forget("g");
+        forget("g2");
         let order = list(&["A", "B", "C"]);
         let open = set(&["A", "B", "C"]);
         // Each press brings one forward; the next press starts from that one (now in front).
-        let first = advance("g", &order, &open, None, true);
+        let first = advance("g2", &order, &open, None, true);
         assert_eq!(first.as_deref(), Some("A"));
-        assert_eq!(advance("g", &order, &open, first.as_deref(), true).as_deref(), Some("B"));
-        assert_eq!(advance("g", &order, &open, Some("B"), false).as_deref(), Some("A"));
-        forget("g");
+        assert_eq!(advance("g2", &order, &open, first.as_deref(), true).as_deref(), Some("B"));
+        assert_eq!(advance("g2", &order, &open, Some("B"), false).as_deref(), Some("A"));
+        forget("g2");
+    }
+
+    #[test]
+    fn carries_on_when_something_else_is_in_front() {
+        forget("g3");
+        let order = list(&["Login 1", "Login 2", "Login 3"]);
+        let open = set(&["Login 1", "Login 2", "Login 3"]);
+        assert_eq!(advance("g3", &order, &open, None, true).as_deref(), Some("Login 1"));
+        // This app was in front (not one of the group): on from Login 1, not back to it.
+        assert_eq!(advance("g3", &order, &open, Some("Devil's Peepshow"), true).as_deref(), Some("Login 2"));
+        assert_eq!(advance("g3", &order, &open, None, true).as_deref(), Some("Login 3"));
+        forget("g3");
     }
 
     #[test]

@@ -1030,7 +1030,17 @@ mod hotkeys {
         open.extend(logins.iter().map(|h| format!("login:{h}")));
         // Step from the client in front now (a login window counts by its handle).
         let front = crate::clipboard::foreground_handle();
-        let focused = if logins.contains(&front) { Some(format!("login:{front}")) } else { crate::clipboard::foreground_client() };
+        // 28 Nov: a group of its own login screens lists them as "Login N": the one in front is
+        // found by that name (it was looked for as "login:<handle>", never matched, and the
+        // pedal went back to Login 1 every time).
+        let front_name = clients.iter().find(|(_, h)| *h == front).map(|(n, _)| n.clone()).filter(|n| order.contains(n));
+        let focused = if front_name.is_some() {
+            front_name
+        } else if logins.contains(&front) {
+            Some(format!("login:{front}"))
+        } else {
+            crate::clipboard::foreground_client()
+        };
         if let Some(next) = crate::cycle::advance(&group_id, &order, &open, focused.as_deref(), forward) {
             match crate::cycle::login_handle(&next).or_else(|| super::login_number(&next).and_then(|_| clients.iter().find(|(n, _)| *n == next).map(|(_, h)| *h))) {
                 Some(handle) => crate::capture::focus_handle(handle),
