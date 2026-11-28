@@ -80,6 +80,10 @@ impl Rule {
         Rule { method: "cap".into(), cap, weight: 1, cores: 2, fps: 5, priority: below(), eco: true }
     }
 
+    fn threads(cores: u32) -> Rule {
+        Rule { method: "cores".into(), cap: 400, weight: 1, cores, fps: 5, priority: below(), eco: true }
+    }
+
     /// Clamp everything to sane values (from the page).
     fn tidy(mut self) -> Rule {
         if !["cap", "share", "cores", "fps", "none"].contains(&self.method.as_str()) {
@@ -129,9 +133,13 @@ impl Power {
     /// The rule for parked clients (None: they run at full speed).
     fn rule(&self) -> Option<Rule> {
         match self.level.as_str() {
-            "light" => Some(Rule::capped(1000)), // 10%
-            "strong" => Some(Rule::capped(400)), // 4%
-            "max" => Some(Rule::capped(150)),    // 1.5%
+            // 28 Nov, from Tsa's tests with 33 clients: hard caps low enough to save CPU made the
+            // sound stutter (1.5% bad, 2% some); sharing a few CPU threads kept it clean and
+            // saved far more (31 parked: 4 threads 30% of the CPU, 2 threads 16%, 1 thread 8%;
+            // full speed 70%).
+            "light" => Some(Rule::threads(4)),
+            "strong" => Some(Rule::threads(2)),
+            "max" => Some(Rule::threads(1)),
             "custom" => self.custom.clone().map(Rule::tidy),
             _ => None,
         }
@@ -550,7 +558,7 @@ mod tests {
     #[test]
     fn old_settings_still_read() {
         let p: Power = serde_json::from_str(r#"{"level":"max","trim":true,"mute":true}"#).unwrap();
-        assert_eq!(p.rule(), Some(Rule::capped(150)));
+        assert_eq!(p.rule(), Some(Rule::threads(1)));
         assert!(p.trim);
     }
 }

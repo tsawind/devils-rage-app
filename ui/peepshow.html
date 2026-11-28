@@ -136,14 +136,14 @@
     <div class="row"><b>Clients you're not looking at</b>
       <select id="cpLevel">
         <option value="off">Full speed (off)</option>
-        <option value="light">Light: up to 10% of the CPU each</option>
-        <option value="strong">Strong: up to 4% each</option>
-        <option value="max">Max: up to 1.5% each (their sound stutters)</option>
+        <option value="light">Light: they share 4 CPU threads</option>
+        <option value="strong">Strong: they share 2 CPU threads</option>
+        <option value="max">Max: they share 1 CPU thread (slow previews)</option>
         <option value="custom" id="cpCustom" hidden>Custom (from the tests)</option>
       </select></div>
     <label title="Every 2 minutes, parked clients hand their memory back to Windows; it comes back as they need it (a short hitch when you switch to one)"><input type="checkbox" id="cpTrim"> Hand their memory back to Windows</label>
     <div class="acts"><button id="cpLab" title="Try other ways of slowing parked clients live, see each client's CPU, memory and frames a second, and note how the sound was">Test settings: CPU, memory, fps and sound…</button></div>
-    <div class="note">The client in front, the one before it (for the pedal's back-and-forth) and clients in their first minute (still loading) run at full speed. Others get a CPU cap, low priority and Windows' efficiency mode. Turn off NVIDIA's “Background Application Max Frame Rate” for EVE so the two don't fight. Nothing inside EVE is changed.</div>
+    <div class="note">The client in front, the one before it (for the pedal's back-and-forth) and clients in their first minute (still loading) run at full speed. The others share a few of the CPU's threads, at low priority and in Windows' efficiency mode: their sound stays clean (a hard CPU cap made it stutter) and they use far less of the PC. Turn off NVIDIA's “Background Application Max Frame Rate” for EVE so the two don't fight. Nothing inside EVE is changed.</div>
   </div>
   <details class="more"><summary>More options</summary>
   <div class="pcards">
