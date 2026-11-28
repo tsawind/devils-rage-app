@@ -144,6 +144,7 @@
     <label title="Every 2 minutes, parked clients hand their memory back to Windows; it comes back as they need it (a short hitch when you switch to one)"><input type="checkbox" id="cpTrim"> Hand their memory back to Windows</label>
     <label title="While you press the pedal / cycle hotkey through a group, its clients aren't parked (no thread limit, no memory handed back), so each one comes up at once. They park again 2 minutes after your last press."><input type="checkbox" id="cpAwake"> Keep the group you're cycling awake</label>
     <label title="Clients you can see on one of your screens (not minimized, not covered by other windows) run at full speed; only clients hidden in a stack or behind other windows are slowed down."><input type="checkbox" id="cpVisible"> Clients you can see on a screen run at full speed</label>
+    <label title="When many clients start at once, a few load at full speed and the rest are paused (Windows' suspend, as in Task Manager) until it's their turn, so they don't fill the RAM. Each is unpaused the moment its turn comes."><input type="checkbox" id="cpLaunch"> Launching mode: clients wait their turn paused</label>
     <div class="acts"><button id="cpLab" title="Try other ways of slowing parked clients live, see each client's CPU, memory and frames a second, and note how the sound was">Test settings: CPU, memory, fps and sound…</button></div>
     <div class="note">The client in front, the one before it (for the pedal's back-and-forth) and clients still loading run at full speed (loading ones at raised priority, while parked ones step aside to one thread). The others share a few of the CPU's threads, at low priority and in Windows' efficiency mode: their sound stays clean (a hard CPU cap made it stutter) and they use far less of the PC. Turn off NVIDIA's “Background Application Max Frame Rate” for EVE so the two don't fight. Nothing inside EVE is changed.</div>
   </div>
@@ -152,6 +153,7 @@
     <div class="pcard">
       <h3>Previews</h3>
       <label title="Hide the preview of the client you're looking at; the rest stay"><input type="checkbox" id="pHide"> Hide the one in front</label>
+      <label title="Previews drawn by the graphics card with Windows' own live thumbnails (smooth, almost no CPU). Untick to go back to pictures made by Peepshow."><input type="checkbox" id="pGpu"> Drawn by the graphics card</label>
       <label title="A square on every preview: ticked = that client is in the pedal / hotkey cycle. Click the square to take it in or out."><input type="checkbox" id="pGroup"> Hotkey group squares</label>
       <label title="See-through-ness of every preview at once (each client's own opacity still applies)">Opacity <input type="range" id="pOpacity" min="10" max="100" step="5" value="100"> <span id="pOpacityVal">100%</span></label>
       <div class="line" title="Width × height in pixels for every preview">Size <input type="number" id="pW" min="80" max="4000" step="10"> × <input type="number" id="pH" min="45" max="4000" step="10">
@@ -210,11 +212,12 @@
   // 28 Nov: client power.
   const cpLevel = document.getElementById("cpLevel"), cpTrim = document.getElementById("cpTrim");
   let cpCustom = null;
-  const cpAwake = document.getElementById("cpAwake"), cpVisible = document.getElementById("cpVisible");
-  invoke("client_power_get").then(p => { cpCustom = p.custom || null; document.getElementById("cpCustom").hidden = !cpCustom; cpLevel.value = p.level; cpTrim.checked = !!p.trim; cpAwake.checked = p.awake !== false; cpVisible.checked = p.visible !== false; }).catch(() => {});
-  const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, trim: cpTrim.checked, custom: cpCustom, awake: cpAwake.checked, visible: cpVisible.checked } }).catch(e => { soon.textContent = String(e); });
+  const cpAwake = document.getElementById("cpAwake"), cpVisible = document.getElementById("cpVisible"), cpLaunch = document.getElementById("cpLaunch");
+  invoke("client_power_get").then(p => { cpCustom = p.custom || null; document.getElementById("cpCustom").hidden = !cpCustom; cpLevel.value = p.level; cpTrim.checked = !!p.trim; cpAwake.checked = p.awake !== false; cpVisible.checked = p.visible !== false; cpLaunch.checked = p.launching !== false; }).catch(() => {});
+  const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, trim: cpTrim.checked, custom: cpCustom, awake: cpAwake.checked, visible: cpVisible.checked, launching: cpLaunch.checked } }).catch(e => { soon.textContent = String(e); });
   cpAwake.addEventListener("change", cpSave);
   cpVisible.addEventListener("change", cpSave);
+  cpLaunch.addEventListener("change", cpSave);
   cpLevel.addEventListener("change", cpSave);
   cpTrim.addEventListener("change", cpSave);
   document.getElementById("cpLab").addEventListener("click", (e) => { e.preventDefault(); location.href = "powerlab.html"; });
@@ -246,7 +249,9 @@
   invoke("preview_layout").then(l => { pAuto.checked = !l || l.auto_open !== false; }).catch(() => {});
   pAuto.addEventListener("change", () => invoke("set_previews_auto", { on: pAuto.checked }).catch(() => {}));
   const pHide = document.getElementById("pHide"), cwAuto = document.getElementById("cwAuto");
-  invoke("preview_layout").then(l => { pHide.checked = !!(l && l.hide_active); }).catch(() => {});
+  const pGpu = document.getElementById("pGpu");
+  invoke("preview_layout").then(l => { pHide.checked = !!(l && l.hide_active); pGpu.checked = !(l && l.gpu === false); }).catch(() => {});
+  pGpu.addEventListener("change", () => invoke("set_previews_gpu", { on: pGpu.checked }).catch(() => {}));
   document.getElementById("pSettings").addEventListener("click", () => { location.href = "previews.html"; });
   const pLogins = document.getElementById("pLogins");
   invoke("preview_layout").then(l => { pLogins.checked = !!(l && l.login_previews); }).catch(() => {});

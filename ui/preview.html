@@ -8,6 +8,10 @@
   html, body { height: 100%; margin: 0; overflow: hidden; background: transparent;
                font: 12px "Segoe UI", system-ui, sans-serif; color: #eee; user-select: none; }
   #pic { position: fixed; inset: 0; background: #000; }
+  /* 28 Nov: drawn by the graphics card in a window right under this one: see-through here, but
+     still catching clicks (a nearly invisible tint). */
+  body.gpu #pic { display: none; }
+  body.gpu #drag { background: rgba(0, 0, 0, 0.01); }
   #shot { width: 100%; height: 100%; object-fit: contain; display: block; -webkit-user-drag: none; }
   #name { position: fixed; top: 0; left: 0; right: 0; padding: 3px 24px 6px 8px; font-weight: 600;
           background: linear-gradient(#000c, #0000); text-shadow: 0 1px 2px #000;
@@ -130,8 +134,23 @@
   window.__previewActive = (front) => document.body.classList.toggle("active", front === name);
   invoke("active_client").then(window.__previewActive).catch(() => {});
 
+  // 28 Nov: graphics-card previews need no pictures; they only say they're alive now and then.
+  let gpu = false;
+  async function decide() {
+    for (let i = 0; i < 30; i++) {
+      const g = await invoke("preview_gpu", { name }).catch(() => false);
+      if (g === true || g === false) return g;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return false;
+  }
   async function tick() {
     if (stopped) return;
+    if (gpu) {
+      invoke("preview_alive", { name }).catch(() => {});
+      setTimeout(tick, 3000);
+      return;
+    }
     try {
       const url = await invoke("preview_frame", { name, width: Math.min(1280, Math.round(window.innerWidth * (window.devicePixelRatio || 1))) });
       shot.src = url;
@@ -147,7 +166,7 @@
     setTimeout(tick, wait);
   }
   let ticks = 0, wait = 500;
-  tick();
+  decide().then((g) => { gpu = g; document.body.classList.toggle("gpu", g); tick(); });
 
   // Click (without dragging) brings that client forward — not while arranging.
   // 23 Nov: login screen previews are locked like the rest (move them while arranging).

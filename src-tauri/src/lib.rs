@@ -46,6 +46,7 @@ mod parsec;
 mod piscan;
 mod planetscan;
 mod previews;
+mod previewgpu;
 mod previewtools;
 mod placeclients;
 mod profiles;
@@ -519,6 +520,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             camrec::camrec_status,
             previews::preview_clients,
             previews::preview_frame,
+            previews::preview_gpu,
+            previews::preview_alive,
+            previews::set_previews_gpu,
             previews::preview_focus,
             previews::open_previews,
             previews::close_preview,

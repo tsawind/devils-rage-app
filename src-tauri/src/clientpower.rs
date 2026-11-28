@@ -129,11 +129,15 @@ pub struct Power {
     /// only the ones hidden in a stack or behind other windows are.
     #[serde(default = "yes")]
     pub visible: bool,
+    /// 28 Nov: launching mode: clients waiting for a loading slot are paused (Windows' suspend,
+    /// as in Task Manager / Process Explorer), so they don't fill the RAM while they wait.
+    #[serde(default = "yes")]
+    pub launching: bool,
 }
 
 impl Default for Power {
     fn default() -> Self {
-        Power { level: "off".into(), trim: false, custom: None, awake: true, visible: true }
+        Power { level: "off".into(), trim: false, custom: None, awake: true, visible: true, launching: true }
     }
 }
 
@@ -377,7 +381,13 @@ pub fn pedal(target: isize, group: &[isize]) {
         let mut awake = AWAKE.lock().unwrap();
         let awake = awake.get_or_insert_with(HashMap::new);
         if group_too {
-            for pid in group.iter().filter_map(|h| imp::pid_of_window(*h)) {
+            // 28 Nov: a big group (DailyLogin's 33) kept wholly awake used the whole PC; it
+            // keeps only the clients around the one you're on (4 each way) awake.
+            let near: Vec<isize> = match group.iter().position(|h| *h == target) {
+                Some(i) if group.len() > 12 => (0..9).map(|k| group[(i + group.len() * 2 + k - 4) % group.len()]).collect(),
+                _ => group.to_vec(),
+            };
+            for pid in near.iter().filter_map(|h| imp::pid_of_window(*h)) {
                 awake.insert(pid, until);
             }
         }
@@ -410,6 +420,12 @@ static STATE: Mutex<Option<HashMap<u32, Option<Rule>>>> = Mutex::new(None);
 /// Start the watcher (Peepshow, or the Devils app when Peepshow isn't running).
 pub fn start(app: &AppHandle) {
     imp::release_leftovers();
+    // A client left paused by a Peepshow that closed or crashed mid-launch: unpause it.
+    for (_, handle) in crate::clipboard::open_clients() {
+        if let Some(pid) = imp::pid_of_window(handle) {
+            imp::pause(pid, false);
+        }
+    }
     let app = app.clone();
     std::thread::Builder::new()
         .name("client-power".into())
@@ -433,6 +449,10 @@ pub fn start(app: &AppHandle) {
             let mut last_mem: HashMap<u32, u32> = HashMap::new();
             let mut stable_secs: HashMap<u32, u32> = HashMap::new();
             let mut ram_pct: f32 = 0.0;
+            // Launching mode: clients paused while they wait (pid → since when), and ones that
+            // waited too long paused (never paused again).
+            let mut paused: HashMap<u32, Instant> = HashMap::new();
+            let mut no_pause: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut loaded: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut boosted: std::collections::HashSet<u32> = std::collections::HashSet::new();
             loop {
@@ -465,6 +485,8 @@ pub fn start(app: &AppHandle) {
                 fps_caps.retain(|pid, _| pids.contains(pid));
                 quiet_secs.retain(|pid, _| pids.contains(pid));
                 slot_since.retain(|pid, _| pids.contains(pid));
+                paused.retain(|pid, _| pids.contains(pid));
+                no_pause.retain(|pid| pids.contains(pid));
                 last_mem.retain(|pid, _| pids.contains(pid));
                 stable_secs.retain(|pid, _| pids.contains(pid));
                 loaded.retain(|pid| pids.contains(pid));
@@ -519,6 +541,28 @@ pub fn start(app: &AppHandle) {
                         (*pid, state)
                     })
                     .collect();
+                // Launching mode: a client waiting for its slot is paused; it's unpaused the
+                // moment it gets one (or after 2 minutes, whatever happens).
+                for (pid, state) in &states {
+                    let wait = *state == "waiting" && power.launching && rule.is_some() && !no_pause.contains(pid);
+                    match (wait, paused.get(pid).copied()) {
+                        (true, None) => {
+                            imp::pause(*pid, true);
+                            paused.insert(*pid, Instant::now());
+                        }
+                        (true, Some(since)) if since.elapsed() > Duration::from_secs(120) => {
+                            imp::pause(*pid, false);
+                            paused.remove(pid);
+                            no_pause.insert(*pid);
+                            log::info!("client power: client {pid} waited 2 minutes paused: running it");
+                        }
+                        (false, Some(_)) => {
+                            imp::pause(*pid, false);
+                            paused.remove(pid);
+                        }
+                        _ => {}
+                    }
+                }
                 // While clients are loading, parked ones that share threads get just one, so the
                 // loading ones have the rest of the PC.
                 let any_loading = states.iter().any(|(_, s)| *s == "loading" || *s == "waiting");
@@ -681,8 +725,13 @@ pub fn next_cap(cap: u32, fps: f32, target: f32) -> u32 {
     ((cap as f32 * factor).round() as u32).clamp(20, 2500)
 }
 
-/// Lift every cap (the app is closing).
+/// Lift every cap (the app is closing), and unpause every client.
 pub fn release_all() {
+    for (_, handle) in crate::clipboard::open_clients() {
+        if let Some(pid) = imp::pid_of_window(handle) {
+            imp::pause(pid, false);
+        }
+    }
     imp::release_all();
 }
 
@@ -1061,6 +1110,30 @@ mod imp {
         open as f32 / total as f32
     }
 
+    /// Pause (suspend) or unpause a client's program, as Task Manager / Process Explorer do.
+    /// Unpausing one that isn't paused does nothing.
+    pub fn pause(pid: u32, on: bool) {
+        const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn NtSuspendProcess(process: Handle) -> i32;
+            fn NtResumeProcess(process: Handle) -> i32;
+        }
+        // SAFETY: a process opened with just the right to pause it, closed after.
+        unsafe {
+            let p = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+            if p.is_null() {
+                return;
+            }
+            if on {
+                NtSuspendProcess(p);
+            } else {
+                NtResumeProcess(p);
+            }
+            CloseHandle(p);
+        }
+    }
+
     /// How long ago this client's program started.
     pub fn age(pid: u32) -> Option<std::time::Duration> {
         #[link(name = "kernel32")]
@@ -1270,6 +1343,7 @@ mod imp {
     pub fn age(_pid: u32) -> Option<std::time::Duration> {
         None
     }
+    pub fn pause(_pid: u32, _on: bool) {}
     pub fn on_screen(_clients: &[isize]) -> std::collections::HashSet<isize> {
         std::collections::HashSet::new()
     }

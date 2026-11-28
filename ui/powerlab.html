@@ -212,7 +212,7 @@
     const rule = fromForm();
     try {
       const p = await invoke("client_power_get");
-      await invoke("client_power_set", { power: { level: "custom", trim: !!p.trim, custom: rule, awake: p.awake !== false, visible: p.visible !== false } });
+      await invoke("client_power_set", { power: { level: "custom", trim: !!p.trim, custom: rule, awake: p.awake !== false, visible: p.visible !== false, launching: p.launching !== false } });
       await invoke("client_power_try", { rule: null, stop: true });
       status("Saved: Peepshow's “Clients you're not looking at” now uses this (Custom).");
     } catch (e) { status(String(e)); }
@@ -243,7 +243,7 @@
   }
   invoke("client_power_results").then(showResults).catch(() => {});
 
-  const STATE = { front: "in front", previous: "before it", loading: "loading (boosted)", waiting: "waiting to load", awake: "awake (cycling)", visible: "on screen", parked: "parked" };
+  const STATE = { front: "in front", previous: "before it", loading: "loading (boosted)", waiting: "waiting to load (paused)", awake: "awake (cycling)", visible: "on screen", parked: "parked" };
   async function refresh() {
     let r;
     try { r = await invoke("client_power_readings", { countFrames: $("countFrames").checked }); } catch (e) { return; }

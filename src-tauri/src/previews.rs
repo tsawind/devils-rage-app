@@ -112,6 +112,10 @@ pub struct Layout {
     /// orange frame round the ones that are in it.
     #[serde(default = "yes")]
     pub group_marks: bool,
+    /// 28 Nov: previews drawn by the graphics card (Windows' live thumbnails, previewgpu.rs)
+    /// instead of pictures made by the app.
+    #[serde(default = "yes")]
+    pub gpu: bool,
 }
 
 /// At most this many previews open by themselves (more can still be opened by hand).
@@ -139,6 +143,7 @@ impl Default for Layout {
             snap_cols: 8,
             snap_rows: 8,
             group_marks: true,
+            gpu: true,
         }
     }
 }
@@ -245,6 +250,34 @@ pub fn preview_clients() -> Vec<serde_json::Value> {
 static LAST_FRAME: Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = Mutex::new(None);
 /// When each preview window was first seen by the watcher (by label).
 static FIRST_SEEN: Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = Mutex::new(None);
+
+/// 28 Nov: whether this preview is drawn by the graphics card (true), uses pictures (false), or
+/// isn't decided yet (null: ask again in a moment).
+#[tauri::command]
+pub fn preview_gpu(name: String) -> Option<bool> {
+    crate::previewgpu::state(&label_for(&name))
+}
+
+/// A graphics-card preview saying it's alive (it asks for no pictures).
+#[tauri::command]
+pub fn preview_alive(name: String) {
+    LAST_FRAME.lock().unwrap().get_or_insert_with(std::collections::HashMap::new).insert(name, std::time::Instant::now());
+}
+
+/// On / off: previews drawn by the graphics card. Open previews are opened again to switch.
+#[tauri::command]
+pub fn set_previews_gpu(app: AppHandle, on: bool) {
+    with_layout(&app, |layout| layout.gpu = on);
+    save_soon(&app);
+    let windows: Vec<WebviewWindow> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(PREFIX)).map(|(_, w)| w).collect();
+    destroy_all(&app, windows);
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        if let Some(app) = crate::mainthread::app() {
+            let _ = open_previews(app.clone());
+        }
+    });
+}
 
 /// One client's picture as a data URL, for its preview window to draw. The capture and JPEG
 /// encode run on a blocking thread so a preview never stalls the UI thread.
@@ -378,11 +411,28 @@ pub(crate) fn build_preview(app: &AppHandle, name: &str) {
     }
     let _ = window.show();
     apply_mode(app, &window, name);
+    // 28 Nov: the picture from the graphics card (Windows' live thumbnail), made on the main
+    // thread right under this window.
+    if with_layout(app, |layout| layout.gpu) {
+        let source = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).map(|(_, h)| h);
+        match (crate::clientbar::our_hwnd(&window), source) {
+            (Some(overlay), Some(source)) => {
+                let label = label.clone();
+                let _ = app.run_on_main_thread(move || crate::previewgpu::attach(&label, overlay, source));
+            }
+            _ => crate::previewgpu::no_thumb(&label),
+        }
+    }
 
     // In edit mode, remember where it's dragged and how big it's made.
     let app_for_events = app.clone();
     let name_for_events = name.to_string();
+    let label_for_events = label.clone();
     window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            crate::previewgpu::detach(&label_for_events);
+            return;
+        }
         // Only while arranging (23 Nov: login screen previews too; they were movable any time).
         if !edit_mode(&app_for_events) {
             return;
@@ -770,6 +820,7 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
     }
     st.tick += 1;
     hover_square(app);
+    sync_gpu(app);
     if st.tick % 40 == 0 {
         orphans::sweep(app);
     }
@@ -1191,9 +1242,33 @@ static AUTO_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 /// Hide straight away, then destroy on the main thread (a destroy from elsewhere can leave the
 /// frame up with "failed to acquire webview reference" inside).
+/// Keep the graphics-card thumbnails under their previews (every watcher tick).
+fn sync_gpu(app: &AppHandle) {
+    let clients = crate::clipboard::open_clients();
+    let (master, clients_prefs) = with_layout(app, |layout| (layout.opacity, layout.clients.clone()));
+    let list: Vec<(String, isize, Option<isize>, f64)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(l, _)| l.starts_with(PREFIX))
+        .filter_map(|(label, window)| {
+            let overlay = crate::clientbar::our_hwnd(&window)?;
+            let client = clients.iter().find(|(n, _)| label_for(n) == label);
+            let opacity = client
+                .and_then(|(n, _)| clients_prefs.get(n))
+                .map(|p| if p.enabled { p.opacity * master } else { 0.25 })
+                .unwrap_or(master);
+            Some((label, overlay, client.map(|c| c.1), opacity))
+        })
+        .collect();
+    crate::previewgpu::sync(&list);
+}
+
 fn destroy_all(app: &AppHandle, windows: Vec<WebviewWindow>) {
     if windows.is_empty() {
         return;
+    }
+    for window in &windows {
+        crate::previewgpu::detach(window.label());
     }
     for window in &windows {
         let _ = window.hide();
