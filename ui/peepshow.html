@@ -93,6 +93,10 @@
   .bigbtn svg { width: 36px; height: 36px; stroke: #ff40aa; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
   .bigbtn b { font-size: 19px; font-weight: 600; margin-top: 4px; }
   .bigbtn span { color: var(--muted); font-size: 13px; }
+  .power { width: 614px; margin-top: 12px; }
+  .power .row { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .power select { background: #0d0d10; color: inherit; border: 1px solid #3a3a44; border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .power .note { color: #8a8a96; font-size: 11px; margin-top: 6px; }
   .switches { width: 614px; margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; }
   details.more { width: 614px; margin-top: 12px; }
   details.more > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
@@ -126,6 +130,18 @@
     <label title="A slim bar on each client: move it, camera, pop-out, minimise, close, its profile in ⚙"><input type="checkbox" id="cbEvery"> A client bar on every client</label>
     <label title="A client goes back to its spot when it starts or logs in"><input type="checkbox" id="cwAuto"> Put clients back on their spots</label>
     <label title="Start Peepshow (in the tray, no window) when Windows starts"><input type="checkbox" id="psAuto"> Start Peepshow with Windows</label>
+  </div>
+  <!-- 28 Nov: clients you're not looking at use less of the PC. -->
+  <div class="pcard power">
+    <div class="row"><b>Clients you're not looking at</b>
+      <select id="cpLevel">
+        <option value="off">Full speed (off)</option>
+        <option value="light">Light: up to 10% of the CPU each</option>
+        <option value="strong">Strong: up to 4% each</option>
+        <option value="max">Max: up to 1.5% each (login screens, AFK)</option>
+      </select></div>
+    <label title="Every 2 minutes, parked clients hand their memory back to Windows; it comes back as they need it (a short hitch when you switch to one)"><input type="checkbox" id="cpTrim"> Hand their memory back to Windows</label>
+    <div class="note">The client in front and the one before it (for the pedal's back-and-forth) always run at full speed. Others get a CPU cap, low priority and Windows' efficiency mode. Turn off NVIDIA's “Background Application Max Frame Rate” for EVE so the two don't fight. Nothing inside EVE is changed.</div>
   </div>
   <details class="more"><summary>More options</summary>
   <div class="pcards">
@@ -187,6 +203,12 @@
   const qApp = document.getElementById("qApp");
   invoke("peepshow_app_installed").then(yes => { qApp.hidden = !yes; }).catch(() => {});
   qApp.addEventListener("click", async () => { try { soon.textContent = await invoke("open_devils_app"); } catch (e) { soon.textContent = String(e); } });
+  // 28 Nov: client power.
+  const cpLevel = document.getElementById("cpLevel"), cpTrim = document.getElementById("cpTrim");
+  invoke("client_power_get").then(p => { cpLevel.value = p.level; cpTrim.checked = !!p.trim; }).catch(() => {});
+  const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, trim: cpTrim.checked } }).catch(e => { soon.textContent = String(e); });
+  cpLevel.addEventListener("change", cpSave);
+  cpTrim.addEventListener("change", cpSave);
   const psAuto = document.getElementById("psAuto");
   invoke("get_settings").then(s => { psAuto.checked = !!(s && s.autostart); }).catch(() => {});
   psAuto.addEventListener("change", () => invoke("set_setting", { key: "autostart", value: psAuto.checked }).catch(e => { soon.textContent = String(e); }));

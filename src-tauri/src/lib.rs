@@ -15,6 +15,7 @@ mod arrange;
 mod audiodetect;
 mod bar;
 mod camrec;
+mod clientpower;
 mod capture;
 mod chatlog;
 mod clientbar;
@@ -502,6 +503,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             devrec::dev_video_stop,
             devrec::dev_video_status,
             camrec::camrec_start,
+            clientpower::client_power_get,
+            clientpower::client_power_set,
             camrec::camrec_stop,
             camrec::camrec_status,
             previews::preview_clients,
@@ -682,6 +685,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         .setup(move |app| {
             // 27 Nov: a daily backup of every settings profile (Devils app and Peepshow alike).
             snapshots::start_daily();
+            // 28 Nov: parked clients use less of the PC (off until picked).
+            clientpower::start(app.handle());
             let handle = app.handle().clone();
             mainthread::init(&handle);
             if tools {
@@ -843,7 +848,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                     }
                 }
                 // 27 Nov: camera recordings get their files finished (index written).
-                tauri::RunEvent::Exit => camrec::stop_all(),
+                tauri::RunEvent::Exit => {
+                    camrec::stop_all();
+                    clientpower::release_all();
+                }
                 _ => {}
             }
         });
