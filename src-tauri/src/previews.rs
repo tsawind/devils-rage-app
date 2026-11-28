@@ -239,6 +239,13 @@ pub fn preview_clients() -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// 28 Nov (dev.307): when each preview last asked for a picture (by client name). A preview
+/// that stops asking while its client is open has died (Login 5's froze, full opacity, and
+/// outlived its client): it's closed and opened again.
+static LAST_FRAME: Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = Mutex::new(None);
+/// When each preview window was first seen by the watcher (by label).
+static FIRST_SEEN: Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = Mutex::new(None);
+
 /// One client's picture as a data URL, for its preview window to draw. The capture and JPEG
 /// encode run on a blocking thread so a preview never stalls the UI thread.
 #[tauri::command]
@@ -249,6 +256,7 @@ pub async fn preview_frame(
 ) -> Result<String, String> {
     let w = width.unwrap_or(480).clamp(120, 1280);
     let q = quality.unwrap_or(70).clamp(30, 90);
+    LAST_FRAME.lock().unwrap().get_or_insert_with(std::collections::HashMap::new).insert(name.clone(), std::time::Instant::now());
     tauri::async_runtime::spawn_blocking(move || {
         let jpeg = crate::capture::client_jpeg(&name, w, q)?;
         Ok(format!("data:image/jpeg;base64,{}", base64_encode(&jpeg)))
@@ -782,8 +790,10 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
             .filter(|(label, _)| label.starts_with(PREFIX))
             .map(|(_, window)| window)
             .filter(|window| {
-                name_of_window(window)
-                    .is_some_and(|name| !open.contains(&name) && !st.last_open.contains(&name))
+                // 28 Nov (dev.307): by its label, not its title: a dead preview's title can't
+                // be read, and it stayed after its client closed.
+                let label = window.label().to_string();
+                !open.iter().chain(st.last_open.iter()).any(|n| label_for(n) == label)
             })
             .collect();
         if !gone.is_empty() {
@@ -793,6 +803,41 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
         }
     }
     st.last_open = open.clone();
+    // Every 2 s: a preview that hasn't asked for a picture for 20 s while its client is open
+    // (and that's been open 20 s) has died: close it and open it again.
+    if st.tick % 25 == 12 && !with_layout(app, |layout| layout.edit) {
+        let now = std::time::Instant::now();
+        let mut first = FIRST_SEEN.lock().unwrap();
+        let first = first.get_or_insert_with(std::collections::HashMap::new);
+        let windows: Vec<(String, WebviewWindow)> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(PREFIX)).collect();
+        first.retain(|l, _| windows.iter().any(|(w, _)| w == l));
+        let last = LAST_FRAME.lock().unwrap().clone().unwrap_or_default();
+        let mut dead: Vec<WebviewWindow> = Vec::new();
+        for (label, window) in windows {
+            let since = *first.entry(label.clone()).or_insert(now);
+            // A hidden preview ("hide the one in front", unticked) doesn't ask: not dead.
+            if !window.is_visible().unwrap_or(false) {
+                first.insert(label.clone(), now);
+                continue;
+            }
+            let Some(name) = open.iter().find(|n| label_for(n) == label) else { continue };
+            let asked = last.get(name).copied().unwrap_or(since);
+            if now.duration_since(since) > std::time::Duration::from_secs(20) && now.duration_since(asked) > std::time::Duration::from_secs(20) {
+                log::info!("previews: {name}'s preview stopped updating: opening it again");
+                first.remove(&label);
+                dead.push(window);
+            }
+        }
+        if !dead.is_empty() {
+            destroy_all(app, dead);
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                if let Some(app) = crate::mainthread::app() {
+                    let _ = open_previews(app.clone());
+                }
+            });
+        }
+    }
     // Every 2 s: new clients get their previews.
     if st.tick % 25 == 0 {
         let new_names: Vec<String> = open.iter().filter(|name| !st.known.contains(*name)).cloned().collect();
