@@ -101,7 +101,19 @@ fn default_root(app: &AppHandle) -> Result<PathBuf, String> {
 /// default. A picked folder that's gone (a drive unplugged) falls back to the default until
 /// it's back; the second value says so.
 pub fn root(app: &AppHandle) -> Result<(PathBuf, Option<String>), String> {
-    if let Some(picked) = crate::settings::load(app).recordings_dir.filter(|d| !d.trim().is_empty()) {
+    // 28 Nov: Peepshow (the client bars' camera) uses the folder picked in the Devils app too,
+    // unless one was picked in Peepshow itself.
+    let own = crate::settings::load(app).recordings_dir.filter(|d| !d.trim().is_empty());
+    let from_app = || {
+        crate::clienttools::on()
+            .then(|| crate::shared::app_config_plain("settings.json"))
+            .flatten()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("recordings_dir").and_then(|d| d.as_str()).map(str::to_string))
+            .filter(|d| !d.trim().is_empty())
+    };
+    if let Some(picked) = own.or_else(from_app) {
         let picked = PathBuf::from(picked);
         if picked.is_dir() && writable(&picked) {
             return Ok((picked, None));

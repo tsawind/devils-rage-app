@@ -149,6 +149,7 @@
   <div class="m" id="fpsNote"></div>
   <button class="it" id="rec">⏺ Start</button>
   <button class="it" id="vidFolder">📁 Open the Videos folder</button>
+  <button class="it" id="vidWhere" title="Pick the drive / folder Videos, Pictures and Scans are saved in (for example D:). Files already saved stay where they are.">💾 Save videos in…</button>
   <button class="it" id="snap">📷 Snapshot of this client</button>
   <button class="it" id="camShare">Open Share a camera</button>
   <div class="say" id="camSay"></div>
@@ -415,6 +416,9 @@
     try { say("camSay", "Saved " + await invoke("dev_snapshot_take", { target }), "ok"); } catch (e) { say("camSay", String(e), "bad"); }
   });
   $("rec").addEventListener("click", camToggle);
+  $("vidWhere").addEventListener("click", async () => {
+    try { const w = await invoke("dev_recordings_choose", { reset: false }); say("camSay", "New videos go to " + w.root + "\\Videos", "ok"); } catch (e) { say("camSay", String(e), "bad"); }
+  });
   $("vidFolder").addEventListener("click", () => invoke("dev_open_kind", { kind: "videos" }).then(m => say("camSay", "Opened " + m)).catch(e => say("camSay", String(e), "bad")));
   let camTick = 0;
   setInterval(() => { camTick++; if (menu === "camMenu" || camTick % 3 === 0) videoState(); }, 1000);
