@@ -45,7 +45,7 @@ pub struct NewGroup {
 
 /// EVE's window for the whole group: Fixed Window or Window mode, its size as EVE shows it (the
 /// inside in Window mode) and, in Window mode, the outside's corner.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WindowSpot {
     pub fixed: bool,
     pub left: i32,
@@ -61,6 +61,9 @@ struct Marker {
     created: u64,
     #[serde(default)]
     logins: Vec<String>,
+    /// 28 Nov: the window picked in step 6, so Edit starts from it.
+    #[serde(default)]
+    window: Option<WindowSpot>,
 }
 
 /// 28 Nov: whether a profile folder was made on the New launch group page (its window belongs
@@ -248,7 +251,7 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     // The launch group in Your accounts (its characters; login screens are this PC's).
     let group_id = save_seat_group(&app, &name, &setup.character_ids, &login_ids(&seat, &setup)).await?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let marker = Marker { name: name.clone(), group_id: Some(group_id), created: stamp, logins: setup.login_accounts.clone() };
+    let marker = Marker { name: name.clone(), group_id: Some(group_id), created: stamp, logins: setup.login_accounts.clone(), window: setup.window };
     std::fs::write(building.join(MARKER), serde_json::to_string(&marker).unwrap_or_default()).map_err(|e| e.to_string())?;
     if target.exists() {
         let aside = root.join(format!("Devils Rage replaced settings_{folder} {stamp}"));
@@ -275,8 +278,8 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
 }
 
 async fn save_seat_group(app: &AppHandle, name: &str, ids: &[u64], logins: &[u64]) -> Result<u64, String> {
-    let (cookies, xsrf) = crate::launch::seat_session(app)?;
-    let xsrf = xsrf.ok_or("SeAT's session is missing: open Your accounts once, then try again")?;
+    // 28 Nov: a fresh session (SeAT's save token expires; the remembered login renews it).
+    let (cookies, xsrf) = crate::launch::seat_write_session(app).await?;
     let response = crate::http_client()
         .post(format!("{}/devilsrage/launch-groups/app", crate::SEAT_URL))
         .header("Accept", "application/json")
@@ -352,9 +355,23 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
         write_spot(&dir, spot)?;
     }
 
-    let group_id = save_seat_group(&app, &marker.name, &setup.character_ids, &login_ids(&seat, &setup)).await?;
+    // 28 Nov: the folder is already changed by now; when SeAT can't be reached the group keeps
+    // its id (its keys are still saved here) and the message says Your accounts wasn't updated.
+    let (group_id, seat_note) = match save_seat_group(&app, &marker.name, &setup.character_ids, &login_ids(&seat, &setup)).await {
+        Ok(id) => (id, String::new()),
+        Err(err) => match marker.group_id {
+            Some(id) => {
+                log::warn!("launch group {}: Your accounts not updated: {err}", marker.name);
+                (id, format!(" Your accounts wasn't updated ({err}); Update again later to send it."))
+            }
+            None => return Err(err),
+        },
+    };
     marker.group_id = Some(group_id);
     marker.logins = setup.login_accounts.clone();
+    if setup.window.is_some() {
+        marker.window = setup.window;
+    }
     std::fs::write(dir.join(MARKER), serde_json::to_string(&marker).unwrap_or_default()).map_err(|e| e.to_string())?;
     let old = crate::launch::seat_group_prefs(&app, group_id);
     crate::launch::save_seat_group_prefs(
@@ -380,7 +397,7 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
         if setup.window.is_some() { "; window set" } else { "" },
         backup.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         if added > 0 || removed > 0 { format!(" In the EVE launcher, make the group's accounts match: {}.", list.join(", ")) } else { String::new() }
-    ))
+    ) + &seat_note)
 }
 
 /// The groups this page made (folders with the note), newest first.
@@ -394,7 +411,7 @@ pub fn group_setups() -> Result<Vec<serde_json::Value>, String> {
         let Ok(text) = std::fs::read_to_string(entry.path().join(MARKER)) else { continue };
         let Ok(marker) = serde_json::from_str::<Marker>(&text) else { continue };
         let characters = crate::profiles::entries_in(&entry.path(), settings_file).into_iter().filter(|e| e.kind == Kind::Char).map(|e| e.id).collect::<Vec<_>>();
-        out.push(serde_json::json!({ "name": marker.name, "groupId": marker.group_id, "profile": profile, "created": marker.created, "characters": characters, "logins": marker.logins }));
+        out.push(serde_json::json!({ "name": marker.name, "groupId": marker.group_id, "profile": profile, "created": marker.created, "characters": characters, "logins": marker.logins, "window": marker.window }));
     }
     out.sort_by(|a, b| b["created"].as_u64().cmp(&a["created"].as_u64()));
     Ok(out)

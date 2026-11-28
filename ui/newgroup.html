@@ -548,6 +548,7 @@
     $("name").value = m.name;
     (m.logins || []).forEach(n => { pick[n] = "login"; });
     m.characters.forEach((id) => { const a = accounts.find((x) => x.characters.some((c) => c.id === id)); if (a && pick[a.nickname] !== "login") pick[a.nickname] = id; });
+    if (m.window) win = { on: true, fixed: !!m.window.fixed, w: m.window.width, h: m.window.height, left: m.window.left, top: m.window.top };
     $("preset").value = "keep"; usePreset("keep");
     $("presetWhy").textContent = "Showing nothing ticked: pick a preset or tick settings to change them in this group.";
     $("editNote").hidden = false;
