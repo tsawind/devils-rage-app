@@ -357,15 +357,27 @@ pub fn open_previews(app: AppHandle) -> Result<usize, String> {
     tauri::async_runtime::spawn(async move {
         let mut built = Vec::new();
         for name in wanted {
-            if app.get_webview_window(&label_for(&name)).is_none() {
+            let label = label_for(&name);
+            // 28 Nov (dev.313): claimed first, so two of these running at once (a batch of
+            // new clients and "a preview died, open them again") can't both build the same
+            // preview: the second one's window replaced the first in Tauri's list and the first
+            // stayed on screen for good (7 of them after every client closed).
+            if !BUILDING.lock().unwrap().insert(label.clone()) {
+                continue;
+            }
+            if app.get_webview_window(&label).is_none() {
                 build_preview(&app, &name);
                 built.push(name);
             }
+            BUILDING.lock().unwrap().remove(&label);
         }
         log::info!("previews opened{}", if built.is_empty() { String::new() } else { format!(": new ones for {}", built.join(", ")) });
     });
     Ok(count)
 }
+
+/// Preview labels being built right now.
+static BUILDING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
 
 pub(crate) fn build_preview(app: &AppHandle, name: &str) {
     let label = label_for(name);
@@ -468,6 +480,17 @@ pub(crate) fn build_preview(app: &AppHandle, name: &str) {
 mod orphans {
     #[cfg(windows)]
     pub fn sweep(app: &tauri::AppHandle) {
+        sweep_with(app, false);
+    }
+
+    /// Close every preview window of ours by its window, known to Tauri or not (Close previews).
+    #[cfg(windows)]
+    pub fn close_every(app: &tauri::AppHandle) {
+        sweep_with(app, true);
+    }
+
+    #[cfg(windows)]
+    fn sweep_with(app: &tauri::AppHandle, every: bool) {
         use tauri::Manager;
         use windows_sys::Win32::Foundation::{HWND, LPARAM};
         use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, ShowWindow, GWL_EXSTYLE, SW_HIDE, WM_CLOSE, WS_EX_TOOLWINDOW};
@@ -477,6 +500,7 @@ mod orphans {
         let open: Vec<String> = crate::clipboard::open_clients().into_iter().map(|(n, _)| n).collect();
         let me = std::process::id();
         let mut found: Vec<isize> = Vec::new();
+        let mut lost: Vec<isize> = Vec::new();
         unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> i32 {
             // SAFETY: `data` is the Vec passed below, alive for the whole EnumWindows call.
             let list = unsafe { &mut *(data as *mut Vec<isize>) };
@@ -494,7 +518,7 @@ mod orphans {
                 continue;
             }
             let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-            if ex & WS_EX_TOOLWINDOW == 0 {
+            if !every && ex & WS_EX_TOOLWINDOW == 0 {
                 continue;
             }
             // 28 Nov (dev.294): only a lost *preview* counts, known by its title ("Login 8 ·
@@ -508,28 +532,49 @@ mod orphans {
             let mut class = [0u16; 64];
             let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
             let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+            if every && title.ends_with(" · preview") {
+                log::info!("previews: Close previews: window {title:?} class {class:?}, tool window: {}, known to Tauri: {}", ex & WS_EX_TOOLWINDOW != 0, known.contains(&h));
+            }
             if !is_lost_preview(&title, &class) {
                 continue;
             }
-            if known.contains(&h) && title.strip_suffix(" · preview").is_none_or(|name| open.iter().any(|n| n == name)) {
+            if !every && known.contains(&h) && title.strip_suffix(" · preview").is_none_or(|name| open.iter().any(|n| n == name)) {
                 continue;
             }
-            log::info!("previews: closed a leftover window Tauri had lost ({title})");
+            if !every {
+                log::info!("previews: closed a leftover window Tauri had lost ({title})");
+            }
             // SAFETY: hide it at once; ask it to close.
             unsafe {
                 ShowWindow(hwnd, SW_HIDE);
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
+            lost.push(h);
+        }
+        // dev.313: and destroy it on the thread that owns it (a lost window ignored WM_CLOSE:
+        // Tauri no longer knew which window it was).
+        if !lost.is_empty() {
+            let _ = app.run_on_main_thread(move || {
+                for h in lost {
+                    // SAFETY: our own windows, destroyed on the main thread that made them.
+                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h as HWND) };
+                }
+            });
         }
     }
 
     #[cfg(not(windows))]
     pub fn sweep(_app: &tauri::AppHandle) {}
 
+    #[cfg(not(windows))]
+    pub fn close_every(_app: &tauri::AppHandle) {}
+
     /// A window of ours Tauri lost that the sweep may close: a preview (by its title), never
     /// Tauri's or Windows' own windows.
     pub(crate) fn is_lost_preview(title: &str, class: &str) -> bool {
-        title.ends_with(" · preview") && !class.starts_with("Tao") && !class.starts_with('#')
+        // dev.313: Tauri's hidden helper by its exact name (a "Tao…" prefix could also match
+        // the previews' own window class, and the sweep never closed one).
+        title.ends_with(" · preview") && class != "Tao Thread Event Target" && !class.starts_with('#')
     }
 
     #[cfg(test)]
@@ -539,6 +584,7 @@ mod orphans {
         #[test]
         fn only_previews_are_swept() {
             assert!(is_lost_preview("Login 8 · preview", "Window Class"));
+            assert!(is_lost_preview("Login 8 · preview", "Tao Window"));
             assert!(!is_lost_preview("", "Tao Thread Event Target"));
             assert!(!is_lost_preview("Login 8 · preview", "Tao Thread Event Target"));
             assert!(!is_lost_preview("Devil's Peepshow", "Window Class"));
@@ -1235,6 +1281,8 @@ pub fn close_previews(app: AppHandle) {
             }
         });
     }
+    // dev.313: and any preview window Tauri lost track of.
+    orphans::close_every(&app);
 }
 
 /// Set by Close previews, cleared by Open previews: stops new clients opening previews meanwhile.
