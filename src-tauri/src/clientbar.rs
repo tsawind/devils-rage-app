@@ -1043,9 +1043,17 @@ pub async fn clientbar_login_account(name: String) -> Option<u64> {
 }
 
 /// Put a login screen where one of its account's characters is remembered (first one found).
+// 28 Nov (dev.296): async, and never for a client started in a launch group's own profile (New
+// launch group): it opens where that group's window says. dev.291 stopped the other move only;
+// this one still sent each DailyLogin login screen to its own spot or a character's, which
+// changed the window all 33 share.
 #[tauri::command]
-pub fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String>) -> bool {
+pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String>) -> bool {
     let Some(handle) = handle_of(&name) else { return false };
+    if crate::startline::profile_of_window(handle).is_some_and(|p| crate::groupsetup::is_group_profile(&p)) {
+        log::info!("{name}: left where its launch group's profile opens it");
+        return false;
+    }
     // Its own spot first (an account's login screen remembers where you put it).
     if crate::clientwindows::keeps_a_spot(&name) {
         if let Some(spot) = crate::clientwindows::remembered(&app, &name) {
