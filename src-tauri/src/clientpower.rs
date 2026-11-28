@@ -14,6 +14,8 @@ use std::sync::Mutex;
 use tauri::AppHandle;
 
 const FILE: &str = "client-power.json";
+/// How long a newly started client runs at full speed before it's parked.
+const WARM_UP: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Power {
@@ -83,6 +85,9 @@ pub fn start(app: &AppHandle) {
         .spawn(move || {
             let mut recent: Vec<u32> = Vec::new();
             let mut last_trim = std::time::Instant::now();
+            // 28 Nov: a client starting up loads at full speed for its first minute (a capped
+            // client took ages to reach the character screen), then is parked and trimmed.
+            let mut first_seen: HashMap<u32, std::time::Instant> = HashMap::new();
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 if !crate::clienttools::on() && crate::clienttools::peepshow_owns() {
@@ -106,11 +111,17 @@ pub fn start(app: &AppHandle) {
                 let mut state = STATE.lock().unwrap();
                 let state = state.get_or_insert_with(HashMap::new);
                 state.retain(|pid, _| clients.contains(pid));
+                first_seen.retain(|pid, _| clients.contains(pid));
                 for pid in &clients {
-                    let parked = !recent.contains(pid);
+                    let warming = first_seen.entry(*pid).or_insert_with(std::time::Instant::now).elapsed() < WARM_UP;
+                    let parked = !recent.contains(pid) && !warming;
                     let want = parked.then_some(cap);
                     if state.get(pid) != Some(&want) {
                         imp::set(*pid, want);
+                        // Just parked: hand its memory back now, not in two minutes.
+                        if parked && power.trim {
+                            imp::trim(*pid);
+                        }
                         state.insert(*pid, want);
                     }
                     if parked && trim_now {
