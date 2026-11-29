@@ -28,6 +28,19 @@ pub async fn launch_account(account: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || imp::play_account(&account)).await.map_err(|e| e.to_string())?
 }
 
+/// 28 Nov (dev.324, Tsa: "there has to be a way to click and hold on a client"): start one
+/// character with the launcher's Quick launch: open its account's row, then press and hold the
+/// mouse on the character's portrait, as Tsa does by hand. The mouse is only pressed while the
+/// launcher is the window in front and nothing covers that spot; it's put back where it was.
+#[tauri::command]
+pub async fn launch_character(account: String, character: String) -> Result<String, String> {
+    let (account, character) = (account.trim().to_string(), character.trim().to_string());
+    if account.is_empty() || character.is_empty() {
+        return Err("Type the account (e.g. Tsawind2) and the character's name.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || imp::play_character(&account, &character)).await.map_err(|e| e.to_string())?
+}
+
 /// dev.323: write every control on the launcher's current screen to Peepshow's log (for Claude
 /// to learn a screen, e.g. Manage launch groups). Nothing is pressed.
 #[tauri::command]
@@ -62,7 +75,7 @@ mod imp {
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
         IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Descendants, UIA_ButtonControlTypeId,
         UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
-        UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_ValuePatternId, UIA_PATTERN_ID,
+        UIA_ListControlTypeId, UIA_ImageControlTypeId, UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_ValuePatternId, UIA_PATTERN_ID,
     };
 
     struct Node {
@@ -294,6 +307,40 @@ mod imp {
             true
         }
 
+        /// Press and hold the left mouse button at (x, y) for `ms`, then let go and put the mouse
+        /// back. Only while the launcher is in front and is the window at that spot.
+        pub fn hold_at(hwnd: isize, x: i32, y: i32, ms: u64) -> Result<(), String> {
+            use windows_sys::Win32::Foundation::POINT;
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, SetCursorPos, WindowFromPoint, GA_ROOT};
+            let mouse = |flags| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+            let mut was = POINT { x: 0, y: 0 };
+            // SAFETY: plain cursor and window queries.
+            unsafe {
+                GetCursorPos(&mut was);
+                let at = WindowFromPoint(POINT { x, y });
+                if GetAncestor(at, GA_ROOT) as isize != hwnd {
+                    return Err("Something covers that spot in the launcher: nothing pressed.".into());
+                }
+                SetCursorPos(x, y);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if !send(hwnd, &[mouse(MOUSEEVENTF_LEFTDOWN)]) {
+                // SAFETY: as above.
+                unsafe { SetCursorPos(was.x, was.y) };
+                return Err("The launcher lost the front: nothing pressed.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            // Always let go, whatever is in front now.
+            // SAFETY: a fully set up mouse input.
+            unsafe {
+                let up = [mouse(MOUSEEVENTF_LEFTUP)];
+                SendInput(1, up.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+                SetCursorPos(was.x, was.y);
+            }
+            Ok(())
+        }
+
         /// Enter: take the highlighted row.
         pub fn enter(hwnd: isize) -> bool {
             send(hwnd, &[key(VK_RETURN, 0, 0), key(VK_RETURN, 0, KEYEVENTF_KEYUP)])
@@ -336,6 +383,78 @@ mod imp {
 
     fn play_button(nodes: &[Node]) -> Option<&Node> {
         nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("play now"))
+    }
+
+    fn rect_of(el: &IUIAutomationElement) -> Option<(i32, i32, i32, i32)> {
+        // SAFETY: as above.
+        let r = unsafe { el.CurrentBoundingRectangle() }.ok()?;
+        (r.right > r.left && r.bottom > r.top).then_some((r.left, r.top, r.right, r.bottom))
+    }
+
+    /// Open an account's row (click it unless it's open already). Its nodes after.
+    fn open_row(ua: &IUIAutomation, root: &IUIAutomationElement, account: &str) -> Result<Vec<Node>, String> {
+        use super::row_of_account;
+        let mut nodes = Vec::new();
+        for _ in 0..6 {
+            nodes = scan(ua, root);
+            if nodes.iter().any(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let Some(row) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account)) else {
+            log_tree(&nodes);
+            return Err(format!("The launcher has no account \"{account}\" in its list (open its EVE Online page; names as it shows them, e.g. Tsawind2)."));
+        };
+        if row.name.trim().len() > account.trim().len() {
+            return Ok(nodes);
+        }
+        if !press(&row.el) {
+            return Err(format!("Couldn't click \"{account}\" in the launcher."));
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        let nodes = scan(ua, root);
+        if !nodes.iter().any(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account) && n.name.trim().len() > account.trim().len()) {
+            log_tree(&nodes);
+            return Err(format!("Clicked \"{account}\" but the launcher didn't open it."));
+        }
+        Ok(nodes)
+    }
+
+    pub fn play_character(account: &str, character: &str) -> Result<String, String> {
+        use super::{row_of_account, same_group};
+        let (hwnd, ua, root) = connect()?;
+        let nodes = open_row(&ua, &root, account)?;
+        let row = nodes
+            .iter()
+            .find(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account))
+            .and_then(|n| rect_of(&n.el))
+            .ok_or("Couldn't see where the account's row is.")?;
+        let inside = |r: (i32, i32, i32, i32)| {
+            let (cx, cy) = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
+            cx >= row.0 && cx <= row.2 && cy >= row.1 && cy <= row.3
+        };
+        // The character's name in the open row (not the same name in the big panel on the right).
+        let Some(name_rect) = nodes.iter().filter(|n| same_group(&n.name, character)).filter_map(|n| rect_of(&n.el)).find(|r| inside(*r)) else {
+            log_tree(&nodes);
+            return Err(format!("\"{character}\" isn't on account \"{account}\" in the launcher."));
+        };
+        // Its portrait: the picture on the same line, left of the name (else the name itself).
+        let name_cy = (name_rect.1 + name_rect.3) / 2;
+        let spot = nodes
+            .iter()
+            .filter(|n| n.kind == UIA_ImageControlTypeId.0)
+            .filter_map(|n| rect_of(&n.el))
+            .filter(|r| inside(*r) && r.2 <= name_rect.0 + 4 && ((r.1 + r.3) / 2 - name_cy).abs() < 25)
+            .max_by_key(|r| r.2)
+            .unwrap_or(name_rect);
+        let (x, y) = ((spot.0 + spot.2) / 2, (spot.1 + spot.3) / 2);
+        if !keys::front(hwnd) {
+            return Err("The launcher didn't come to the front: nothing pressed.".into());
+        }
+        keys::hold_at(hwnd, x, y, 2000)?;
+        log::info!("launch group: held the mouse on \"{character}\" ({account}) for Quick launch");
+        Ok(format!("Quick-launched \"{character}\"."))
     }
 
     pub fn play_account(account: &str) -> Result<String, String> {
@@ -462,6 +581,9 @@ mod imp {
         Err("Accounts can only be started on Windows.".into())
     }
     pub fn record() -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn play_character(_account: &str, _character: &str) -> Result<String, String> {
         Err("Only on Windows.".into())
     }
 }

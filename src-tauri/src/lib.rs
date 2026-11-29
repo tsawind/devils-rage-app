@@ -617,6 +617,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::close_all_clients,
             launchergroup::launch_group,
             launchergroup::launch_account,
+            launchergroup::launch_character,
             launchergroup::launcher_record,
             clientbar::clientbar_focus_client,
             clientbar::clientbar_open_page,
