@@ -1473,6 +1473,19 @@ pub fn clientbar_close(name: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 28 Nov (Tsa: "Lets add a close all client to peepshow"): ask every EVE client to close, as
+/// the taskbar's "Close all windows" or each title bar's ✕ would. EVE may ask each one to
+/// confirm. Nothing is typed or clicked inside EVE. Returns how many were asked.
+#[tauri::command]
+pub fn close_all_clients() -> usize {
+    let clients = crate::clipboard::open_clients();
+    for (_, handle) in &clients {
+        win::close(*handle);
+    }
+    log::info!("clients: asked all {} EVE clients to close", clients.len());
+    clients.len()
+}
+
 /// Back to the client after using the bar (the bar took the focus when clicked).
 #[tauri::command]
 pub fn clientbar_focus_client(name: String) {

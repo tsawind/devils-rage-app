@@ -613,6 +613,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_drag,
             clientbar::clientbar_minimize,
             clientbar::clientbar_close,
+            clientbar::close_all_clients,
             clientbar::clientbar_focus_client,
             clientbar::clientbar_open_page,
             clientbar::clientbar_every,

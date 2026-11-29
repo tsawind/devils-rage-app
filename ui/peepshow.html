@@ -121,6 +121,7 @@
   <div class="quick">
     <button id="qOpen" title="A live preview for each EVE client: click one to bring it to the front">Open previews</button>
     <button id="pClose" title="Close every preview (they open again with the next client, or Open previews)">Close previews</button>
+    <button id="qCloseAll" title="Close every EVE client, as the taskbar's &quot;Close all windows&quot; would (EVE may ask each one to confirm)">Close all clients</button>
     <button id="qSetups" title="Where each client opens, its keys and overview, compared (look only)">Setups overview</button>
     <button id="qApp" title="The corp's Devils Rage app (mapper, SeAT, cameras)" hidden>Devils Rage app</button>
   </div>
@@ -350,6 +351,11 @@
       showEdit(on);
       soon.textContent = on ? "Editing: drag previews, resize from any edge, right-click one for its settings. Lock when done." : "Previews locked in place.";
     } catch (e) { soon.textContent = String(e); }
+  });
+  document.getElementById("qCloseAll").addEventListener("click", async () => {
+    if (!confirm("Close every EVE client?")) return;
+    const n = await invoke("close_all_clients").catch(() => 0);
+    soon.textContent = n ? `Asked ${n} client${n === 1 ? "" : "s"} to close.` : "No EVE clients are open.";
   });
   document.getElementById("pClose").addEventListener("click", async () => { await invoke("close_previews").catch(() => {}); showEdit(false); soon.textContent = "Previews closed."; });
 
