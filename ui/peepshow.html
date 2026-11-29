@@ -370,22 +370,33 @@
   const qLaunch = document.getElementById("qLaunch");
   let launchGroup = "DailyLogin";
   try { launchGroup = localStorage.getItem("launchGroup") || "DailyLogin"; } catch (e) {}
-  const showGroup = () => { qLaunch.textContent = "Launch " + launchGroup; };
+  const showGroup = () => {
+    const n = launchGroup.split(";").filter(g => g.trim()).length;
+    qLaunch.textContent = n > 1 ? `Launch ${n} groups` : "Launch " + launchGroup;
+    qLaunch.dataset.groups = launchGroup;
+  };
   showGroup();
   qLaunch.addEventListener("contextmenu", e => {
     e.preventDefault();
-    const name = prompt("Which launch group? (its name as the launcher shows it)", launchGroup);
+    const name = prompt("Which launch group? (its name as the launcher shows it; several: separate them with ;  e.g. Daisy Bhaals; Daisy; The Shady Fleet)", launchGroup);
     if (name && name.trim()) {
       launchGroup = name.trim();
       try { localStorage.setItem("launchGroup", launchGroup); } catch (e) {}
       showGroup();
     }
   });
+  // 29 Nov: several groups, one after another: "Daisy Bhaals; Daisy; The Shady Fleet".
   qLaunch.addEventListener("click", async () => {
     qLaunch.disabled = true;
-    soon.textContent = "Starting " + launchGroup + " in the launcher…";
-    try { soon.textContent = await invoke("launch_group", { group: launchGroup }); }
-    catch (e) { soon.textContent = String(e); }
+    const groups = launchGroup.split(";").map(g => g.trim()).filter(Boolean);
+    const said = [];
+    for (const [i, g] of groups.entries()) {
+      soon.textContent = "Starting " + g + " in the launcher…";
+      try { said.push(await invoke("launch_group", { group: g })); }
+      catch (e) { said.push(String(e)); break; }
+      if (i < groups.length - 1) await new Promise(r => setTimeout(r, 4000));
+    }
+    soon.textContent = said.join(" ");
     qLaunch.disabled = false;
   });
   const lAccount = document.getElementById("lAccount");
