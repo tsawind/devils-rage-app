@@ -266,6 +266,11 @@ mod imp {
             true
         }
 
+        /// Enter: take the highlighted row.
+        pub fn enter(hwnd: isize) -> bool {
+            send(hwnd, &[key(VK_RETURN, 0, 0), key(VK_RETURN, 0, KEYEVENTF_KEYUP)])
+        }
+
         /// Down then Enter: the first match in the list.
         pub fn down_enter(hwnd: isize) -> bool {
             send(hwnd, &[key(VK_DOWN, 0, 0), key(VK_DOWN, 0, KEYEVENTF_KEYUP)]) && {
@@ -358,11 +363,36 @@ mod imp {
                     let _ = unsafe { p.ScrollIntoView() };
                 }
                 log::info!("launch group: picking {}:{}{}", item.kind, item.name, describe_patterns(&item.el));
-                if !press_up(&ua, &item.el) {
+                // dev.320: a click on the row first ("select" only highlighted it: the box
+                // still said "Pick a launch group").
+                let clicked = pattern::<IUIAutomationInvokePattern>(&item.el, UIA_InvokePatternId)
+                    // SAFETY: as above.
+                    .is_some_and(|p| unsafe { p.Invoke() }.is_ok());
+                if !clicked && !press_up(&ua, &item.el) {
                     log_tree(&scan(&ua, &root));
                     return Err(format!("Found \"{group}\" in the launcher's list but couldn't pick it."));
                 }
                 std::thread::sleep(Duration::from_millis(500));
+                let shows = |ua: &IUIAutomation| same_group(&group_box(&scan(ua, &root)).map(|n| value(&n.el)).unwrap_or_default(), group);
+                if !shows(&ua) {
+                    // Still not taken: Down + Enter in the launcher's box, as Tsa does by hand.
+                    if let Some(edit) = edit_el.as_ref() {
+                        // SAFETY: as above.
+                        unsafe {
+                            let _ = edit.SetFocus();
+                        }
+                    }
+                    // Enter alone first (the row may already be the highlighted one), then
+                    // Down + Enter.
+                    if keys::front(hwnd) && keys::enter(hwnd) {
+                        log::info!("launch group: the row didn't take a click: pressed Enter in the launcher's box");
+                        std::thread::sleep(Duration::from_millis(600));
+                    }
+                    if !shows(&ua) && keys::front(hwnd) && keys::down_enter(hwnd) {
+                        log::info!("launch group: pressed Down + Enter in the launcher's box");
+                        std::thread::sleep(Duration::from_millis(600));
+                    }
+                }
             } else {
                 log_tree(&scan(&ua, &root));
                 return Err(format!("The launcher has no launch group named \"{group}\" (or its list didn't open; the launcher's controls are in Peepshow's log)."));
