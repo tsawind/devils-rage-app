@@ -17,6 +17,33 @@ pub async fn launch_group(group: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || imp::launch(&group)).await.map_err(|e| e.to_string())?
 }
 
+/// 28 Nov (dev.323): start one account in the launcher: click its row, then PLAY NOW. It starts
+/// with that account's own client profile (Account Settings → Select Client Profile).
+#[tauri::command]
+pub async fn launch_account(account: String) -> Result<String, String> {
+    let account = account.trim().to_string();
+    if account.is_empty() {
+        return Err("Type the account's name as the launcher shows it (e.g. Tsawind2).".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || imp::play_account(&account)).await.map_err(|e| e.to_string())?
+}
+
+/// dev.323: write every control on the launcher's current screen to Peepshow's log (for Claude
+/// to learn a screen, e.g. Manage launch groups). Nothing is pressed.
+#[tauri::command]
+pub async fn launcher_record() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(imp::record).await.map_err(|e| e.to_string())?
+}
+
+/// Whether an account row's name is this account's: the row is named after the account, and an
+/// open (selected) row starts with its characters' names ("Girl Shady Tsawind Gallente Tsawind
+/// tsawind").
+#[cfg_attr(not(windows), allow(dead_code))]
+fn row_of_account(row: &str, account: &str) -> bool {
+    let (row, account) = (row.trim().to_lowercase(), account.trim().to_lowercase());
+    !account.is_empty() && (row == account || row.ends_with(&format!(" {account}")))
+}
+
 /// Whether a launch group's name in the launcher is the one asked for (spaces and case aside).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn same_group(shown: &str, wanted: &str) -> bool {
@@ -281,6 +308,79 @@ mod imp {
         }
     }
 
+    fn connect() -> Result<(isize, IUIAutomation, IUIAutomationElement), String> {
+        let hwnd = launcher_window().ok_or("Open the EVE launcher (signed in) first.")?;
+        // SAFETY: COM set up for this worker thread; the automation object is released when dropped.
+        let ua: IUIAutomation = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(|e| format!("Windows' accessibility interface isn't available: {e}"))?
+        };
+        // SAFETY: as above.
+        let root = unsafe { ua.ElementFromHandle(HWND(hwnd as _)) }.map_err(|e| format!("couldn't reach the launcher: {e}"))?;
+        Ok((hwnd, ua, root))
+    }
+
+    pub fn record() -> Result<String, String> {
+        let (_, ua, root) = connect()?;
+        let mut nodes = Vec::new();
+        for _ in 0..4 {
+            nodes = scan(&ua, &root);
+            if nodes.iter().any(|n| !n.name.trim().is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        log_tree(&nodes);
+        Ok(format!("Recorded the launcher's screen ({} controls) in Peepshow's log.", nodes.len()))
+    }
+
+    fn play_button(nodes: &[Node]) -> Option<&Node> {
+        nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("play now"))
+    }
+
+    pub fn play_account(account: &str) -> Result<String, String> {
+        use super::row_of_account;
+        let (_, ua, root) = connect()?;
+        let mut nodes = Vec::new();
+        for _ in 0..6 {
+            nodes = scan(&ua, &root);
+            if nodes.iter().any(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let Some(row) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account)) else {
+            log_tree(&nodes);
+            return Err(format!("The launcher has no account \"{account}\" in its list (open its EVE Online page; names as it shows them, e.g. Tsawind2)."));
+        };
+        // A row that's already open is named with its characters first: no need to click it.
+        let open = row.name.trim().len() > account.trim().len();
+        if !open {
+            if !press(&row.el) {
+                return Err(format!("Couldn't click \"{account}\" in the launcher."));
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            nodes = scan(&ua, &root);
+            let now_open = nodes.iter().any(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account) && n.name.trim().len() > account.trim().len());
+            if !now_open {
+                log_tree(&nodes);
+                return Err(format!("Clicked \"{account}\" but the launcher didn't open it: not playing."));
+            }
+        }
+        let Some(play) = play_button(&nodes) else {
+            if nodes.iter().any(|n| n.name.to_lowercase().contains("client is running")) {
+                return Err(format!("\"{account}\" is already running."));
+            }
+            log_tree(&nodes);
+            return Err("Couldn't find the launcher's PLAY NOW button.".into());
+        };
+        if !press(&play.el) {
+            return Err("Couldn't press PLAY NOW.".into());
+        }
+        log::info!("launch group: played account \"{account}\" in the launcher");
+        Ok(format!("Starting \"{account}\"."))
+    }
+
     pub fn launch(group: &str) -> Result<String, String> {
         let hwnd = launcher_window().ok_or("Open the EVE launcher (signed in) first.")?;
         // SAFETY: COM set up for this worker thread; the automation object is released when dropped.
@@ -358,11 +458,27 @@ mod imp {
     pub fn launch(_group: &str) -> Result<String, String> {
         Err("Launch groups can only be started on Windows.".into())
     }
+    pub fn play_account(_account: &str) -> Result<String, String> {
+        Err("Accounts can only be started on Windows.".into())
+    }
+    pub fn record() -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::same_group;
+
+    #[test]
+    fn account_rows_match_open_or_closed() {
+        use super::row_of_account;
+        assert!(row_of_account("Tsawind2", "tsawind2"));
+        assert!(row_of_account("Girl Shady Tsawind Gallente Tsawind tsawind", "tsawind"));
+        assert!(!row_of_account("Tsawind2", "tsawind"));
+        assert!(!row_of_account("tsawind10", "tsawind1"));
+        assert!(!row_of_account("Tsawind2", ""));
+    }
 
     #[test]
     fn group_names_match_loosely() {

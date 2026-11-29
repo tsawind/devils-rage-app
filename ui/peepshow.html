@@ -85,6 +85,7 @@
   .quick button { background: var(--card); border: 1px solid var(--line); border-radius: 9px; color: var(--text); font: inherit;
                   padding: 8px 14px; cursor: pointer; }
   .quick button:hover { border-color: var(--red-hi); }
+  .quick input { background: var(--card); border: 1px solid var(--line); border-radius: 9px; color: var(--text); font: inherit; padding: 8px 12px; }
   .ver { color: var(--muted); font-size: 12px; margin: 0 0 14px; }
   .big { display: grid; grid-template-columns: repeat(2, 300px); gap: 14px; margin: 6px 0 12px; }
   .bigbtn { background: var(--card); border: 1px solid var(--line); border-radius: 12px; color: var(--text); font: inherit; cursor: pointer;
@@ -125,6 +126,11 @@
     <button id="qCloseAll" title="Close every EVE client, as the taskbar's &quot;Close all windows&quot; would (EVE may ask each one to confirm)">Close all clients</button>
     <button id="qSetups" title="Where each client opens, its keys and overview, compared (look only)">Setups overview</button>
     <button id="qApp" title="The corp's Devils Rage app (mapper, SeAT, cameras)" hidden>Devils Rage app</button>
+  </div>
+  <div class="quick" id="launcherRow">
+    <input id="lAccount" placeholder="Account, e.g. Tsawind2" title="An account's name as the EVE launcher lists it" style="width:13em">
+    <button id="lPlay" title="Click this account in the EVE launcher and press PLAY NOW (it starts with that account's own client profile)">Play account</button>
+    <button id="lRecord" title="Write every control on the launcher's current screen to Peepshow's log, so Claude can learn it (nothing is pressed)">Record the launcher's controls</button>
   </div>
   <div class="pcard switches">
     <label title="Open the previews by themselves when EVE clients start"><input type="checkbox" id="pAuto"> Open previews by themselves</label>
@@ -373,6 +379,16 @@
     try { soon.textContent = await invoke("launch_group", { group: launchGroup }); }
     catch (e) { soon.textContent = String(e); }
     qLaunch.disabled = false;
+  });
+  const lAccount = document.getElementById("lAccount");
+  try { lAccount.value = localStorage.getItem("playAccount") || ""; } catch (e) {}
+  document.getElementById("lPlay").addEventListener("click", async () => {
+    try { localStorage.setItem("playAccount", lAccount.value.trim()); } catch (e) {}
+    soon.textContent = "Starting " + lAccount.value.trim() + " in the launcher…";
+    try { soon.textContent = await invoke("launch_account", { account: lAccount.value }); } catch (e) { soon.textContent = String(e); }
+  });
+  document.getElementById("lRecord").addEventListener("click", async () => {
+    try { soon.textContent = await invoke("launcher_record"); } catch (e) { soon.textContent = String(e); }
   });
   document.getElementById("qCloseAll").addEventListener("click", async () => {
     if (!confirm("Close every EVE client?")) return;
