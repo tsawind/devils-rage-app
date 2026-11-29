@@ -149,8 +149,11 @@
         <option value="light">Light: they share 4 CPU threads</option>
         <option value="strong">Strong: they share 2 CPU threads</option>
         <option value="max">Max: they share 1 CPU thread (slow previews)</option>
+        <option value="auto">Auto: as much as the PC can spare (1 thread up to all)</option>
+        <option value="target">Frame rate: aim at a number of frames a second</option>
         <option value="custom" id="cpCustom" hidden>Custom (from the tests)</option>
-      </select></div>
+      </select>
+      <span id="cpTargetBox" hidden title="The frame rate parked clients aim at. Peepshow gives them more or fewer CPU threads until they're close (sound stays clean either way)."> <input id="cpTarget" type="number" min="1" max="60" step="1" style="width:4em"> fps</span></div>
     <label title="Every 2 minutes, parked clients hand their memory back to Windows; it comes back as they need it (a short hitch when you switch to one)"><input type="checkbox" id="cpTrim"> Hand their memory back to Windows</label>
     <label title="While you press the pedal / cycle hotkey through a group, its clients aren't parked (no thread limit, no memory handed back), so each one comes up at once. They park again 2 minutes after your last press."><input type="checkbox" id="cpAwake"> Keep the group you're cycling awake</label>
     <label title="Clients you can see on one of your screens (not minimized, not covered by other windows) run at full speed; only clients hidden in a stack or behind other windows are slowed down."><input type="checkbox" id="cpVisible"> Clients you can see on a screen run at full speed</label>
@@ -222,15 +225,17 @@
   qApp.addEventListener("click", async () => { try { soon.textContent = await invoke("open_devils_app"); } catch (e) { soon.textContent = String(e); } });
   // 28 Nov: client power.
   const cpLevel = document.getElementById("cpLevel"), cpTrim = document.getElementById("cpTrim");
+  const cpTarget = document.getElementById("cpTarget"), cpTargetBox = document.getElementById("cpTargetBox");
   let cpCustom = null;
   const cpAwake = document.getElementById("cpAwake"), cpVisible = document.getElementById("cpVisible"), cpLaunch = document.getElementById("cpLaunch"), cpMin = document.getElementById("cpMin");
-  invoke("client_power_get").then(p => { cpCustom = p.custom || null; document.getElementById("cpCustom").hidden = !cpCustom; cpLevel.value = p.level; cpTrim.checked = !!p.trim; cpAwake.checked = p.awake !== false; cpVisible.checked = p.visible !== false; cpLaunch.checked = p.launching !== false; cpMin.checked = !!p.minimize; }).catch(() => {});
-  const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, trim: cpTrim.checked, custom: cpCustom, awake: cpAwake.checked, visible: cpVisible.checked, launching: cpLaunch.checked, minimize: cpMin.checked } }).catch(e => { soon.textContent = String(e); });
+  invoke("client_power_get").then(p => { cpCustom = p.custom || null; document.getElementById("cpCustom").hidden = !cpCustom; cpLevel.value = p.level; cpTarget.value = p.target_fps || 10; cpTargetBox.hidden = p.level !== "target"; cpTrim.checked = !!p.trim; cpAwake.checked = p.awake !== false; cpVisible.checked = p.visible !== false; cpLaunch.checked = p.launching !== false; cpMin.checked = !!p.minimize; }).catch(() => {});
+  const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, target_fps: Math.max(1, Math.min(60, parseInt(cpTarget.value, 10) || 10)), trim: cpTrim.checked, custom: cpCustom, awake: cpAwake.checked, visible: cpVisible.checked, launching: cpLaunch.checked, minimize: cpMin.checked } }).catch(e => { soon.textContent = String(e); });
   cpAwake.addEventListener("change", cpSave);
   cpVisible.addEventListener("change", cpSave);
   cpLaunch.addEventListener("change", cpSave);
   cpMin.addEventListener("change", cpSave);
-  cpLevel.addEventListener("change", cpSave);
+  cpLevel.addEventListener("change", () => { cpTargetBox.hidden = cpLevel.value !== "target"; cpSave(); });
+  cpTarget.addEventListener("change", cpSave);
   cpTrim.addEventListener("change", cpSave);
   document.getElementById("cpLab").addEventListener("click", (e) => { e.preventDefault(); location.href = "powerlab.html"; });
   const psAuto = document.getElementById("psAuto");

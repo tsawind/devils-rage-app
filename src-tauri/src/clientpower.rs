@@ -114,8 +114,19 @@ impl Rule {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Power {
-    /// "off", "light", "strong", "max", or "custom" (`custom`, made on the test page).
+    /// "off", "light", "strong", "max", "auto", "target", or "custom" (`custom`, made on the
+    /// test page).
+    ///
+    /// 29 Nov (dev.325), our own frame limiter, through CPU threads only (Tsa's sound tests: a
+    /// hard CPU cap low enough to matter stutters the sound; sharing threads never did):
+    /// - "auto": the parked clients' thread count follows the PC: more when it has room (up to
+    ///   every thread, i.e. full speed), fewer when it's busy (down to 1).
+    /// - "target": the thread count follows their frame rate, aiming at `target_fps`
+    ///   (31 parked on Tsa's PC: 1 thread ≈ 5 fps, 2 ≈ 11, 4 ≈ 35).
     pub level: String,
+    /// The parked clients' frame rate "target" aims at.
+    #[serde(default = "ten")]
+    pub target_fps: u32,
     /// Hand parked clients' memory back to Windows every few minutes.
     #[serde(default)]
     pub trim: bool,
@@ -142,9 +153,45 @@ pub struct Power {
     pub minimize: bool,
 }
 
+fn ten() -> u32 {
+    10
+}
+
+/// The thread count "auto" and "target" give parked clients right now (moved by the watcher).
+static DYN_THREADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+
+/// One step of the limiter: the parked clients' next thread count (1..=all).
+/// `fps`: their average frame rate (target mode), `cpu`/`ram`: the whole PC, in %.
+pub fn next_threads(now: u32, all: u32, level: &str, target: u32, fps: Option<f32>, cpu: f32, ram: f32) -> u32 {
+    let all = all.max(1);
+    let up = (now + 1).min(all);
+    let down = now.saturating_sub(1).max(1);
+    // Whatever the mode: a PC near its limit gets room back first.
+    if cpu > 92.0 || ram > 94.0 {
+        return down;
+    }
+    match level {
+        "auto" => {
+            if cpu > 85.0 || ram > 92.0 {
+                down
+            } else if cpu < 55.0 && ram < 85.0 {
+                up
+            } else {
+                now.clamp(1, all)
+            }
+        }
+        "target" => match fps {
+            Some(f) if f < target as f32 * 0.8 && cpu < 85.0 => up,
+            Some(f) if f > target as f32 * 1.3 => down,
+            _ => now.clamp(1, all),
+        },
+        _ => now.clamp(1, all),
+    }
+}
+
 impl Default for Power {
     fn default() -> Self {
-        Power { level: "off".into(), trim: false, custom: None, awake: true, visible: true, launching: true, minimize: false }
+        Power { level: "off".into(), target_fps: 10, trim: false, custom: None, awake: true, visible: true, launching: true, minimize: false }
     }
 }
 
@@ -159,6 +206,7 @@ impl Power {
             "light" => Some(Rule::threads(4)),
             "strong" => Some(Rule::threads(2)),
             "max" => Some(Rule::threads(1)),
+            "auto" | "target" => Some(Rule::threads(DYN_THREADS.load(std::sync::atomic::Ordering::Relaxed).max(1))),
             "custom" => self.custom.clone().map(Rule::tidy),
             _ => None,
         }
@@ -179,11 +227,12 @@ pub fn client_power_get(app: AppHandle) -> Power {
 
 #[tauri::command]
 pub fn client_power_set(app: AppHandle, power: Power) -> Result<(), String> {
-    if !["off", "light", "strong", "max", "custom"].contains(&power.level.as_str()) {
+    if !["off", "light", "strong", "max", "auto", "target", "custom"].contains(&power.level.as_str()) {
         return Err("not a level".into());
     }
     let mut power = power;
     power.custom = power.custom.map(Rule::tidy);
+    power.target_fps = power.target_fps.clamp(1, 60);
     if power.level == "custom" && power.custom.is_none() {
         return Err("no custom setting yet: make one on the test page".into());
     }
@@ -509,6 +558,8 @@ pub fn start(app: &AppHandle) {
             let mut no_pause: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut loaded: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut boosted: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            // dev.325: the limiter's last step ("auto" / "target").
+            let mut last_step = Instant::now();
             loop {
                 std::thread::sleep(Duration::from_millis(150));
                 if !crate::clienttools::on() && crate::clienttools::peepshow_owns() {
@@ -687,9 +738,18 @@ pub fn start(app: &AppHandle) {
                     }
                 }
                 // Frame counts: for the limiter (parked clients) and the test page (everyone).
+                // "target" counts three parked clients' frames (enough for an average).
+                let target_mode = power.level == "target" && !testing;
+                let mut sample: Vec<u32> = states.iter().filter(|(_, s)| *s == "parked").map(|(p, _)| *p).collect();
+                sample.sort_unstable();
+                sample.truncate(3);
                 let counting: Vec<isize> = clients
                     .iter()
-                    .filter(|(_, _, pid)| (page_open() && COUNT_FRAMES.load(std::sync::atomic::Ordering::SeqCst)) || (fps_method && states.iter().any(|(p, s)| p == pid && *s == "parked")))
+                    .filter(|(_, _, pid)| {
+                        (page_open() && COUNT_FRAMES.load(std::sync::atomic::Ordering::SeqCst))
+                            || (fps_method && states.iter().any(|(p, s)| p == pid && *s == "parked"))
+                            || (target_mode && sample.contains(pid))
+                    })
                     .map(|c| c.1)
                     .collect();
                 crate::fpsmeter::watch(&counting);
@@ -697,6 +757,25 @@ pub fn start(app: &AppHandle) {
                     continue;
                 }
                 last_reading = Instant::now();
+                // dev.325: our frame limiter's step, every 5 s, not while clients load (they
+                // already squeeze parked ones to one thread) or while the test page tries things.
+                if (power.level == "auto" || power.level == "target") && !testing && !any_loading && last_step.elapsed() >= Duration::from_secs(5) {
+                    last_step = Instant::now();
+                    let fps: Vec<f32> = clients.iter().filter(|c| sample.contains(&c.2)).filter_map(|c| crate::fpsmeter::fps(c.1)).collect();
+                    let avg = (!fps.is_empty()).then(|| fps.iter().sum::<f32>() / fps.len() as f32);
+                    let now = DYN_THREADS.load(std::sync::atomic::Ordering::Relaxed);
+                    let all = imp::threads().max(1);
+                    let next = next_threads(now, all, &power.level, power.target_fps, avg, meter.pc_cpu(), ram_pct);
+                    if next != now {
+                        DYN_THREADS.store(next, std::sync::atomic::Ordering::Relaxed);
+                        log::info!(
+                            "client power: {}: parked clients now share {next} of {all} threads (PC {:.0}%, memory {ram_pct:.0}%{})",
+                            power.level,
+                            meter.pc_cpu(),
+                            avg.map(|a| format!(", parked {a:.1} fps, aiming at {}", power.target_fps)).unwrap_or_default()
+                        );
+                    }
+                }
                 // The limiter: nudge each parked client's cap toward its frame rate.
                 if let Some(r) = rule.as_ref().filter(|r| r.method == "fps") {
                     for (_, handle, pid) in &clients {
@@ -813,6 +892,24 @@ pub fn release_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limiter_steps_threads() {
+        // auto: room → one more; busy → one fewer; in between → stays; never under 1 or over all.
+        assert_eq!(next_threads(2, 12, "auto", 10, None, 40.0, 60.0), 3);
+        assert_eq!(next_threads(12, 12, "auto", 10, None, 40.0, 60.0), 12);
+        assert_eq!(next_threads(4, 12, "auto", 10, None, 90.0, 60.0), 3);
+        assert_eq!(next_threads(1, 12, "auto", 10, None, 99.0, 60.0), 1);
+        assert_eq!(next_threads(3, 12, "auto", 10, None, 70.0, 60.0), 3);
+        assert_eq!(next_threads(3, 12, "auto", 10, None, 40.0, 90.0), 3);
+        // target: too few frames → more threads; too many → fewer; close → stays.
+        assert_eq!(next_threads(2, 12, "target", 20, Some(11.0), 50.0, 60.0), 3);
+        assert_eq!(next_threads(4, 12, "target", 10, Some(35.0), 50.0, 60.0), 3);
+        assert_eq!(next_threads(2, 12, "target", 10, Some(11.0), 50.0, 60.0), 2);
+        assert_eq!(next_threads(2, 12, "target", 10, None, 50.0, 60.0), 2);
+        // a PC at its limit always gets room back.
+        assert_eq!(next_threads(5, 12, "target", 30, Some(5.0), 95.0, 60.0), 4);
+    }
 
     #[test]
     fn launch_slots_follow_free_memory() {
