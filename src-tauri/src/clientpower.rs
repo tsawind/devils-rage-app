@@ -441,16 +441,23 @@ const RESERVE_MB: u32 = 3000;
 /// room for (on top of the ones already loading), at most one per CPU thread; none past 95%
 /// used, one past 90%. 28 Nov: a fixed 4 was slower than letting 17 load at once (each still
 /// took about 23 s), while memory stayed under 85%.
-pub fn launch_slots(in_slot: usize, ram_pct: f32, free_mb: u32, threads: u32) -> usize {
+///
+/// `young`: clients given a slot in the last `YOUNG` seconds, whose memory hasn't shown up in
+/// the reading yet (dev.314: without this, a second with room for one more handed out a slot
+/// every tick: 11 loading at once and the memory hit 100%).
+pub fn launch_slots(in_slot: usize, young: usize, ram_pct: f32, free_mb: u32, threads: u32) -> usize {
     if ram_pct > 95.0 {
         return 0;
     }
     if ram_pct > 90.0 {
         return 1;
     }
-    let room = (free_mb.saturating_sub(RESERVE_MB) / LOAD_MB) as usize;
+    let room = ((free_mb.saturating_sub(RESERVE_MB) / LOAD_MB) as usize).saturating_sub(young);
     (in_slot + room).clamp(2, (threads as usize).max(2))
 }
+
+/// How long a new slot's memory is counted as still on its way.
+const YOUNG: Duration = Duration::from_secs(15);
 
 // ---- The watcher ----
 
@@ -555,7 +562,7 @@ pub fn start(app: &AppHandle) {
                 let mut waiting: Vec<u32> = pids.iter().copied().filter(|p| !loaded.contains(p)).collect();
                 waiting.sort_by_key(|p| first_seen.get(p).copied());
                 let in_slot = waiting.iter().filter(|p| slot_since.contains_key(p)).count();
-                let slots = if power.launching { launch_slots(in_slot, ram_pct, ram_free_mb, imp::threads()) } else { usize::MAX };
+                let slots = if power.launching { launch_slots(in_slot, slot_since.iter().filter(|(p, t)| !loaded.contains(*p) && t.elapsed() < YOUNG).count(), ram_pct, ram_free_mb, imp::threads()) } else { usize::MAX };
                 // One new slot per tick at most, so the memory reading can catch up.
                 let next: Vec<u32> = waiting.iter().copied().filter(|p| !slot_since.contains_key(p)).take(slots.saturating_sub(in_slot).min(1)).collect();
                 for pid in next {
@@ -808,13 +815,16 @@ mod tests {
     #[test]
     fn launch_slots_follow_free_memory() {
         // Plenty free: one per 1.3 GB above the 3 GB kept back, at most one per thread.
-        assert_eq!(launch_slots(0, 40.0, 19_000, 12), 12);
-        assert_eq!(launch_slots(0, 70.0, 9_000, 12), 4);
-        assert_eq!(launch_slots(3, 80.0, 5_600, 12), 5);
+        assert_eq!(launch_slots(0, 0, 40.0, 19_000, 12), 12);
+        assert_eq!(launch_slots(0, 0, 70.0, 9_000, 12), 4);
+        assert_eq!(launch_slots(3, 0, 80.0, 5_600, 12), 5);
+        // Slots handed out moments ago use up the room the reading still shows.
+        assert_eq!(launch_slots(3, 2, 80.0, 5_600, 12), 3);
+        assert_eq!(launch_slots(6, 6, 70.0, 9_000, 12), 6);
         // Tight: still two, then one past 90%, none past 95%.
-        assert_eq!(launch_slots(0, 88.0, 3_500, 12), 2);
-        assert_eq!(launch_slots(4, 92.0, 2_000, 12), 1);
-        assert_eq!(launch_slots(4, 96.0, 1_000, 12), 0);
+        assert_eq!(launch_slots(0, 0, 88.0, 3_500, 12), 2);
+        assert_eq!(launch_slots(4, 0, 92.0, 2_000, 12), 1);
+        assert_eq!(launch_slots(4, 0, 96.0, 1_000, 12), 0);
     }
 
     #[test]
