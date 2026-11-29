@@ -135,11 +135,16 @@ pub struct Power {
     /// filled the memory to 99% and only one could load at a time.)
     #[serde(default = "yes")]
     pub launching: bool,
+    /// 28 Nov (Tsa: "minimizing after loaded and parked, free up like EVERYTHING from that
+    /// client"): a client that has finished loading and is parked is minimized once (EVE stops
+    /// drawing it). It's not minimized again after you bring it back. Off by default.
+    #[serde(default)]
+    pub minimize: bool,
 }
 
 impl Default for Power {
     fn default() -> Self {
-        Power { level: "off".into(), trim: false, custom: None, awake: true, visible: true, launching: true }
+        Power { level: "off".into(), trim: false, custom: None, awake: true, visible: true, launching: true, minimize: false }
     }
 }
 
@@ -490,6 +495,8 @@ pub fn start(app: &AppHandle) {
             // Clients paused while they wait their turn (pid → since when), and ones that waited
             // too long (never paused again).
             let mut paused: HashMap<u32, Instant> = HashMap::new();
+            // Clients minimized once after loading (never again, so one you restore stays up).
+            let mut minimized_once: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut no_pause: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut loaded: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut boosted: std::collections::HashSet<u32> = std::collections::HashSet::new();
@@ -529,6 +536,7 @@ pub fn start(app: &AppHandle) {
                 paused.retain(|pid, _| pids.contains(pid));
                 no_pause.retain(|pid| pids.contains(pid));
                 boosted.retain(|pid| pids.contains(pid));
+                minimized_once.retain(|pid| pids.contains(pid));
                 let second = last_reading.elapsed() >= Duration::from_secs(1);
                 let fps_method = rule.as_ref().is_some_and(|r| r.method == "fps");
                 // Loading pipeline: clients already running a while when first seen count as
@@ -615,6 +623,17 @@ pub fn start(app: &AppHandle) {
                 if any_loading {
                     if let Some(r) = rule.as_mut().filter(|r| r.method == "cores") {
                         r.cores = 1;
+                    }
+                }
+                // Minimize clients once loaded and parked (when chosen).
+                if power.minimize {
+                    for (pid, state) in &states {
+                        if *state == "parked" && loaded.contains(pid) && minimized_once.insert(*pid) {
+                            if let Some((name, handle, _)) = clients.iter().find(|c| c.2 == *pid) {
+                                imp::minimize(*handle);
+                                log::info!("client power: {name} loaded and parked: minimized");
+                            }
+                        }
                     }
                 }
                 // Loading clients: above-normal priority until they're loaded.
@@ -1234,6 +1253,14 @@ mod imp {
         }
     }
 
+    /// Minimize a client's window without bringing it forward, and without waiting for it
+    /// (a busy client would hold this loop up).
+    pub fn minimize(handle: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_SHOWMINNOACTIVE};
+        // SAFETY: the window's own minimise, as its title bar button would; asynchronous.
+        unsafe { ShowWindowAsync(handle as _, SW_SHOWMINNOACTIVE) };
+    }
+
     /// Hand a parked client's memory back to Windows (it comes back as the client needs it).
     pub fn trim(pid: u32) {
         // SAFETY: opened with the rights EmptyWorkingSet needs, closed after.
@@ -1407,6 +1434,7 @@ mod imp {
         std::collections::HashSet::new()
     }
     pub fn trim(_pid: u32) {}
+    pub fn minimize(_handle: isize) {}
     pub fn memory(_pid: u32) -> (u32, u32) {
         (0, 0)
     }

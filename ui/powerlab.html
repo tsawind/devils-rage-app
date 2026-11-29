@@ -212,7 +212,7 @@
     const rule = fromForm();
     try {
       const p = await invoke("client_power_get");
-      await invoke("client_power_set", { power: { level: "custom", trim: !!p.trim, custom: rule, awake: p.awake !== false, visible: p.visible !== false, launching: p.launching !== false } });
+      await invoke("client_power_set", { power: { level: "custom", trim: !!p.trim, custom: rule, awake: p.awake !== false, visible: p.visible !== false, launching: p.launching !== false, minimize: !!p.minimize } });
       await invoke("client_power_try", { rule: null, stop: true });
       status("Saved: Peepshow's “Clients you're not looking at” now uses this (Custom).");
     } catch (e) { status(String(e)); }
