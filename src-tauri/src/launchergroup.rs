@@ -34,7 +34,7 @@ mod imp {
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
         IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Descendants, UIA_ButtonControlTypeId,
         UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
-        UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_ValuePatternId, UIA_PATTERN_ID,
+        UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_ValuePatternId, UIA_PATTERN_ID,
     };
 
     struct Node {
@@ -71,6 +71,25 @@ mod imp {
             }
         }
         out
+    }
+
+    fn press_up(ua: &IUIAutomation, el: &IUIAutomationElement) -> bool {
+        if press(el) {
+            return true;
+        }
+        // dev.317: the launcher's list rows may be plain text inside a clickable row: try the
+        // element around it, a few levels up.
+        // SAFETY: COM calls on the launcher's tree; failures just stop the walk.
+        let Ok(walker) = (unsafe { ua.RawViewWalker() }) else { return false };
+        let mut now = el.clone();
+        for _ in 0..3 {
+            let Ok(parent) = (unsafe { walker.GetParentElement(&now) }) else { return false };
+            if press(&parent) {
+                return true;
+            }
+            now = parent;
+        }
+        false
     }
 
     fn press(el: &IUIAutomationElement) -> bool {
@@ -144,15 +163,56 @@ mod imp {
 
     /// The "Pick a launch group" box: a combo box, or an edit box named after it.
     fn group_box(nodes: &[Node]) -> Option<&Node> {
+        let boxy = |n: &&Node| n.kind == UIA_ComboBoxControlTypeId.0 || n.kind == UIA_EditControlTypeId.0;
+        let named = |n: &&Node| n.name.to_lowercase().contains("launch group") || value(&n.el).to_lowercase().contains("launch group");
         nodes
             .iter()
-            .find(|n| n.kind == UIA_ComboBoxControlTypeId.0)
-            .or_else(|| nodes.iter().find(|n| n.kind == UIA_EditControlTypeId.0 && n.name.to_lowercase().contains("launch group")))
+            .find(|n| boxy(n) && named(n))
+            .or_else(|| nodes.iter().find(|n| n.kind == UIA_ComboBoxControlTypeId.0))
     }
 
     fn log_tree(nodes: &[Node]) {
-        let lines: Vec<String> = nodes.iter().take(400).map(|n| format!("{}:{}", n.kind, n.name.chars().take(40).collect::<String>())).collect();
-        log::info!("launch group: the launcher's controls (type:name): {}", lines.join(" | "));
+        // dev.317: named controls and every box / list one (the unnamed rest is noise), all of
+        // them (dev.316's first 400 stopped before the launch group box).
+        let lines: Vec<String> = nodes
+            .iter()
+            .filter(|n| !n.name.trim().is_empty() || [UIA_ComboBoxControlTypeId.0, UIA_EditControlTypeId.0, UIA_ListControlTypeId.0, UIA_ListItemControlTypeId.0].contains(&n.kind))
+            .take(1500)
+            .map(|n| format!("{}:{}{}", n.kind, n.name.chars().take(30).collect::<String>(), describe_patterns(&n.el)))
+            .collect();
+        log::info!("launch group: the launcher's controls (type:name[patterns]): {}", lines.join(" | "));
+    }
+
+    /// Which of the patterns we use an element offers, for the log: e.g. "[value=DailyLogin, expand]".
+    fn describe_patterns(el: &IUIAutomationElement) -> String {
+        let mut out = Vec::new();
+        if let Some(p) = pattern::<IUIAutomationValuePattern>(el, UIA_ValuePatternId) {
+            // SAFETY: as above.
+            let v = unsafe { p.CurrentValue() }.map(|b| b.to_string()).unwrap_or_default();
+            out.push(format!("value={}", v.chars().take(30).collect::<String>()));
+        }
+        if pattern::<IUIAutomationExpandCollapsePattern>(el, UIA_ExpandCollapsePatternId).is_some() {
+            out.push("expand".into());
+        }
+        if pattern::<IUIAutomationInvokePattern>(el, UIA_InvokePatternId).is_some() {
+            out.push("invoke".into());
+        }
+        if pattern::<IUIAutomationSelectionItemPattern>(el, UIA_SelectionItemPatternId).is_some() {
+            out.push("select".into());
+        }
+        if out.is_empty() {
+            String::new()
+        } else {
+            format!("[{}]", out.join(", "))
+        }
+    }
+
+    /// The group's row in the launcher's open list: a list item named after it, else any named
+    /// element that isn't the box itself.
+    fn group_row(nodes: Vec<Node>, group: &str) -> Option<Node> {
+        let mut rows: Vec<Node> = nodes.into_iter().filter(|n| same_group(&n.name, group) && n.kind != UIA_ComboBoxControlTypeId.0 && n.kind != UIA_EditControlTypeId.0).collect();
+        rows.sort_by_key(|n| if n.kind == UIA_ListItemControlTypeId.0 { 0 } else { 1 });
+        rows.into_iter().next()
     }
 
     pub fn launch(group: &str) -> Result<String, String> {
@@ -185,19 +245,23 @@ mod imp {
             unsafe {
                 let _ = combo_el.SetFocus();
             }
+            log::info!("launch group: the group box is {}:{}{}", combo.kind, combo.name, describe_patterns(&combo_el));
             if let Some(p) = pattern::<IUIAutomationExpandCollapsePattern>(&combo_el, UIA_ExpandCollapsePatternId) {
                 // SAFETY: as above.
                 let _ = unsafe { p.Expand() };
+            } else {
+                // No "expand": open it the way a click on it would.
+                let _ = press(&combo_el);
             }
-            std::thread::sleep(Duration::from_millis(400));
-            let mut item = scan(&ua, &root).into_iter().find(|n| n.kind == UIA_ListItemControlTypeId.0 && same_group(&n.name, group));
+            std::thread::sleep(Duration::from_millis(500));
+            let mut item = group_row(scan(&ua, &root), group);
             if item.is_none() {
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&combo_el, UIA_ValuePatternId) {
                     // SAFETY: as above.
                     let _ = unsafe { p.SetValue(&BSTR::from(group)) };
                 }
                 std::thread::sleep(Duration::from_millis(500));
-                item = scan(&ua, &root).into_iter().find(|n| n.kind == UIA_ListItemControlTypeId.0 && same_group(&n.name, group));
+                item = group_row(scan(&ua, &root), group);
             }
             let Some(item) = item else {
                 log_tree(&scan(&ua, &root));
@@ -207,7 +271,8 @@ mod imp {
                 // SAFETY: as above.
                 let _ = unsafe { p.ScrollIntoView() };
             }
-            if !press(&item.el) {
+            log::info!("launch group: picking {}:{}{}", item.kind, item.name, describe_patterns(&item.el));
+            if !press_up(&ua, &item.el) {
                 log_tree(&scan(&ua, &root));
                 return Err(format!("Found \"{group}\" in the launcher's list but couldn't pick it."));
             }
