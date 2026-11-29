@@ -334,6 +334,10 @@ fn is_client_window(handle: isize) -> bool {
     // 28 Nov (dev.306): and not the small window each client shows for a moment while it starts
     // (it got a preview that said "couldn't read the window").
     let big_enough = sized != 0 && rect.right - rect.left >= 300 && rect.bottom - rect.top >= 200;
+    // dev.318: a minimized client's window is tiny too ("Minimize clients once they've loaded"
+    // made every loaded login screen vanish from Peepshow: previews, bars and all).
+    // SAFETY: a plain query on the same window.
+    let big_enough = big_enough || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(handle as _) } != 0;
     owner.is_null() && class != "#32770" && class != "Ghost" && big_enough && is_eve_program(handle)
 }
 
