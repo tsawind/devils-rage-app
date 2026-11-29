@@ -10,27 +10,30 @@
 // shader & LOD 3 High · 2 Medium · 1 Low; anti-aliasing 3 High · 2 Medium · 1 Low · 0 Disabled;
 // post-processing 2 High · 1 Medium · 0 Low; shadows & ambient occlusion 2 High · 0 Disabled;
 // reflections 3 High · 0 Disabled; volumetrics 2 High · 1 Medium · 0 Low.
+// 28 Nov (Tsa's DailyLogin tests): textures go below the menu (3, 5) and character textures to 3;
+// EVE takes them and character select looks fine. presentInterval 1 = the screen's refresh
+// (V-Sync), the cap for the client in front; audioEnabled 0 = no sound engine at all.
 
 // Same sound on every tier: music off, jump activations and warnings heard, the rest at half.
 const SOUND = { masterVolume: 0.5, worldVolume: 0.5, uiGain: 0.5, evevoiceGain: 0.5, eveampGain: 0, useCombatMusic: 0, useOldJukeboxOverride: 0, suppressTurret: 1 };
-const LOWEST = { antiAliasing: 0, postProcessingQuality: 0, shaderQuality: 1, textureQuality: 2, lodQuality: 1, shadowQuality: 0, aoQuality: 0, volumetricQuality: 0, reflectionQuality: 0, charTextureQuality: 2, dofEnabled: 0, charClothSimulation: 0, frameGeneration: false };
+const LOWEST = { antiAliasing: 0, postProcessingQuality: 0, shaderQuality: 1, textureQuality: 5, lodQuality: 1, shadowQuality: 0, aoQuality: 0, volumetricQuality: 0, reflectionQuality: 0, charTextureQuality: 3, dofEnabled: 0, charClothSimulation: 0, frameGeneration: false, presentInterval: 1 };
 
 window.DR_PRESETS = [
   { id: "main", name: "1 · Mains / scanners",
     why: "Commanders and the PI scanner: Shader Low (planets stand still for the scanner), Texture Medium, LOD Medium (draws guns further out), everything else low.",
-    values: { ...SOUND, antiAliasing: 0, postProcessingQuality: 0, shaderQuality: 1, textureQuality: 1, lodQuality: 2, shadowQuality: 0, aoQuality: 0, volumetricQuality: 0, reflectionQuality: 0, charTextureQuality: 1, dofEnabled: 0, charClothSimulation: 0, frameGeneration: false },
+    values: { ...SOUND, antiAliasing: 0, postProcessingQuality: 0, shaderQuality: 1, textureQuality: 1, lodQuality: 2, shadowQuality: 0, aoQuality: 0, volumetricQuality: 0, reflectionQuality: 0, charTextureQuality: 1, dofEnabled: 0, charClothSimulation: 0, frameGeneration: false, presentInterval: 1, audioEnabled: 1 },
     prefs: { bracketsAlwaysShowShipText: true, breakpadUpload: false } },
   { id: "alt", name: "2 · Alts / multiboxers",
-    why: "The stack of alts: lowest graphics, but turrets and launchers stay on so you can read enemy guns. Same sound as everyone.",
-    values: { ...SOUND, ...LOWEST },
+    why: "The stack of alts: lowest graphics (textures below the menu's Low), but turrets and launchers stay on so you can read enemy guns. Same sound as everyone; capped at the screen's refresh.",
+    values: { ...SOUND, ...LOWEST, audioEnabled: 1 },
     prefs: { bracketsAlwaysShowShipText: true, breakpadUpload: false } },
   { id: "hq", name: "3 · High quality main", warn: "WARNING: may impact performance",
     why: "For the one main you look at most: Anti-aliasing and post-processing Medium, everything else High. Not for planet scans (the scanner needs Shader Low).",
-    values: { ...SOUND, antiAliasing: 2, postProcessingQuality: 1, shaderQuality: 3, textureQuality: 0, lodQuality: 3, shadowQuality: 2, aoQuality: 2, volumetricQuality: 2, reflectionQuality: 3, charTextureQuality: 0, dofEnabled: 0, charClothSimulation: 0, frameGeneration: false },
+    values: { ...SOUND, antiAliasing: 2, postProcessingQuality: 1, shaderQuality: 3, textureQuality: 0, lodQuality: 3, shadowQuality: 2, aoQuality: 2, volumetricQuality: 2, reflectionQuality: 3, charTextureQuality: 0, dofEnabled: 0, charClothSimulation: 0, frameGeneration: false, presentInterval: 1, audioEnabled: 1 },
     prefs: { bracketsAlwaysShowShipText: true, breakpadUpload: false } },
   { id: "daily", name: "4 · Daily login", warn: "WARNING: all settings off", danger: true,
-    why: "Only for logging in 30+ clients at once to claim the daily. Everything off except the critical sounds: alarms, jump activations, warnings. Smallest font, no crash-report uploads.",
-    values: { ...SOUND, ...LOWEST, clientFontSize: 0 },
+    why: "Only for logging in 30+ clients at once to claim the daily: everything off, the sound engine too (no sound at all), smallest font, no crash-report uploads. Tsa's 33 at character select: 2:53 with this.",
+    values: { ...SOUND, ...LOWEST, clientFontSize: 0, audioEnabled: 0 },
     prefs: { bracketsAlwaysShowShipText: true, breakpadUpload: false } },
 ];
 
@@ -48,7 +51,7 @@ window.DR_LAYOUT = [
       { k: "UIScaleWindowed", t: "UI Scaling (windowed)" },
       { k: "UIScaleFullscreen", t: "UI Scaling (full screen)" },
       { t: "Display Adapter", v: "your graphics card" },
-      { t: "V-Sync", v: OFF },
+      { k: "presentInterval", t: "V-Sync / frame cap (in a window)" },
       { t: "Upscaling", v: OFF },
       { k: "frameGeneration", t: "Frame generation" },
     ] },
@@ -98,7 +101,7 @@ window.DR_LAYOUT = [
   ] },
   { section: "Audio", groups: [
     { title: "Audio Engine Settings", rows: [
-      { t: "Audio Enabled", v: ON },
+      { k: "audioEnabled", t: "Audio Enabled" },
       { k: "suppressTurret", t: "Quieter Weapon Sounds" },
       { k: "useOldJukeboxOverride", t: "Override dynamic music with Classic EVE music" },
       { k: "useCombatMusic", t: "Use combat music outside of combat sites" },

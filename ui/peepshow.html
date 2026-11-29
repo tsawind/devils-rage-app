@@ -159,7 +159,7 @@
     <label title="Clients you can see on one of your screens (not minimized, not covered by other windows) run at full speed; only clients hidden in a stack or behind other windows are slowed down."><input type="checkbox" id="cpVisible"> Clients you can see on a screen run at full speed</label>
     <label title="When many clients start at once, they take turns loading at full speed: as many at once as your free memory has room for. The rest wait paused (Windows' suspend, as in Task Manager) with their memory handed back, and are unpaused the moment it's their turn. A paused client may show &quot;Not Responding&quot; for a moment: that's normal."><input type="checkbox" id="cpLaunch"> Launching mode: clients take turns loading, as memory allows</label>
     <label title="Once a client has finished loading and you're not looking at it, it's minimized once, so EVE stops drawing it. Click it (or cycle to it) and it comes back as normal; it isn't minimized again. Its preview is blank while it's minimized."><input type="checkbox" id="cpMin"> Minimize clients once they've loaded (test: used more memory on Tsa's PC; previews go blank)</label>
-    <div class="acts"><button id="cpLab" title="Try other ways of slowing parked clients live, see each client's CPU, memory and frames a second, and note how the sound was">Test settings: CPU, memory, fps and sound…</button></div>
+    <div class="acts"><button id="cpTune" title="Check the Windows settings that matter with many clients (memory and page file, window shadows, Game Bar recording, overlays…) and fix the safe ones">Tune this PC…</button> <button id="cpLab" title="Try other ways of slowing parked clients live, see each client's CPU, memory and frames a second, and note how the sound was">Test settings: CPU, memory, fps and sound…</button></div>
     <div class="note">The client in front, the one before it (for the pedal's back-and-forth) and clients still loading run at full speed (loading ones at raised priority, while parked ones step aside to one thread). The others share a few of the CPU's threads, at low priority and in Windows' efficiency mode: their sound stays clean (a hard CPU cap made it stutter) and they use far less of the PC. Turn off NVIDIA's “Background Application Max Frame Rate” for EVE so the two don't fight. Nothing inside EVE is changed.</div>
   </div>
   <details class="more"><summary>More options</summary>
@@ -238,6 +238,7 @@
   cpTarget.addEventListener("change", cpSave);
   cpTrim.addEventListener("change", cpSave);
   document.getElementById("cpLab").addEventListener("click", (e) => { e.preventDefault(); location.href = "powerlab.html"; });
+  document.getElementById("cpTune").addEventListener("click", (e) => { e.preventDefault(); location.href = "tunepc.html"; });
   const psAuto = document.getElementById("psAuto");
   invoke("get_settings").then(s => { psAuto.checked = !!(s && s.autostart); }).catch(() => {});
   psAuto.addEventListener("change", () => invoke("set_setting", { key: "autostart", value: psAuto.checked }).catch(e => { soon.textContent = String(e); }));

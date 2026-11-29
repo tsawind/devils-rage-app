@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tune this PC</title>
+<style>
+  :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92; --red:#a8181f; --red-hi:#d6242c; --ok:#7fd67f; --warn:#e8c25a; --bad:#ff6b6b; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; user-select: none; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header .logo { border: 2px solid #ff40aa; border-radius: 8px; padding: 1px 8px; color: #ff40aa; font-weight: 700; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .grow { flex: 1; }
+  button { font: inherit; cursor: pointer; }
+  .back { background: none; border: 0; color: var(--muted); }
+  .back:hover { color: var(--text); }
+  main { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+  .note { color: var(--muted); font-size: 13px; margin: 0; }
+  ol.steps { margin: 4px 0 0; padding-left: 20px; }
+  ol.steps li { margin: 2px 0; }
+  .stats { display: flex; gap: 22px; flex-wrap: wrap; }
+  .stat b { display: block; font-size: 20px; font-weight: 600; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0; }
+  select, input[type=number], input[type=text] { background: #0d0d10; border: 1px solid var(--line); border-radius: 5px; color: var(--text); padding: 3px 6px; font: inherit; }
+  input[type=number] { width: 72px; }
+  input[type=text] { width: 320px; }
+  .btn { border: 1px solid var(--line); border-radius: 7px; background: #121216; color: var(--text); padding: 4px 12px; }
+  .btn:hover { border-color: var(--red-hi); }
+  .btn.on { border-color: #ff40aa; color: #ff40aa; }
+  .btn.ok { border-color: #2f5f2f; } .btn.ok:hover { border-color: var(--ok); }
+  .btn.warn { border-color: #6a5a24; } .btn.warn:hover { border-color: var(--warn); }
+  .btn.bad { border-color: #6a2424; } .btn.bad:hover { border-color: var(--bad); }
+  .quick { display: flex; flex-wrap: wrap; gap: 6px; }
+  .badge { font-size: 12px; border: 1px solid #ff40aa; color: #ff40aa; border-radius: 6px; padding: 0 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+  td { padding: 3px 6px; border-bottom: 1px solid #1d1d22; white-space: nowrap; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
+  .st-front { color: var(--ok); } .st-awake { color: #c9a0ff; } .st-waiting { color: #e8c25a; opacity: .7; } .st-visible { color: #9fd0ff; } .st-previous { color: #9fd0ff; } .st-loading { color: var(--warn); } .st-parked { color: var(--muted); }
+  .s-clean { color: var(--ok); } .s-some { color: var(--warn); } .s-bad { color: var(--bad); }
+  .status { color: var(--muted); font-size: 13px; min-height: 1.4em; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
+  .item { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px 10px; align-items: start; padding: 8px 0; border-bottom: 1px solid #1d1d22; }
+  .item:last-child { border-bottom: 0; }
+  .mark { font-weight: 700; }
+  .mark.ok { color: var(--ok); } .mark.warn { color: var(--warn); } .mark.bad { color: var(--bad); } .mark.ask { color: var(--muted); }
+  .item b { font-weight: 600; }
+  .item p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .gauge { height: 10px; border-radius: 5px; background: #222228; overflow: hidden; margin: 4px 0 2px; }
+  .gauge i { display: block; height: 100%; background: var(--ok); }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">DP</span>
+  <h1>Tune this PC</h1>
+  <span class="grow"></span>
+  <button class="back" id="home">← Peepshow</button>
+</header>
+<main>
+  <div class="card">
+    <h2>Memory</h2>
+    <p class="note">Each EVE client keeps about 1.5–2 GB in memory and reserves about 1.7–2 GB of Windows' "commit" (memory plus page file). When the commit runs out, nothing new can start, not even a screenshot. Tsa hit 106 of 114 GB with 33 clients, before making the page file bigger.</p>
+    <div class="row"><span style="width:150px">Memory in use</span><span id="ramTxt">…</span></div>
+    <div class="gauge"><i id="ramBar" style="width:0"></i></div>
+    <div class="row"><span style="width:150px">Commit in use</span><span id="comTxt">…</span></div>
+    <div class="gauge"><i id="comBar" style="width:0"></i></div>
+    <p class="note" id="roomTxt"></p>
+  </div>
+  <div class="card">
+    <h2>Windows settings</h2>
+    <div id="checks"></div>
+    <div class="row"><span class="note" id="msg"></span></div>
+  </div>
+  <div class="card">
+    <h2>By hand (tick when done; remembered on this PC)</h2>
+    <div id="manual"></div>
+  </div>
+  <div class="card">
+    <h2>EVE's own settings, per client profile</h2>
+    <p class="note">Graphics, sound and the frame cap are set per profile on the Devils Rage app's <b>Client tuning</b> page (tiers: Mains / scanners, Alts, High quality main, Daily login). Since 28 Nov: Alts and Daily login use textures below the menu's Low (EVE takes them; 5 saved ~0.3 GB per client with the rest), every tier caps a window at the screen's refresh, and Daily login turns the sound engine off. Close every EVE client and the launcher before changing them.</p>
+  </div>
+</main>
+<script>
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  const $ = id => document.getElementById(id);
+  $("home").addEventListener("click", () => { location.href = "peepshow.html"; });
+  const gb = mb => (mb / 1024).toFixed(1) + " GB";
+  const MANUAL = [
+    ["overlays", "Game overlays off for EVE", "Discord (Settings → Game Overlay → off), NVIDIA (GeForce Experience or NVIDIA app → Settings → In-game overlay → off), Steam if you start EVE through it. Each overlay loads into every EVE client."],
+    ["nvlimit", "NVIDIA's background frame limit off for EVE", "NVIDIA Control Panel → Manage 3D settings → Program settings → EVE (exefile.exe) → Background Application Max Frame Rate → Off. Peepshow's own limiter handles clients you're not looking at, and the two fight otherwise."],
+    ["loglite", "LogLite off in the launcher", "EVE launcher → Settings → untick \"Run LogLite with game client\". LogLite is CCP's log viewer for bug reports: every client streams its log into it."],
+    ["pagefile", "A big enough page file", "Start → \"Advanced system settings\" → Performance Settings → Advanced → Virtual memory → Change: untick Automatically manage, pick the fastest drive, Custom size, initial = maximum = about 3.5 × your RAM (Tsa: 114,688 MB for 32 GB), Set, OK, restart."],
+    ["power", "Power plan: Balanced or High performance", "Start → \"Choose a power plan\". Avoid Power saver: it slows the CPU when 33 clients need it most."],
+  ];
+  const done = (() => { try { return JSON.parse(localStorage.getItem("tuneDone") || "{}"); } catch (e) { return {}; } })();
+  function manual() {
+    const box = $("manual"); box.innerHTML = "";
+    for (const [key, title, how] of MANUAL) {
+      const d = document.createElement("div"); d.className = "item";
+      const m = document.createElement("span"); m.className = "mark " + (done[key] ? "ok" : "ask"); m.textContent = done[key] ? "✓" : "○";
+      const t = document.createElement("div"); t.innerHTML = "<b></b><p></p>"; t.querySelector("b").textContent = title; t.querySelector("p").textContent = how;
+      const c = document.createElement("label"); const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = !!done[key];
+      cb.addEventListener("change", () => { done[key] = cb.checked; try { localStorage.setItem("tuneDone", JSON.stringify(done)); } catch (e) {} manual(); });
+      c.append(cb, " done"); d.append(m, t, c); box.append(d);
+    }
+  }
+  function check(mark, title, text, fix) {
+    const d = document.createElement("div"); d.className = "item";
+    const m = document.createElement("span"); m.className = "mark " + mark; m.textContent = mark === "ok" ? "✓" : mark === "ask" ? "?" : "!";
+    const t = document.createElement("div"); t.innerHTML = "<b></b><p></p>"; t.querySelector("b").textContent = title; t.querySelector("p").textContent = text;
+    d.append(m, t);
+    if (fix) {
+      const b = document.createElement("button"); b.className = "btn"; b.textContent = "Fix";
+      b.addEventListener("click", async () => { try { $("msg").textContent = await invoke("pc_tune_fix", { item: fix }); } catch (e) { $("msg").textContent = String(e); } load(); });
+      d.append(b);
+    } else d.append(document.createElement("span"));
+    $("checks").append(d);
+  }
+  async function load() {
+    const s = await invoke("pc_tune_status").catch(() => null);
+    if (!s) return;
+    const ramPct = s.ram_total_mb ? s.ram_used_mb / s.ram_total_mb * 100 : 0;
+    const comPct = s.commit_limit_mb ? s.commit_used_mb / s.commit_limit_mb * 100 : 0;
+    $("ramTxt").textContent = `${gb(s.ram_used_mb)} of ${gb(s.ram_total_mb)} (${ramPct.toFixed(0)}%)`;
+    $("comTxt").textContent = `${gb(s.commit_used_mb)} of ${gb(s.commit_limit_mb)} (${comPct.toFixed(0)}%)`;
+    for (const [bar, pct] of [["ramBar", ramPct], ["comBar", comPct]]) {
+      $(bar).style.width = Math.min(100, pct).toFixed(0) + "%";
+      $(bar).style.background = pct > 92 ? "var(--bad)" : pct > 80 ? "var(--warn)" : "var(--ok)";
+    }
+    const room = Math.floor((s.commit_limit_mb - s.commit_used_mb) / 1800);
+    $("roomTxt").textContent = `${s.eve_clients} EVE client${s.eve_clients === 1 ? "" : "s"} open. Commit room for about ${Math.max(0, room)} more (at ~1.8 GB each).` + (comPct > 85 ? " Close some, or make the page file bigger (below)." : "");
+    $("checks").innerHTML = "";
+    if (s.shadows === null) check("ask", "Window shadows", "Couldn't tell.", null);
+    else if (s.shadows) check("warn", "Window shadows are on", "Stacked EVE clients add their shadows up into one dark band. Turning them off changes every window on the PC.", "shadows");
+    else check("ok", "Window shadows are off", "Stacked clients don't make a dark band.", null);
+    if (s.game_dvr === null || s.game_dvr) check("warn", "Game Bar may record in the background", "Xbox Game Bar's \"record what happened\" keeps recording games, EVE included. Fix turns it off (your own setting; Win+G still opens Game Bar).", "game_dvr");
+    else check("ok", "Game Bar's background recording is off", "", null);
+    if (s.game_mode) check("ok", "Game Mode is on", "Windows gives the game in front priority (keep it on).", null);
+    else check("warn", "Game Mode is off", "Settings → Gaming → Game Mode → On.", null);
+    if (s.gpu_scheduling === null) check("ask", "Hardware-accelerated GPU scheduling", "Couldn't tell. Settings → System → Display → Graphics → Advanced graphics settings.", null);
+    else if (s.gpu_scheduling) check("ok", "Hardware-accelerated GPU scheduling is on", "", null);
+    else check("warn", "Hardware-accelerated GPU scheduling is off", "Settings → System → Display → Graphics → Advanced graphics settings → On, then restart.", null);
+  }
+  manual(); load(); setInterval(load, 5000);
+</script>
+</body>
+</html>

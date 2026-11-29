@@ -26,6 +26,14 @@ pub struct Lever {
 }
 
 const HML_0_HIGH: &[(i64, &str)] = &[(0, "High"), (1, "Medium"), (2, "Low")];
+/// 28 Nov (Tsa's DailyLogin tests): EVE also takes texture levels below its menu's Low. 3 and 5
+/// load and look fine at character select; 5 saved ~0.1 GB per client over 3.
+const TEX: &[(i64, &str)] = &[(0, "High"), (1, "Medium"), (2, "Low"), (3, "Lower (below the menu)"), (5, "Lowest (below the menu)")];
+const CHAR_TEX: &[(i64, &str)] = &[(0, "High"), (1, "Medium"), (2, "Low"), (3, "Lowest (below the menu)")];
+/// The frame cap EVE keeps inside the window settings (`presentInterval` in WindowedSettings and
+/// FixedWindowSettings). 0 = as fast as it can; 1 = the screen's refresh (V-Sync, 60 on a 60 Hz
+/// screen, 144 on 144 Hz); 2 = half of it.
+const PRESENT: &[(i64, &str)] = &[(1, "Screen's refresh (V-Sync)"), (2, "Half the screen's refresh"), (0, "Unlimited")];
 const HML_3_HIGH: &[(i64, &str)] = &[(3, "High"), (2, "Medium"), (1, "Low")];
 const HLO_2_HIGH: &[(i64, &str)] = &[(2, "High"), (1, "Low"), (0, "Disabled")];
 /// Post-processing: 0 is EVE's "Low" (seen in Darkness Holder's settings_2, 17 Nov), not off.
@@ -93,13 +101,29 @@ pub const LEVERS: &[Lever] = &[
         label: "Quiet turret sounds",
         choices: NONE,
     },
+    // 28 Nov: the whole sound engine. Off saves CPU in every client but there's no sound at all
+    // (no warnings either): Tsa's DailyLogin only.
+    Lever {
+        section: "audio",
+        key: "audioEnabled",
+        kind: "switch",
+        label: "Sound engine (off: no sound at all, less CPU)",
+        choices: NONE,
+    },
     // Graphics: lower = lighter on the PC (alts don't need the pretty).
+    Lever {
+        section: "device",
+        key: "presentInterval",
+        kind: "level",
+        label: "Frame cap (in a window)",
+        choices: PRESENT,
+    },
     Lever {
         section: "device",
         key: "textureQuality",
         kind: "level",
         label: "Texture quality",
-        choices: HML_0_HIGH,
+        choices: TEX,
     },
     Lever {
         section: "device",
@@ -162,7 +186,7 @@ pub const LEVERS: &[Lever] = &[
         key: "charTextureQuality",
         kind: "level",
         label: "Character textures",
-        choices: HML_0_HIGH,
+        choices: CHAR_TEX,
     },
     Lever {
         section: "device",
@@ -275,9 +299,50 @@ pub fn file_time_now() -> u64 {
     (unix / 100) as u64 + 116_444_736_000_000_000
 }
 
+/// The windowed frame cap (`presentInterval` in WindowedSettings), if the file has one.
+fn read_present(text: &str) -> Option<String> {
+    let mut block = "";
+    for line in text.lines() {
+        if line.starts_with("  ") && !line.starts_with("   ") && !line.starts_with("  - ") {
+            block = line.trim().trim_end_matches(':');
+        }
+        if block == "WindowedSettings" {
+            if let Some((_, rest)) = line.split_once("presentInterval: ") {
+                return Some(rest.chars().take_while(|c| c.is_ascii_digit()).collect());
+            }
+        }
+    }
+    None
+}
+
+/// Set the frame cap in WindowedSettings and FixedWindowSettings (not full screen's, which EVE
+/// already ties to the screen).
+fn set_present(text: &str, value: &str) -> String {
+    let mut block = String::new();
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("  ") && !line.starts_with("   ") && !line.starts_with("  - ") {
+                block = line.trim().trim_end_matches(':').to_string();
+            }
+            if (block == "WindowedSettings" || block == "FixedWindowSettings") && line.contains("presentInterval: ") {
+                if let Some((head, rest)) = line.split_once("presentInterval: ") {
+                    let tail: String = rest.chars().skip_while(|c| c.is_ascii_digit()).collect();
+                    return format!("{head}presentInterval: {value}{tail}");
+                }
+            }
+            line.to_string()
+        })
+        .collect();
+    join(lines, text)
+}
+
 /// The current values of every lever in a core_public__.yaml (as the text after the stamp).
 pub fn read_values(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
+    if let Some(v) = read_present(text) {
+        out.insert("presentInterval".to_string(), v);
+    }
     let mut section = "";
     for line in text.lines() {
         if !line.starts_with(' ') {
@@ -300,6 +365,9 @@ pub fn read_values(text: &str) -> BTreeMap<String, String> {
 /// Set one lever in a core_public__.yaml text. Replaces `  key: [stamp, value]` in its section,
 /// or adds it at the top of the section (making the section when it's missing or `{}`).
 pub fn set_value(text: &str, lever: &Lever, value: &str, stamp: u64) -> String {
+    if lever.key == "presentInterval" {
+        return set_present(text, value);
+    }
     let line_for = format!("  {}: [{stamp}, {value}]", lever.key);
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let mut section_at: Option<usize> = None;
@@ -422,6 +490,21 @@ pub fn apply_to(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_cap_is_read_and_set_in_the_window_settings() {
+        let yaml = "device:\n  FixedWindowSettings:\n  - 1\n  - {adapter: 0, height: 1080, presentInterval: 0, width: 1920}\n  FullScreenSettings:\n  - 1\n  - {adapter: 0, height: 2160, presentInterval: 1, width: 3840}\n  WindowMode: [1, 1]\n  WindowedSettings:\n  - 1\n  - {adapter: 0, height: 1024, left: -7, presentInterval: 0, showState: 0, top: 1056,\n    width: 1918}\n  textureQuality: [1, 2]\n";
+        assert_eq!(read_values(yaml).get("presentInterval").map(String::as_str), Some("0"));
+        let out = set_value(yaml, lever("presentInterval").unwrap(), "1", 5);
+        assert!(out.contains("{adapter: 0, height: 1080, presentInterval: 1, width: 1920}"));
+        assert!(out.contains("{adapter: 0, height: 2160, presentInterval: 1, width: 3840}"));
+        assert!(out.contains("left: -7, presentInterval: 1, showState: 0, top: 1056,\n    width: 1918}"));
+        assert_eq!(read_values(&out).get("presentInterval").map(String::as_str), Some("1"));
+        // Below-the-menu textures are accepted; others aren't.
+        assert_eq!(format_value(lever("textureQuality").unwrap(), &serde_json::json!(5)).as_deref(), Some("5"));
+        assert_eq!(format_value(lever("textureQuality").unwrap(), &serde_json::json!(4)), None);
+        assert_eq!(format_value(lever("audioEnabled").unwrap(), &serde_json::json!(0)).as_deref(), Some("0"));
+    }
 
     const YAML: &str = "audio:\n  eveampGain: [134381185702295163, 0.0]\n  masterVolume: [134381185702295163, 0.7]\ndevice:\n  FullScreenSettings:\n  - 134381185153995013\n  - {adapter: 0, height: 2160, presentInterval: 0, width: 3840}\n  shadowQuality: [134381370407820373, 0]\n  textureQuality: [134381370407820373, 2]\ngeneric: {}\nui:\n  clientFontSize: [134381370407655102, 1]\n";
 
