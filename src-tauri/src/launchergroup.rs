@@ -1,0 +1,257 @@
+//! 28 Nov (Tsa: "Can it type? or click and scroll, to find the right launch group?"): Peepshow's
+//! Launch button starts one of the official launcher's launch groups by pressing the launcher's
+//! own controls through Windows' accessibility interface (UI Automation: the way screen readers
+//! press buttons), not by moving the mouse: pick the group in its "Pick a launch group" box, then
+//! press its LAUNCH button.
+//!
+//! The launcher signs in and starts the clients itself, as when you press LAUNCH by hand. Nothing
+//! here reads or keeps a password or token, and nothing is typed or clicked inside EVE.
+
+/// Start `group` in the EVE launcher. Ok: what was done; Err: why not (for the page).
+#[tauri::command]
+pub async fn launch_group(group: String) -> Result<String, String> {
+    let group = group.trim().to_string();
+    if group.is_empty() {
+        return Err("Type the launch group's name first.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || imp::launch(&group)).await.map_err(|e| e.to_string())?
+}
+
+/// Whether a launch group's name in the launcher is the one asked for (spaces and case aside).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_group(shown: &str, wanted: &str) -> bool {
+    shown.trim().eq_ignore_ascii_case(wanted.trim())
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::same_group;
+    use std::time::Duration;
+    use windows::core::{Interface, BSTR};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+        IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Descendants, UIA_ButtonControlTypeId,
+        UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
+        UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_ValuePatternId, UIA_PATTERN_ID,
+    };
+
+    struct Node {
+        name: String,
+        kind: i32,
+        el: IUIAutomationElement,
+    }
+
+    fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
+        // SAFETY: a COM call on a live element; a missing pattern is an error, not a crash.
+        unsafe { el.GetCurrentPattern(id) }.ok().and_then(|u| u.cast::<T>().ok())
+    }
+
+    fn value(el: &IUIAutomationElement) -> String {
+        pattern::<IUIAutomationValuePattern>(el, UIA_ValuePatternId)
+            // SAFETY: as above.
+            .and_then(|p| unsafe { p.CurrentValue() }.ok())
+            .map(|b| b.to_string())
+            .unwrap_or_default()
+    }
+
+    fn scan(ua: &IUIAutomation, root: &IUIAutomationElement) -> Vec<Node> {
+        let mut out = Vec::new();
+        // SAFETY: COM calls on the launcher's accessibility tree; each failure just ends the scan.
+        unsafe {
+            let Ok(cond) = ua.CreateTrueCondition() else { return out };
+            let Ok(all) = root.FindAll(TreeScope_Descendants, &cond) else { return out };
+            let n = all.Length().unwrap_or(0);
+            for i in 0..n {
+                let Ok(el) = all.GetElement(i) else { continue };
+                let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                let kind = el.CurrentControlType().map(|t| t.0).unwrap_or(0);
+                out.push(Node { name, kind, el });
+            }
+        }
+        out
+    }
+
+    fn press(el: &IUIAutomationElement) -> bool {
+        if let Some(p) = pattern::<IUIAutomationSelectionItemPattern>(el, UIA_SelectionItemPatternId) {
+            // SAFETY: as above.
+            if unsafe { p.Select() }.is_ok() {
+                return true;
+            }
+        }
+        if let Some(p) = pattern::<IUIAutomationInvokePattern>(el, UIA_InvokePatternId) {
+            // SAFETY: as above.
+            if unsafe { p.Invoke() }.is_ok() {
+                return true;
+            }
+        }
+        if let Some(p) = pattern::<IUIAutomationLegacyIAccessiblePattern>(el, UIA_LegacyIAccessiblePatternId) {
+            // SAFETY: as above.
+            if unsafe { p.DoDefaultAction() }.is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The launcher's main window: a visible top-level window of eve-online.exe.
+    fn launcher_window() -> Option<isize> {
+        use windows_sys::Win32::Foundation::{BOOL, HWND as RawHwnd, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER};
+        unsafe extern "system" fn each(hwnd: RawHwnd, data: LPARAM) -> BOOL {
+            // SAFETY: `data` is the Vec below, alive for the whole EnumWindows call.
+            let list = unsafe { &mut *(data as *mut Vec<(isize, u32)>) };
+            let mut pid = 0u32;
+            // SAFETY: plain queries on a window handle EnumWindows gave us.
+            unsafe {
+                if IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() {
+                    let mut r = std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>();
+                    if GetWindowRect(hwnd, &mut r) != 0 && r.right - r.left >= 400 && r.bottom - r.top >= 300 {
+                        GetWindowThreadProcessId(hwnd, &mut pid);
+                        list.push((hwnd as isize, pid));
+                    }
+                }
+            }
+            1
+        }
+        let mut found: Vec<(isize, u32)> = Vec::new();
+        // SAFETY: the callback only pushes into the Vec.
+        unsafe { EnumWindows(Some(each), &mut found as *mut Vec<(isize, u32)> as LPARAM) };
+        found.into_iter().find(|(_, pid)| program_name(*pid).is_some_and(|n| n.eq_ignore_ascii_case("eve-online.exe"))).map(|(h, _)| h)
+    }
+
+    fn program_name(pid: u32) -> Option<String> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SAFETY: opened for limited queries only, closed below.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` holds `len` characters.
+        let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } != 0;
+        // SAFETY: the handle opened above.
+        unsafe { CloseHandle(process) };
+        ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).rsplit(['\\', '/']).next().unwrap_or("").to_string())
+    }
+
+    fn launch_button(nodes: &[Node]) -> Option<&Node> {
+        nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch"))
+    }
+
+    /// The "Pick a launch group" box: a combo box, or an edit box named after it.
+    fn group_box(nodes: &[Node]) -> Option<&Node> {
+        nodes
+            .iter()
+            .find(|n| n.kind == UIA_ComboBoxControlTypeId.0)
+            .or_else(|| nodes.iter().find(|n| n.kind == UIA_EditControlTypeId.0 && n.name.to_lowercase().contains("launch group")))
+    }
+
+    fn log_tree(nodes: &[Node]) {
+        let lines: Vec<String> = nodes.iter().take(400).map(|n| format!("{}:{}", n.kind, n.name.chars().take(40).collect::<String>())).collect();
+        log::info!("launch group: the launcher's controls (type:name): {}", lines.join(" | "));
+    }
+
+    pub fn launch(group: &str) -> Result<String, String> {
+        let hwnd = launcher_window().ok_or("Open the EVE launcher (signed in) first.")?;
+        // SAFETY: COM set up for this worker thread; the automation object is released when dropped.
+        let ua: IUIAutomation = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(|e| format!("Windows' accessibility interface isn't available: {e}"))?
+        };
+        // SAFETY: as above.
+        let root = unsafe { ua.ElementFromHandle(HWND(hwnd as _)) }.map_err(|e| format!("couldn't reach the launcher: {e}"))?;
+        // The launcher (a Chromium page) builds its accessibility tree when first asked: look a
+        // few times.
+        let mut nodes = Vec::new();
+        for _ in 0..6 {
+            nodes = scan(&ua, &root);
+            if launch_button(&nodes).is_some() && group_box(&nodes).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let Some(combo) = group_box(&nodes) else {
+            log_tree(&nodes);
+            return Err("Couldn't find the launcher's \"Pick a launch group\" box (its controls are in Peepshow's log for Claude).".into());
+        };
+        let combo_el = combo.el.clone();
+        if !same_group(&value(&combo_el), group) {
+            // Open the list, or type the name into the box to narrow it, then pick the group.
+            // SAFETY: as above.
+            unsafe {
+                let _ = combo_el.SetFocus();
+            }
+            if let Some(p) = pattern::<IUIAutomationExpandCollapsePattern>(&combo_el, UIA_ExpandCollapsePatternId) {
+                // SAFETY: as above.
+                let _ = unsafe { p.Expand() };
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            let mut item = scan(&ua, &root).into_iter().find(|n| n.kind == UIA_ListItemControlTypeId.0 && same_group(&n.name, group));
+            if item.is_none() {
+                if let Some(p) = pattern::<IUIAutomationValuePattern>(&combo_el, UIA_ValuePatternId) {
+                    // SAFETY: as above.
+                    let _ = unsafe { p.SetValue(&BSTR::from(group)) };
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                item = scan(&ua, &root).into_iter().find(|n| n.kind == UIA_ListItemControlTypeId.0 && same_group(&n.name, group));
+            }
+            let Some(item) = item else {
+                log_tree(&scan(&ua, &root));
+                return Err(format!("The launcher has no launch group named \"{group}\" (or its list didn't open; the launcher's controls are in Peepshow's log)."));
+            };
+            if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&item.el, UIA_ScrollItemPatternId) {
+                // SAFETY: as above.
+                let _ = unsafe { p.ScrollIntoView() };
+            }
+            if !press(&item.el) {
+                log_tree(&scan(&ua, &root));
+                return Err(format!("Found \"{group}\" in the launcher's list but couldn't pick it."));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let nodes = scan(&ua, &root);
+        let shown = group_box(&nodes).map(|n| value(&n.el)).unwrap_or_default();
+        if !shown.is_empty() && !same_group(&shown, group) {
+            log_tree(&nodes);
+            return Err(format!("The launcher shows \"{shown}\", not \"{group}\": not launching."));
+        }
+        let Some(button) = launch_button(&nodes) else {
+            log_tree(&nodes);
+            return Err("Couldn't find the launcher's LAUNCH button.".into());
+        };
+        // SAFETY: as above.
+        if !unsafe { button.el.CurrentIsEnabled() }.map(|b| b.as_bool()).unwrap_or(true) {
+            return Err("The launcher's LAUNCH button is greyed out (is the launcher still updating, or signed out?).".into());
+        }
+        if !press(&button.el) {
+            log_tree(&nodes);
+            return Err("Couldn't press the launcher's LAUNCH button.".into());
+        }
+        log::info!("launch group: started \"{group}\" in the launcher");
+        Ok(format!("Launching \"{group}\"."))
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    pub fn launch(_group: &str) -> Result<String, String> {
+        Err("Launch groups can only be started on Windows.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_group;
+
+    #[test]
+    fn group_names_match_loosely() {
+        assert!(same_group(" DailyLogin ", "dailylogin"));
+        assert!(same_group("12-26+28-33 alphas", "12-26+28-33 Alphas"));
+        assert!(!same_group("all", "All Omega"));
+        assert!(!same_group("Daisy", "Daisy Bhaals"));
+    }
+}

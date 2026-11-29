@@ -58,6 +58,11 @@ features = [
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_WindowsAndMessaging",
+    # Peepshow's Launch button: presses the launcher's own controls (UI Automation).
+    "Win32_UI_Accessibility",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
 ]
 
 # Cameras: one EVE client's own sound (Windows process loopback) for the hole watch.

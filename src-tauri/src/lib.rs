@@ -32,6 +32,7 @@ mod incognito;
 #[allow(dead_code)]
 mod pcaccounts;
 mod launch;
+mod launchergroup;
 mod clientaudio;
 mod commands;
 mod clienttools;
@@ -614,6 +615,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_minimize,
             clientbar::clientbar_close,
             clientbar::close_all_clients,
+            launchergroup::launch_group,
             clientbar::clientbar_focus_client,
             clientbar::clientbar_open_page,
             clientbar::clientbar_every,

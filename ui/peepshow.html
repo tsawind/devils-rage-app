@@ -121,6 +121,7 @@
   <div class="quick">
     <button id="qOpen" title="A live preview for each EVE client: click one to bring it to the front">Open previews</button>
     <button id="pClose" title="Close every preview (they open again with the next client, or Open previews)">Close previews</button>
+    <button id="qLaunch" title="Start this launch group in the EVE launcher (it must be open and signed in): Peepshow picks the group in the launcher's &quot;Pick a launch group&quot; box and presses its LAUNCH button. Right-click to choose another group.">Launch DailyLogin</button>
     <button id="qCloseAll" title="Close every EVE client, as the taskbar's &quot;Close all windows&quot; would (EVE may ask each one to confirm)">Close all clients</button>
     <button id="qSetups" title="Where each client opens, its keys and overview, compared (look only)">Setups overview</button>
     <button id="qApp" title="The corp's Devils Rage app (mapper, SeAT, cameras)" hidden>Devils Rage app</button>
@@ -351,6 +352,27 @@
       showEdit(on);
       soon.textContent = on ? "Editing: drag previews, resize from any edge, right-click one for its settings. Lock when done." : "Previews locked in place.";
     } catch (e) { soon.textContent = String(e); }
+  });
+  const qLaunch = document.getElementById("qLaunch");
+  let launchGroup = "DailyLogin";
+  try { launchGroup = localStorage.getItem("launchGroup") || "DailyLogin"; } catch (e) {}
+  const showGroup = () => { qLaunch.textContent = "Launch " + launchGroup; };
+  showGroup();
+  qLaunch.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    const name = prompt("Which launch group? (its name as the launcher shows it)", launchGroup);
+    if (name && name.trim()) {
+      launchGroup = name.trim();
+      try { localStorage.setItem("launchGroup", launchGroup); } catch (e) {}
+      showGroup();
+    }
+  });
+  qLaunch.addEventListener("click", async () => {
+    qLaunch.disabled = true;
+    soon.textContent = "Starting " + launchGroup + " in the launcher…";
+    try { soon.textContent = await invoke("launch_group", { group: launchGroup }); }
+    catch (e) { soon.textContent = String(e); }
+    qLaunch.disabled = false;
   });
   document.getElementById("qCloseAll").addEventListener("click", async () => {
     if (!confirm("Close every EVE client?")) return;
