@@ -24,6 +24,7 @@ fn same_group(shown: &str, wanted: &str) -> bool {
 }
 
 #[cfg(windows)]
+#[allow(dead_code, unused_imports)] // dev.321: the accessibility ways of picking stay for later; typing does it now
 mod imp {
     use super::same_group;
     use std::time::Duration;
@@ -305,102 +306,33 @@ mod imp {
         };
         let combo_el = combo.el.clone();
         if !same_group(&value(&combo_el), group) {
-            // Open the list, or type the name into the box to narrow it, then pick the group.
+            // dev.321 (Tsa: "if it typed dailylogin then press down then press enter it will
+            // work"): exactly that, as typed keys into the launcher's own box. dev.317–320's
+            // accessibility shortcuts (setting the text, opening the list, clicking or
+            // "selecting" its row) didn't take in the launcher, and a lone Enter took "all".
+            log::info!("launch group: the group box is {}:{}{}", combo.kind, combo.name, describe_patterns(&combo_el));
+            let edit_el = scan(&ua, &root).into_iter().find(|n| n.kind == UIA_EditControlTypeId.0 && n.name.to_lowercase().contains("launch group")).map(|n| n.el);
+            let target = edit_el.unwrap_or_else(|| combo_el.clone());
             // SAFETY: as above.
             unsafe {
-                let _ = combo_el.SetFocus();
+                let _ = target.SetFocus();
             }
-            log::info!("launch group: the group box is {}:{}{}", combo.kind, combo.name, describe_patterns(&combo_el));
-            if let Some(p) = pattern::<IUIAutomationExpandCollapsePattern>(&combo_el, UIA_ExpandCollapsePatternId) {
-                // SAFETY: as above.
-                let _ = unsafe { p.Expand() };
-            } else {
-                // No "expand": open it the way a click on it would.
-                let _ = press(&combo_el);
+            if !keys::front(hwnd) {
+                return Err("The launcher didn't come to the front, so nothing was typed. Click Launch again.".into());
+            }
+            if !keys::select_all_and_type(hwnd, group) {
+                return Err("The launcher lost the front while typing: stopped.".into());
             }
             std::thread::sleep(Duration::from_millis(500));
-            let mut item = group_row(scan(&ua, &root), group);
-            // dev.319: the text box inside it ("Pick a launch group", an edit box of its own):
-            // the name goes there, as typing it would (dev.318 set the combo box's value, which
-            // changed nothing, and its list never showed up for Windows to see).
-            let edit_el = scan(&ua, &root).into_iter().find(|n| n.kind == UIA_EditControlTypeId.0 && n.name.to_lowercase().contains("launch group")).map(|n| n.el);
-            if item.is_none() {
-                if let Some(p) = edit_el.as_ref().and_then(|e| pattern::<IUIAutomationValuePattern>(e, UIA_ValuePatternId)) {
-                    // SAFETY: as above.
-                    let _ = unsafe { p.SetValue(&BSTR::from(group)) };
-                }
-                std::thread::sleep(Duration::from_millis(600));
-                item = group_row(scan(&ua, &root), group);
+            if !keys::down_enter(hwnd) {
+                return Err("The launcher lost the front before Down + Enter: stopped.".into());
             }
-            if item.is_none() {
-                // Last way: really type it into the launcher's box (the launcher only, never
-                // EVE: keys are sent only while the launcher's window is in front), then take
-                // the list's first match. What the box then shows is checked before LAUNCH.
-                if let Some(edit) = edit_el.as_ref() {
-                    // SAFETY: as above.
-                    unsafe {
-                        let _ = edit.SetFocus();
-                    }
-                    if keys::front(hwnd) {
-                        keys::select_all_and_type(hwnd, group);
-                        std::thread::sleep(Duration::from_millis(600));
-                        item = group_row(scan(&ua, &root), group);
-                        if item.is_none() && keys::down_enter(hwnd) {
-                            log::info!("launch group: typed \"{group}\" into the launcher's box and took the list's first match");
-                            std::thread::sleep(Duration::from_millis(600));
-                        }
-                    } else {
-                        log::info!("launch group: the launcher didn't come to the front: nothing typed");
-                    }
-                }
-            }
-            let picked_by_keys = item.is_none() && same_group(&group_box(&scan(&ua, &root)).map(|n| value(&n.el)).unwrap_or_default(), group);
-            if picked_by_keys {
-                // Picked already (by typing): straight on to LAUNCH below.
-            } else if let Some(item) = item {
-                if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&item.el, UIA_ScrollItemPatternId) {
-                    // SAFETY: as above.
-                    let _ = unsafe { p.ScrollIntoView() };
-                }
-                log::info!("launch group: picking {}:{}{}", item.kind, item.name, describe_patterns(&item.el));
-                // dev.320: a click on the row first ("select" only highlighted it: the box
-                // still said "Pick a launch group").
-                let clicked = pattern::<IUIAutomationInvokePattern>(&item.el, UIA_InvokePatternId)
-                    // SAFETY: as above.
-                    .is_some_and(|p| unsafe { p.Invoke() }.is_ok());
-                if !clicked && !press_up(&ua, &item.el) {
-                    log_tree(&scan(&ua, &root));
-                    return Err(format!("Found \"{group}\" in the launcher's list but couldn't pick it."));
-                }
-                std::thread::sleep(Duration::from_millis(500));
-                let shows = |ua: &IUIAutomation| same_group(&group_box(&scan(ua, &root)).map(|n| value(&n.el)).unwrap_or_default(), group);
-                if !shows(&ua) {
-                    // Still not taken: Down + Enter in the launcher's box, as Tsa does by hand.
-                    if let Some(edit) = edit_el.as_ref() {
-                        // SAFETY: as above.
-                        unsafe {
-                            let _ = edit.SetFocus();
-                        }
-                    }
-                    // Enter alone first (the row may already be the highlighted one), then
-                    // Down + Enter.
-                    if keys::front(hwnd) && keys::enter(hwnd) {
-                        log::info!("launch group: the row didn't take a click: pressed Enter in the launcher's box");
-                        std::thread::sleep(Duration::from_millis(600));
-                    }
-                    if !shows(&ua) && keys::front(hwnd) && keys::down_enter(hwnd) {
-                        log::info!("launch group: pressed Down + Enter in the launcher's box");
-                        std::thread::sleep(Duration::from_millis(600));
-                    }
-                }
-            } else {
-                log_tree(&scan(&ua, &root));
-                return Err(format!("The launcher has no launch group named \"{group}\" (or its list didn't open; the launcher's controls are in Peepshow's log)."));
-            }
+            log::info!("launch group: typed \"{group}\" into the launcher's box, then Down + Enter");
+            std::thread::sleep(Duration::from_millis(600));
         }
         let nodes = scan(&ua, &root);
         let shown = group_box(&nodes).map(|n| value(&n.el)).unwrap_or_default();
-        if !shown.is_empty() && !same_group(&shown, group) {
+        if !same_group(&shown, group) {
             log_tree(&nodes);
             return Err(format!("The launcher shows \"{shown}\", not \"{group}\": not launching."));
         }
