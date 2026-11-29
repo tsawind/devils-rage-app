@@ -215,6 +215,66 @@ mod imp {
         rows.into_iter().next()
     }
 
+    /// dev.319: typing into the launcher's box, as Tsa would. Keys go only to the launcher:
+    /// every send checks that the launcher's window is the one in front, so nothing can land in
+    /// an EVE client (or anywhere else).
+    mod keys {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_RETURN,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+
+        fn is_front(hwnd: isize) -> bool {
+            // SAFETY: plain query.
+            unsafe { GetForegroundWindow() as isize == hwnd }
+        }
+
+        /// Bring the launcher to the front (Peepshow is in front after its button was pressed,
+        /// so Windows allows it). True when it's there.
+        pub fn front(hwnd: isize) -> bool {
+            // SAFETY: plain window call on the launcher's window.
+            unsafe { SetForegroundWindow(hwnd as _) };
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            is_front(hwnd)
+        }
+
+        fn key(vk: VIRTUAL_KEY, scan: u16, flags: u32) -> INPUT {
+            INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+        }
+
+        fn send(hwnd: isize, inputs: &[INPUT]) -> bool {
+            if !is_front(hwnd) {
+                return false;
+            }
+            // SAFETY: `inputs` is a slice of fully set up keyboard inputs.
+            unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+            true
+        }
+
+        /// Ctrl+A (clear what's in the box), then the name, letter by letter.
+        pub fn select_all_and_type(hwnd: isize, text: &str) -> bool {
+            const VK_A: VIRTUAL_KEY = 0x41;
+            if !send(hwnd, &[key(VK_CONTROL, 0, 0), key(VK_A, 0, 0), key(VK_A, 0, KEYEVENTF_KEYUP), key(VK_CONTROL, 0, KEYEVENTF_KEYUP)]) {
+                return false;
+            }
+            for unit in text.encode_utf16() {
+                if !send(hwnd, &[key(0, unit, KEYEVENTF_UNICODE), key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]) {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            true
+        }
+
+        /// Down then Enter: the first match in the list.
+        pub fn down_enter(hwnd: isize) -> bool {
+            send(hwnd, &[key(VK_DOWN, 0, 0), key(VK_DOWN, 0, KEYEVENTF_KEYUP)]) && {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                send(hwnd, &[key(VK_RETURN, 0, 0), key(VK_RETURN, 0, KEYEVENTF_KEYUP)])
+            }
+        }
+    }
+
     pub fn launch(group: &str) -> Result<String, String> {
         let hwnd = launcher_window().ok_or("Open the EVE launcher (signed in) first.")?;
         // SAFETY: COM set up for this worker thread; the automation object is released when dropped.
@@ -255,28 +315,58 @@ mod imp {
             }
             std::thread::sleep(Duration::from_millis(500));
             let mut item = group_row(scan(&ua, &root), group);
+            // dev.319: the text box inside it ("Pick a launch group", an edit box of its own):
+            // the name goes there, as typing it would (dev.318 set the combo box's value, which
+            // changed nothing, and its list never showed up for Windows to see).
+            let edit_el = scan(&ua, &root).into_iter().find(|n| n.kind == UIA_EditControlTypeId.0 && n.name.to_lowercase().contains("launch group")).map(|n| n.el);
             if item.is_none() {
-                if let Some(p) = pattern::<IUIAutomationValuePattern>(&combo_el, UIA_ValuePatternId) {
+                if let Some(p) = edit_el.as_ref().and_then(|e| pattern::<IUIAutomationValuePattern>(e, UIA_ValuePatternId)) {
                     // SAFETY: as above.
                     let _ = unsafe { p.SetValue(&BSTR::from(group)) };
                 }
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(600));
                 item = group_row(scan(&ua, &root), group);
             }
-            let Some(item) = item else {
+            if item.is_none() {
+                // Last way: really type it into the launcher's box (the launcher only, never
+                // EVE: keys are sent only while the launcher's window is in front), then take
+                // the list's first match. What the box then shows is checked before LAUNCH.
+                if let Some(edit) = edit_el.as_ref() {
+                    // SAFETY: as above.
+                    unsafe {
+                        let _ = edit.SetFocus();
+                    }
+                    if keys::front(hwnd) {
+                        keys::select_all_and_type(hwnd, group);
+                        std::thread::sleep(Duration::from_millis(600));
+                        item = group_row(scan(&ua, &root), group);
+                        if item.is_none() && keys::down_enter(hwnd) {
+                            log::info!("launch group: typed \"{group}\" into the launcher's box and took the list's first match");
+                            std::thread::sleep(Duration::from_millis(600));
+                        }
+                    } else {
+                        log::info!("launch group: the launcher didn't come to the front: nothing typed");
+                    }
+                }
+            }
+            let picked_by_keys = item.is_none() && same_group(&group_box(&scan(&ua, &root)).map(|n| value(&n.el)).unwrap_or_default(), group);
+            if picked_by_keys {
+                // Picked already (by typing): straight on to LAUNCH below.
+            } else if let Some(item) = item {
+                if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&item.el, UIA_ScrollItemPatternId) {
+                    // SAFETY: as above.
+                    let _ = unsafe { p.ScrollIntoView() };
+                }
+                log::info!("launch group: picking {}:{}{}", item.kind, item.name, describe_patterns(&item.el));
+                if !press_up(&ua, &item.el) {
+                    log_tree(&scan(&ua, &root));
+                    return Err(format!("Found \"{group}\" in the launcher's list but couldn't pick it."));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            } else {
                 log_tree(&scan(&ua, &root));
                 return Err(format!("The launcher has no launch group named \"{group}\" (or its list didn't open; the launcher's controls are in Peepshow's log)."));
-            };
-            if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&item.el, UIA_ScrollItemPatternId) {
-                // SAFETY: as above.
-                let _ = unsafe { p.ScrollIntoView() };
             }
-            log::info!("launch group: picking {}:{}{}", item.kind, item.name, describe_patterns(&item.el));
-            if !press_up(&ua, &item.el) {
-                log_tree(&scan(&ua, &root));
-                return Err(format!("Found \"{group}\" in the launcher's list but couldn't pick it."));
-            }
-            std::thread::sleep(Duration::from_millis(500));
         }
         let nodes = scan(&ua, &root);
         let shown = group_box(&nodes).map(|n| value(&n.el)).unwrap_or_default();
