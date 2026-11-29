@@ -446,8 +446,10 @@ const RESERVE_MB: u32 = 3000;
 /// the reading yet (dev.314: without this, a second with room for one more handed out a slot
 /// every tick: 11 loading at once and the memory hit 100%).
 pub fn launch_slots(in_slot: usize, young: usize, ram_pct: f32, free_mb: u32, threads: u32) -> usize {
+    // dev.322: never none while nothing is loading: with the memory past 95% the last client of
+    // a launch waited, paused, until its 4 minutes ran out.
     if ram_pct > 95.0 {
-        return 0;
+        return usize::from(in_slot == 0);
     }
     if ram_pct > 90.0 {
         return 1;
@@ -825,6 +827,7 @@ mod tests {
         assert_eq!(launch_slots(0, 0, 88.0, 3_500, 12), 2);
         assert_eq!(launch_slots(4, 0, 92.0, 2_000, 12), 1);
         assert_eq!(launch_slots(4, 0, 96.0, 1_000, 12), 0);
+        assert_eq!(launch_slots(0, 0, 98.0, 500, 12), 1);
     }
 
     #[test]
