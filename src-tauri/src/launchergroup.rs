@@ -57,6 +57,32 @@ pub async fn launcher_survey() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(imp::survey).await.map_err(|e| e.to_string())?
 }
 
+/// A launch group's rows from its boxes in order: ("User account", v), ("Character", v),
+/// ("Client profile", v)… → (account, character, profile); the empty "add" row is dropped.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn group_rows(boxes: &[(String, String)]) -> Vec<(String, String, String)> {
+    let mut rows = Vec::new();
+    let mut now: (Option<String>, String, String) = (None, String::new(), String::new());
+    for (label, value) in boxes {
+        match label.to_lowercase().as_str() {
+            "user account" => {
+                if let Some(account) = now.0.take() {
+                    rows.push((account, std::mem::take(&mut now.1), std::mem::take(&mut now.2)));
+                }
+                now = (Some(value.clone()), String::new(), String::new());
+            }
+            "character" => now.1 = value.clone(),
+            "client profile" => now.2 = value.clone(),
+            _ => {}
+        }
+    }
+    if let Some(account) = now.0 {
+        rows.push((account, now.1, now.2));
+    }
+    rows.retain(|r| !r.0.is_empty());
+    rows
+}
+
 /// The account name of a launcher row: the row's last word ("Girl Shady … Tsawind tsawind" → "tsawind").
 #[cfg_attr(not(windows), allow(dead_code))]
 fn account_of_row(row: &str) -> Option<String> {
@@ -453,6 +479,64 @@ mod imp {
         scan(ua, root).iter().any(|n| n.name.trim().eq_ignore_ascii_case("choose profile"))
     }
 
+    /// 30 Nov: press MANAGE, then open each launch group in turn (its ⌄, through the accessibility
+    /// tree) and read its rows: user account, character, client profile. Each group is closed
+    /// again after; nothing is edited. The Manage screen is left open.
+    fn read_launch_groups(ua: &IUIAutomation, root: &IUIAutomationElement) -> serde_json::Value {
+        let nodes = scan(ua, root);
+        if let Some(button) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("manage")) {
+            let _ = press(&button.el);
+        }
+        // The Manage screen: its CREATE button shows once it's up (a few seconds at most).
+        let mut nodes = Vec::new();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(300));
+            nodes = scan(ua, root);
+            if nodes.iter().any(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == "CREATE") {
+                break;
+            }
+        }
+        let Some(create) = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == "CREATE") else {
+            return serde_json::json!({ "error": "the Manage screen didn't open" });
+        };
+        let names: Vec<String> = nodes[create + 1..]
+            .iter()
+            .filter(|n| n.kind == UIA_ButtonControlTypeId.0 && pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId).is_some())
+            .map(|n| n.name.trim().to_string())
+            .collect();
+        let mut groups = Vec::new();
+        for name in &names {
+            let nodes = scan(ua, root);
+            let Some(button) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == name) else { continue };
+            let Some(ec) = pattern::<IUIAutomationExpandCollapsePattern>(&button.el, UIA_ExpandCollapsePatternId) else { continue };
+            // SAFETY: as above.
+            let was_open = unsafe { ec.CurrentExpandCollapseState() }.is_ok_and(|s| s.0 != 0);
+            if !was_open {
+                // SAFETY: as above.
+                let _ = unsafe { ec.Expand() };
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            let nodes = scan(ua, root);
+            let at = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == name).unwrap_or(nodes.len());
+            let end = nodes[at.saturating_add(1).min(nodes.len())..]
+                .iter()
+                .position(|n| n.kind == UIA_ButtonControlTypeId.0 && names.iter().any(|g| g == n.name.trim()))
+                .map_or(nodes.len(), |i| at + 1 + i);
+            let rows = super::group_rows(&nodes[(at + 1).min(end)..end].iter().filter(|n| n.kind == UIA_EditControlTypeId.0).map(|n| (n.name.trim().to_string(), value(&n.el))).collect::<Vec<_>>());
+            groups.push(serde_json::json!({ "name": name, "members": rows.iter().map(|(a, c, p)| serde_json::json!({ "account": a, "character": c, "profile": p })).collect::<Vec<_>>() }));
+            if !was_open {
+                if let Some(button) = scan(ua, root).iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == name) {
+                    if let Some(ec) = pattern::<IUIAutomationExpandCollapsePattern>(&button.el, UIA_ExpandCollapsePatternId) {
+                        // SAFETY: as above.
+                        let _ = unsafe { ec.Collapse() };
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+        serde_json::json!({ "groups": groups })
+    }
+
     pub fn survey() -> Result<String, String> {
         let (_, ua, root) = connect()?;
         let accounts = account_rows(&scan(&ua, &root));
@@ -510,10 +594,7 @@ mod imp {
         // Manage Launch Groups once, on the last account, as the last step (it may open a screen
         // of its own: it's left open for you to close).
         // dev.333: that page only explains launch groups; its MANAGE button opens the list.
-        let manage = sub_page(&ua, &root, "Manage Launch Groups").map(|intro| {
-            let list = sub_page(&ua, &root, "Manage").unwrap_or_default();
-            serde_json::json!({ "intro": intro, "manage": list })
-        });
+        let manage = sub_page(&ua, &root, "Manage Launch Groups").map(|_| read_launch_groups(&ua, &root));
         let report = serde_json::json!({ "manage_launch_groups": manage, "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "accounts": out });
         if let (Some(path), Ok(text)) = (crate::shared::app_config_plain("launcher-survey.json"), serde_json::to_string_pretty(&report)) {
             let _ = std::fs::write(path, text);
@@ -782,6 +863,17 @@ mod tests {
         assert_eq!(super::account_of_row("Girl Shady Tsawind Gallente Tsawind tsawind").as_deref(), Some("tsawind"));
         assert_eq!(super::account_of_row("Tsawind2").as_deref(), Some("Tsawind2"));
         assert_eq!(super::account_of_row("  "), None);
+    }
+
+    #[test]
+    fn launch_group_rows_from_their_boxes() {
+        let b = |l: &str, v: &str| (l.to_string(), v.to_string());
+        let rows = super::group_rows(&[
+            b("User account", "tsawind"), b("Character", "Tsawind"), b("Client profile", "1"),
+            b("User account", "tsawind10"), b("Character", ""), b("Client profile", "10"),
+            b("User account", ""), b("Character", ""), b("Client profile", ""),
+        ]);
+        assert_eq!(rows, vec![("tsawind".into(), "Tsawind".into(), "1".into()), ("tsawind10".into(), String::new(), "10".into())]);
     }
 
     #[test]
