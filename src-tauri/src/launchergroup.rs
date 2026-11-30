@@ -57,6 +57,13 @@ fn row_of_account(row: &str, account: &str) -> bool {
     !account.is_empty() && (row == account || row.ends_with(&format!(" {account}")))
 }
 
+/// Whether an open account row ("Girl Shady Tsawind Gallente Tsawind tsawind") starts with this character.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn first_on_row(row: &str, character: &str) -> bool {
+    let (row, character) = (row.trim().to_lowercase(), character.trim().to_lowercase());
+    !character.is_empty() && row.starts_with(&format!("{character} "))
+}
+
 /// Whether a launch group's name in the launcher is the one asked for (spaces and case aside).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn same_group(shown: &str, wanted: &str) -> bool {
@@ -75,7 +82,7 @@ mod imp {
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
         IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Descendants, UIA_ButtonControlTypeId,
         UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
-        UIA_ListControlTypeId, UIA_ImageControlTypeId, UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_ValuePatternId, UIA_PATTERN_ID,
+        UIA_ListControlTypeId, UIA_ImageControlTypeId, UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_ValuePatternId, UIA_PATTERN_ID,
     };
 
     struct Node {
@@ -381,6 +388,12 @@ mod imp {
         Ok(format!("Recorded the launcher's screen ({} controls) in Peepshow's log.", nodes.len()))
     }
 
+    /// The character the launcher has selected: the text just after its PLAY NOW button.
+    fn selected_character(nodes: &[Node]) -> Option<String> {
+        let at = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("play now"))?;
+        nodes[at + 1..].iter().find(|n| n.kind == UIA_TextControlTypeId.0 && !n.name.trim().is_empty()).map(|n| n.name.trim().to_string())
+    }
+
     fn play_button(nodes: &[Node]) -> Option<&Node> {
         nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("play now"))
     }
@@ -430,30 +443,45 @@ mod imp {
             .find(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account))
             .and_then(|n| rect_of(&n.el))
             .ok_or("Couldn't see where the account's row is.")?;
-        let inside = |r: (i32, i32, i32, i32)| {
-            let (cx, cy) = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
-            cx >= row.0 && cx <= row.2 && cy >= row.1 && cy <= row.3
-        };
-        // The character's name in the open row (not the same name in the big panel on the right).
-        let Some(name_rect) = nodes.iter().filter(|n| same_group(&n.name, character)).filter_map(|n| rect_of(&n.el)).find(|r| inside(*r)) else {
+        // 30 Nov (Tsa's launcher): an open row is one button named "<characters…> <account>";
+        // the portraits inside it have no names of their own. It holds three character slots,
+        // one above the other, portraits at the left. Find which slot is the character: the
+        // first slot when the row's name starts with it, else click each slot (a short click
+        // only selects it) and read the selected character's name beside PLAY NOW.
+        let width = row.2 - row.0;
+        let height = row.3 - row.1;
+        let slot = |i: i32| (row.0 + width * 12 / 100, row.1 + height * (2 * i + 1) / 6);
+        let row_name = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && row_of_account(&n.name, account)).map(|n| n.name.clone()).unwrap_or_default();
+        if !row_name.to_lowercase().contains(&character.trim().to_lowercase()) {
             log_tree(&nodes);
             return Err(format!("\"{character}\" isn't on account \"{account}\" in the launcher."));
+        }
+        if !keys::front(hwnd) {
+            return Err("The launcher didn't come to the front: nothing pressed.".into());
+        }
+        let mut found = super::first_on_row(&row_name, character).then_some(0);
+        if found.is_none() {
+            for i in 0..3 {
+                let (x, y) = slot(i);
+                keys::hold_at(hwnd, x, y, 60)?;
+                std::thread::sleep(Duration::from_millis(500));
+                let now = scan(&ua, &root);
+                if selected_character(&now).is_some_and(|c| same_group(&c, character)) {
+                    found = Some(i);
+                    break;
+                }
+            }
+        }
+        let Some(i) = found else {
+            log_tree(&scan(&ua, &root));
+            return Err(format!("Couldn't find \"{character}\"'s portrait in \"{account}\"'s row."));
         };
-        // Its portrait: the picture on the same line, left of the name (else the name itself).
-        let name_cy = (name_rect.1 + name_rect.3) / 2;
-        let spot = nodes
-            .iter()
-            .filter(|n| n.kind == UIA_ImageControlTypeId.0)
-            .filter_map(|n| rect_of(&n.el))
-            .filter(|r| inside(*r) && r.2 <= name_rect.0 + 4 && ((r.1 + r.3) / 2 - name_cy).abs() < 25)
-            .max_by_key(|r| r.2)
-            .unwrap_or(name_rect);
-        let (x, y) = ((spot.0 + spot.2) / 2, (spot.1 + spot.3) / 2);
+        let (x, y) = slot(i);
         if !keys::front(hwnd) {
             return Err("The launcher didn't come to the front: nothing pressed.".into());
         }
         keys::hold_at(hwnd, x, y, 2000)?;
-        log::info!("launch group: held the mouse on \"{character}\" ({account}) for Quick launch");
+        log::info!("launch group: held the mouse on \"{character}\" ({account}, slot {} at {x},{y}; row {row:?}) for Quick launch", i + 1);
         Ok(format!("Quick-launched \"{character}\"."))
     }
 
@@ -600,6 +628,16 @@ mod tests {
         assert!(!row_of_account("Tsawind2", "tsawind"));
         assert!(!row_of_account("tsawind10", "tsawind1"));
         assert!(!row_of_account("Tsawind2", ""));
+    }
+
+    #[test]
+    fn first_character_on_an_open_row() {
+        use super::first_on_row;
+        let row = "Girl Shady Tsawind Gallente Tsawind tsawind";
+        assert!(first_on_row(row, "girl shady"));
+        assert!(!first_on_row(row, "Tsawind"));
+        assert!(!first_on_row(row, "Girl"));
+        assert!(!first_on_row(row, ""));
     }
 
     #[test]
