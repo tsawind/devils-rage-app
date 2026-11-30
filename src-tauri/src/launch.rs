@@ -290,6 +290,16 @@ pub fn launch_group_in_space(app: AppHandle, group: String) -> Vec<(String, Stri
     in_space(&app, &names)
 }
 
+/// 30 Nov: the EVE launcher's launch groups (names), from Peepshow's last "Read every account".
+#[tauri::command]
+pub fn launcher_group_names(app: AppHandle) -> Vec<String> {
+    let survey: serde_json::Value = crate::shared::app_config(&app, "launcher-survey.json")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str().map(str::to_string)).collect()
+}
+
 /// The launcher's name for an EVE account number (its login, as the clients' sign-ins said).
 pub fn login_of_account(app: &AppHandle, number: u64) -> Option<String> {
     let info: serde_json::Value = crate::shared::app_config(app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok())?;

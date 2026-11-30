@@ -200,9 +200,24 @@
   }
 
   const openChecks = new Set();
+  // 30 Nov (Tsa): a red Launch on each group the EVE launcher has (same name), a ☆ to put it on
+  // the Home page, and ▲▼ to order the groups (this PC).
+  let launcherNames = [];
+  invoke("launcher_group_names").then(n => { launcherNames = n || []; render(); }).catch(() => {});
+  const readList = (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; } };
+  const writeList = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+  async function launchNamed(name) {
+    const away = await invoke("launch_group_in_space", { group: name }).catch(() => []);
+    if (away.length && !confirm("In space (SeAT's last ESI location):\n" + away.map(([n, s]) => "• " + n + (s ? " in " + s : "")).join("\n") + "\n\nLaunch anyway?")) return;
+    status("Starting " + name + " in the EVE launcher…");
+    try { status(await invoke("launch_group", { group: name })); } catch (e) { status(String(e)); }
+  }
   function renderSeat() {
     const host = document.getElementById("seatGroups");
     host.innerHTML = "";
+    const order = readList("groupOrder");
+    const rank = (g) => { const i = order.indexOf(g.group.name); return i < 0 ? 1000 : i; };
+    seat.groups.sort((a, b) => rank(a) - rank(b));
     document.getElementById("seatEmpty").hidden = seat.groups.length > 0;
     document.getElementById("seatWhen").textContent = seat.syncedAt ? "updated " + new Date(seat.syncedAt * 1000).toLocaleString() : "";
     const accountOf = new Map(seat.accounts.map(a => [a.nickname, a]));
@@ -212,7 +227,20 @@
       const card = el("div", "group");
       const top = el("div", "top");
       const title = el("b", null, g.name); title.style.fontSize = "16px"; title.style.flex = "1";
-      top.append(title, el("span", "kind", g.kind === "own" ? "yours" : g.kind === "corp-slot" ? "corp slot" : "★ corp group"));
+      const move = (d) => () => {
+        const names = seat.groups.map(x => x.group.name);
+        const i = names.indexOf(g.name), j = i + d;
+        if (j < 0 || j >= names.length) return;
+        [names[i], names[j]] = [names[j], names[i]];
+        writeList("groupOrder", names); render();
+      };
+      const up = el("button", "btn", "▲"); up.title = "Move up"; up.addEventListener("click", move(-1));
+      const down = el("button", "btn", "▼"); down.title = "Move down"; down.addEventListener("click", move(1));
+      const pinned = readList("homeLaunch");
+      const pin = el("button", "btn", pinned.includes(g.name) ? "★ on Home" : "☆ Home");
+      pin.title = "A Launch button for this group on the Home page";
+      pin.addEventListener("click", () => { const p = readList("homeLaunch"); writeList("homeLaunch", p.includes(g.name) ? p.filter(x => x !== g.name) : [...p, g.name].slice(-4)); render(); });
+      top.append(title, up, down, pin, el("span", "kind", g.kind === "own" ? "yours" : g.kind === "corp-slot" ? "corp slot" : "★ corp group"));
       const members = el("div", "members");
       if (!g.members.length) members.append(el("span", "chip off", "No characters ticked yet: tick this group on characters in Your accounts"));
       const toggle = (m) => () => { prefs.skipped = prefs.skipped.includes(m) ? prefs.skipped.filter(v => v !== m) : [...prefs.skipped, m]; save(); render(); };
@@ -282,6 +310,12 @@
         try { await invoke("open_launcher"); status(`Launcher opened: launch “${g.name}” there.`); }
         catch (e) { status(String(e)); document.getElementById("pathWarn").hidden = false; }
       });
+      if (launcherNames.some(n => n.toLowerCase() === g.name.toLowerCase())) {
+        const go = el("button", "btn red", "🚀 Launch");
+        go.title = "Launch this group in the EVE launcher (open and signed in): Peepshow picks it and presses LAUNCH";
+        go.addEventListener("click", () => launchNamed(g.name));
+        row.append(go);
+      }
       row.append(open);
       card.append(top, members, opts, cyc, stackRow(prefs, "seat-" + g.id, () => { save(); render(); }), row, check);
       host.append(card);

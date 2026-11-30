@@ -1882,7 +1882,7 @@ pub fn note_ours(handle: isize) {
     map.insert(handle, Instant::now());
 }
 
-fn ours_lately(handle: isize) -> bool {
+pub(crate) fn ours_lately(handle: isize) -> bool {
     OURS.lock().unwrap().as_ref().and_then(|m| m.get(&handle)).is_some_and(|t| t.elapsed() < Duration::from_millis(2500))
 }
 

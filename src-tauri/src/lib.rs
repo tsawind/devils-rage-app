@@ -644,6 +644,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             lastlogin::enter_character,
             launch::characters_in_space,
             launch::launch_group_in_space,
+            launch::launcher_group_names,
             pctune::pc_tune_status,
             clientkeys::client_keys_get,
             clientkeys::client_keys_open,
@@ -1057,6 +1058,21 @@ fn new_window_handler(
                             scanner::close_for_character(&app, &character);
                         } else {
                             scanner::focus_for_character(&app, &character);
+                        }
+                    }
+                }
+                // 30 Nov: the map's camera asks (on / off, what it watches) go to Share a camera
+                // through the app too, not only over the mapper's messages.
+                "/camera-control" if from_mapper(&app, &me) => {
+                    let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
+                    let client: String = get("client").unwrap_or_default().chars().take(60).collect();
+                    let on = get("on").map(|v| v == "1");
+                    let pin = get("pin").filter(|p| p.is_empty() || (p.len() < 20 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == ':')));
+                    let watch = get("watch").filter(|w| ["hole", "structure", "system", "fleet"].contains(&w.as_str()));
+                    if !client.is_empty() {
+                        if let Some(view) = app.get_webview("cameras") {
+                            let detail = serde_json::json!({ "client": client, "on": on, "pin": pin, "watch": watch });
+                            let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:camera', {{ detail: {detail} }}));"));
                         }
                     }
                 }

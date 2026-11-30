@@ -219,6 +219,7 @@ pub fn client_windows_lock(app: AppHandle, on: bool) {
 /// With Lock on: every open client that has drifted off its spot goes back to it.
 pub fn hold(app: &AppHandle) {
     if !with(app, |layout| layout.lock) {
+        follow_moves(app);
         return;
     }
     for (name, handle) in crate::clipboard::open_clients() {
@@ -236,6 +237,39 @@ pub fn hold(app: &AppHandle) {
         if (now.x - spot.x).abs() > 4 || (now.y - spot.y).abs() > 4 || !same_size(now, spot) {
             crate::clientbar::note_ours(handle);
             win::place(handle, spot);
+        }
+    }
+}
+
+/// 30 Nov (Tsa: "I keep moving Luigi to its spot, every time I open the game it moves it back"):
+/// with windows unlocked, a client you move yourself (Windows' title bar, Win+arrows, anything)
+/// keeps its new spot: once it has stayed put there for 3 s, that's remembered as its spot.
+/// Only for clients open a minute or more (not EVE placing a window it just opened), never for
+/// moves of our own.
+fn follow_moves(app: &AppHandle) {
+    use std::time::{Duration, Instant};
+    static SEEN: Mutex<Option<std::collections::HashMap<String, (Spot, Instant, Instant)>>> = Mutex::new(None);
+    let clients = crate::clipboard::open_clients();
+    let mut guard = SEEN.lock().unwrap();
+    let seen = guard.get_or_insert_with(Default::default);
+    seen.retain(|name, _| clients.iter().any(|(n, _)| n == name));
+    for (name, handle) in clients {
+        if !keeps_a_spot(&name) || crate::capture::minimized_handle(handle) || crate::clientbar::ours_lately(handle) {
+            continue;
+        }
+        let (Some(now), Some(spot)) = (window_spot(handle), with(app, |layout| spot_now(layout, &name))) else { continue };
+        let entry = seen.entry(name.clone()).or_insert((now, Instant::now(), Instant::now()));
+        let at_spot = (now.x - spot.x).abs() <= 4 && (now.y - spot.y).abs() <= 4;
+        if entry.0 != now {
+            entry.0 = now;
+            entry.1 = Instant::now();
+            continue;
+        }
+        if !at_spot && entry.1.elapsed() > Duration::from_secs(3) && entry.2.elapsed() > Duration::from_secs(60) {
+            log::info!("{name} was moved: its new spot is remembered ({},{} {}×{})", now.x, now.y, now.w, now.h);
+            drop(guard);
+            remember_one(app, &name, now);
+            return;
         }
     }
 }

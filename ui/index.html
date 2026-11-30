@@ -29,6 +29,12 @@
   body[data-hub="peep"] .tool:not([data-sec~="peep"]) { display: none; }
   body[data-hub="pi"] .tool:not([data-sec~="pi"]) { display: none; }
   .sites { display: grid; grid-template-columns: repeat(4, 210px); gap: 16px; }
+  .quickLaunch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 0 0 16px; }
+  .quickLaunch .ql-label { color: #8a8a92; font-size: 13px; }
+  .quickLaunch button, .quickLaunch select { font: inherit; font-size: 13px; background: #16161a; color: #e6e6ea; border: 1px solid #2c2c33; border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+  .quickLaunch button.red { border-color: #a8181f; background: #1c0d0e; color: #f3c6c6; }
+  .quickLaunch button.red:hover { border-color: #d6242c; }
+  .quickLaunch .ql-say { color: #8a8a92; font-size: 12px; flex-basis: 100%; text-align: center; min-height: 1.2em; }
   @media (max-width: 960px) { .sites { grid-template-columns: repeat(2, 230px); } }
   button.site { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
                 color: var(--text); padding: 26px 16px; cursor: pointer; font: inherit;
@@ -108,6 +114,13 @@
         <circle cx="17" cy="9" r="2.4"/><path d="M15.8 14.2c2.4-.3 4.3 1.1 4.8 4"/></svg>
       <b>SeAT</b><span>Characters, skills, FC tools</span>
     </button>
+  </div>
+  <div class="quickLaunch" id="quickLaunch" hidden>
+    <span class="ql-label">Launch</span>
+    <span id="qlPinned"></span>
+    <select id="qlAll"><option value="">Any launch group…</option></select>
+    <button class="ql red" id="qlGo">🚀 Launch</button>
+    <span class="ql-say" id="qlSay"></span>
   </div>
   <div class="sites hubs">
     <button class="site" data-site="accounts">
@@ -226,6 +239,34 @@
       document.getElementById("motd").hidden = false;
     }
   }).catch(() => {});
+
+  // 30 Nov (Tsa): Launch buttons on Home: the groups starred (☆ Home) on Launch Groups, and any
+  // launcher group from the list.
+  (async () => {
+    const names = await invoke("launcher_group_names").catch(() => []);
+    if (!names.length) return;
+    let pinned = [];
+    try { pinned = JSON.parse(localStorage.getItem("homeLaunch") || "[]"); } catch (e) {}
+    const say = (t) => { document.getElementById("qlSay").textContent = t || ""; };
+    const go = async (name) => {
+      if (!name) return;
+      const away = await invoke("launch_group_in_space", { group: name }).catch(() => []);
+      if (away.length && !confirm("In space (SeAT's last ESI location):\n" + away.map(([n, s]) => "• " + n + (s ? " in " + s : "")).join("\n") + "\n\nLaunch anyway?")) return;
+      say("Starting " + name + " in the EVE launcher…");
+      try { say(await invoke("launch_group", { group: name })); } catch (e) { say(String(e)); }
+    };
+    const host = document.getElementById("qlPinned");
+    for (const name of pinned.filter(n => names.some(x => x.toLowerCase() === n.toLowerCase()))) {
+      const b = document.createElement("button");
+      b.className = "red"; b.textContent = "🚀 " + name;
+      b.addEventListener("click", () => go(name));
+      host.append(b);
+    }
+    const all = document.getElementById("qlAll");
+    for (const name of names) { const o = document.createElement("option"); o.value = name; o.textContent = name; all.append(o); }
+    document.getElementById("qlGo").addEventListener("click", () => go(all.value));
+    document.getElementById("quickLaunch").hidden = false;
+  })();
 
   // Patch 122: the second row.
   function showHub(hub) {
