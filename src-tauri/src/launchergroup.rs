@@ -424,6 +424,35 @@ mod imp {
             .collect()
     }
 
+    /// Every named control in the launcher, as survey lines.
+    fn whole(ua: &IUIAutomation, root: &IUIAutomationElement) -> Vec<String> {
+        scan(ua, root).iter().filter(|n| !n.name.trim().is_empty() || !value(&n.el).is_empty()).take(1500).map(survey_line).collect()
+    }
+
+    /// Press the button with exactly this name in Account Settings and return what appeared
+    /// (every control that wasn't there before, in order). None: no such button.
+    fn sub_page(ua: &IUIAutomation, root: &IUIAutomationElement, name: &str) -> Option<Vec<String>> {
+        let before = whole(ua, root);
+        let nodes = scan(ua, root);
+        let button = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case(name))?;
+        if !press(&button.el) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        let seen: std::collections::HashSet<&String> = before.iter().collect();
+        Some(whole(ua, root).into_iter().filter(|l| !seen.contains(l)).collect())
+    }
+
+    /// Back to Account Settings' first page (Select Client Profile): true when its profile box shows.
+    fn back_to_profile(ua: &IUIAutomation, root: &IUIAutomationElement) -> bool {
+        let nodes = scan(ua, root);
+        if let Some(button) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("select client profile")) {
+            let _ = press(&button.el);
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        scan(ua, root).iter().any(|n| n.name.trim().eq_ignore_ascii_case("choose profile"))
+    }
+
     pub fn survey() -> Result<String, String> {
         let (_, ua, root) = connect()?;
         let accounts = account_rows(&scan(&ua, &root));
@@ -463,10 +492,24 @@ mod imp {
                 }
                 tabs.insert(tab.to_string(), serde_json::json!({ "tab": title, "panel": now.clone() }));
                 before = now;
+                // 30 Nov: Account Settings has its own sub-pages. Launch Settings is read on every
+                // account; the buttons are picked by their exact names only (never "Remove Account").
+                if tab == "Account Settings" && !skip.contains(&"Launch Settings") {
+                    if let Some(lines) = sub_page(&ua, &root, "Launch Settings") {
+                        tabs.insert("Launch Settings".into(), serde_json::json!({ "tab": "Launch Settings", "panel": lines }));
+                        if !back_to_profile(&ua, &root) {
+                            log::warn!("launcher survey: couldn't get back from Launch Settings; not reading it on the other accounts");
+                            skip.push("Launch Settings");
+                        }
+                    }
+                }
             }
             out.push(serde_json::json!({ "account": account, "row": row_name, "tabs": tabs }));
         }
-        let report = serde_json::json!({ "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "accounts": out });
+        // Manage Launch Groups once, on the last account, as the last step (it may open a screen
+        // of its own: it's left open for you to close).
+        let manage = sub_page(&ua, &root, "Manage Launch Groups");
+        let report = serde_json::json!({ "manage_launch_groups": manage, "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "accounts": out });
         if let (Some(path), Ok(text)) = (crate::shared::app_config_plain("launcher-survey.json"), serde_json::to_string_pretty(&report)) {
             let _ = std::fs::write(path, text);
         }
