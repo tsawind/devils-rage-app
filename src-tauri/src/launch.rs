@@ -130,6 +130,11 @@ pub struct SeatCharacter {
     /// 20 Nov: how much it shares in SeAT (devil, ally, public), for the marks on previews and bars.
     #[serde(default)]
     pub level: Option<String>,
+    /// 30 Nov: SeAT's last ESI location: docked (true) or in space (false), and the system.
+    #[serde(default)]
+    pub docked: Option<bool>,
+    #[serde(default)]
+    pub system: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -246,6 +251,115 @@ fn write_json(path: PathBuf, value: &impl Serialize) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/// 30 Nov (Tsa: "we need a warning check if logging into characters that are in space"): which of
+/// these characters SeAT last saw in space (name, system).
+pub fn in_space(app: &AppHandle, names: &[String]) -> Vec<(String, String)> {
+    let seat = load_seat(app);
+    seat.accounts
+        .iter()
+        .flat_map(|a| a.characters.iter())
+        .filter(|c| c.docked == Some(false) && names.iter().any(|n| n.trim().eq_ignore_ascii_case(&c.name)))
+        .map(|c| (c.name.clone(), c.system.clone().unwrap_or_default()))
+        .collect()
+}
+
+#[tauri::command]
+pub fn characters_in_space(app: AppHandle, names: Vec<String>) -> Vec<(String, String)> {
+    in_space(&app, &names)
+}
+
+/// The characters a launcher launch group logs in (from Peepshow's last "Read every account"),
+/// SeAT last saw in space.
+#[tauri::command]
+pub fn launch_group_in_space(app: AppHandle, group: String) -> Vec<(String, String)> {
+    let survey: serde_json::Value = crate::shared::app_config(&app, "launcher-survey.json")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let names: Vec<String> = survey["manage_launch_groups"]["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|g| g["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(group.trim())))
+        .flat_map(|g| g["members"].as_array().cloned().unwrap_or_default())
+        .filter_map(|m| m["character"].as_str().map(str::to_string))
+        .filter(|n| !n.is_empty())
+        .collect();
+    in_space(&app, &names)
+}
+
+/// The launcher's name for an EVE account number (its login, as the clients' sign-ins said).
+pub fn login_of_account(app: &AppHandle, number: u64) -> Option<String> {
+    let info: serde_json::Value = crate::shared::app_config(app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok())?;
+    info["accounts"][number.to_string()]["login"].as_str().map(str::to_string)
+}
+
+/// 30 Nov: Omega end date and PLEX of each account from the launcher survey, as SeAT takes them.
+fn launcher_status_rows(survey: &serde_json::Value, info: &serde_json::Value) -> Vec<serde_json::Value> {
+    let after = |panel: &serde_json::Value, label: &str| -> Option<String> {
+        let lines: Vec<&str> = panel.as_array()?.iter().filter_map(|l| l.as_str()).collect();
+        let at = lines.iter().position(|l| l.contains(label))?;
+        lines.get(at + 1).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string())
+    };
+    let mut out = Vec::new();
+    for account in survey["accounts"].as_array().into_iter().flatten() {
+        let Some(login) = account["account"].as_str() else { continue };
+        let number = info["accounts"].as_object().into_iter().flatten().find(|(_, v)| v["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(login))).and_then(|(k, _)| k.parse::<u64>().ok());
+        let Some(number) = number else { continue };
+        let clone = account["tabs"]["Clone State"]["tab"].as_str().unwrap_or_default().to_lowercase();
+        if !clone.contains("omega") && !clone.contains("alpha") {
+            continue;
+        }
+        let alpha = clone.contains("alpha");
+        let until = after(&account["tabs"]["Clone State"]["panel"], "EXPIRES ON").filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-');
+        let plex = after(&account["tabs"]["PLEX"]["panel"], "PLEX BALANCE").and_then(|p| p.replace([',', '.', ' '], "").parse::<u64>().ok());
+        out.push(serde_json::json!({ "launcher_user_id": number, "alpha": alpha, "omega_until": if alpha { None } else { until }, "plex": plex }));
+    }
+    out
+}
+
+/// Send the launcher survey's Omega dates and PLEX to Your accounts whenever Peepshow writes a
+/// new one (checked every 20 s; the Devils app has the SeAT session, Peepshow doesn't).
+pub fn follow_launcher_survey(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut sent: Option<std::time::SystemTime> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            let Some(path) = crate::shared::app_config(&app, "launcher-survey.json") else { continue };
+            let Some(stamp) = std::fs::metadata(&path).and_then(|m| m.modified()).ok() else { continue };
+            if sent == Some(stamp) {
+                continue;
+            }
+            let survey: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let rows = launcher_status_rows(&survey, &info);
+            sent = Some(stamp);
+            if rows.is_empty() {
+                continue;
+            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let Ok((cookies, Some(xsrf))) = seat_session(&app) else { return };
+                let sent = crate::http_client()
+                    .post(format!("{}/devilsrage/accounts/launcher-status", crate::SEAT_URL))
+                    .header("Accept", "application/json")
+                    .header("Cookie", cookies)
+                    .header("X-XSRF-TOKEN", xsrf)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .json(&serde_json::json!({ "accounts": rows }))
+                    .timeout(std::time::Duration::from_secs(20))
+                    .send()
+                    .await;
+                match sent {
+                    Ok(r) if r.status().is_success() => log::info!("launcher survey: Omega dates and PLEX sent to Your accounts ({})", r.text().await.unwrap_or_default()),
+                    Ok(r) => log::info!("launcher survey: SeAT didn't take the Omega dates / PLEX ({})", r.status()),
+                    Err(e) => log::info!("launcher survey: couldn't send the Omega dates / PLEX ({e})"),
+                }
+            });
+        }
+    });
 }
 
 pub fn load_seat(app: &AppHandle) -> SeatData {
@@ -1117,6 +1231,26 @@ pub fn resume_cycle_hotkeys(app: AppHandle) {
 #[cfg(desktop)]
 pub fn cycle_shortcut_fired(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcut) {
     hotkeys::fired(app, shortcut);
+}
+
+#[cfg(test)]
+mod survey_tests {
+    #[test]
+    fn omega_dates_and_plex_from_the_survey() {
+        let survey = serde_json::json!({ "accounts": [
+            { "account": "Tsawind2", "tabs": { "Clone State": { "tab": "Clone State Omega", "panel": ["50020:OMEGA STATUS EXPIRES ON:", "50020:2026-12-23"] }, "PLEX": { "tab": "PLEX 25", "panel": ["50020:YOUR PLEX BALANCE:", "50020:1,025"] } } },
+            { "account": "tsawind12", "tabs": { "Clone State": { "tab": "Clone State Alpha", "panel": [] }, "PLEX": { "tab": "PLEX 0", "panel": ["50020:YOUR PLEX BALANCE:", "50020:0"] } } },
+            { "account": "unknown", "tabs": {} }
+        ]});
+        let info = serde_json::json!({ "accounts": { "10979282": { "login": "Tsawind2" }, "11062964": { "login": "tsawind12" } } });
+        let rows = super::launcher_status_rows(&survey, &info);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["launcher_user_id"], 10979282);
+        assert_eq!(rows[0]["omega_until"], "2026-12-23");
+        assert_eq!(rows[0]["plex"], 1025);
+        assert_eq!(rows[1]["alpha"], true);
+        assert!(rows[1]["omega_until"].is_null());
+    }
 }
 
 #[cfg(test)]

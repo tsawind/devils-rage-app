@@ -623,7 +623,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launchergroup::launch_character,
             launchergroup::launcher_record,
             launchergroup::launcher_survey,
+            launchergroup::launcher_learn_dropdown,
             lastlogin::enter_character,
+            launch::characters_in_space,
+            launch::launch_group_in_space,
             pctune::pc_tune_status,
             clientkeys::client_keys_get,
             clientkeys::client_keys_open,
@@ -840,6 +843,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clipboard::start(handle.clone());
             // 22 Nov: Devil's Peepshow shows the previews, bars, spots and hotkeys when it's
             // installed; without it (Linux, a dev run) the app does them itself as before.
+            // 30 Nov: Peepshow's launcher survey → Omega dates and PLEX in Your accounts.
+            launch::follow_launcher_survey(handle.clone());
             if !clienttools::start_peepshow() {
                 #[cfg(desktop)]
                 launch::register_cycle_hotkeys(&handle);
@@ -1044,6 +1049,27 @@ fn new_window_handler(
                 // Patch 74: Your accounts (a SeAT page) asks what's on this PC, or hides / shares a
                 // character on this PC. Answered into that page only.
                 "/pc-accounts" if from_seat(&app, &me) => seatsync::send_pc_accounts(&app, &me),
+                // 30 Nov: the PI page's Log in tab: one character through the launcher's Quick
+                // launch (the page asked first when SeAT last saw it in space).
+                "/play-character" if from_seat(&app, &me) => {
+                    let number = url.query_pairs().find(|(k, _)| k == "account").and_then(|(_, v)| v.parse::<u64>().ok());
+                    let character: String = url.query_pairs().find(|(k, _)| k == "character").map(|(_, v)| v.chars().take(40).collect()).unwrap_or_default();
+                    let (app, me) = (app.clone(), me.clone());
+                    std::thread::spawn(move || {
+                        let said = match number.and_then(|n| launch::login_of_account(&app, n)) {
+                            Some(login) if !character.is_empty() => match launchergroup::play_character_now(&login, &character) {
+                                Ok(said) => said,
+                                Err(e) => e,
+                            },
+                            _ => "The app doesn't know that account's launcher name yet: log any of its characters in once.".to_string(),
+                        };
+                        log::info!("PI page log in: {character}: {said}");
+                        if let Some(view) = app.get_webview(&me) {
+                            let detail = serde_json::json!({ "said": said });
+                            let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:played', {{ detail: {detail} }}));"));
+                        }
+                    });
+                }
                 // Patch 74: move one character's settings files aside (the archive folder), asked on Your accounts.
                 "/pc-other-archive" if from_seat(&app, &me) => {
                     let id = url.query_pairs().find(|(k, _)| k == "id").and_then(|(_, v)| v.parse::<u64>().ok());

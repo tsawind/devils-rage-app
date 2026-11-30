@@ -429,6 +429,10 @@ static AWAKE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// 28 Nov: called by the pedal / cycle hotkey before it brings `target` forward. The target is
 /// woken at once (full speed, all threads) instead of on the watcher's next look, and the rest of
 /// the group stays awake for a while so pressing through it doesn't hit parked clients.
+/// 30 Nov (Tsa: "get rid of that minimize thing"): the minimize-after-loading test is off for
+/// everyone (it used more memory and blanked previews); the code stays for a later try.
+const MINIMIZE_TEST: bool = false;
+
 pub fn pedal(target: isize, group: &[isize]) {
     let until = Instant::now() + AWAKE_FOR;
     let group_too = AWAKE_ON.load(std::sync::atomic::Ordering::Relaxed);
@@ -686,7 +690,7 @@ pub fn start(app: &AppHandle) {
                     }
                 }
                 // Minimize clients once loaded and parked (when chosen).
-                if power.minimize {
+                if MINIMIZE_TEST && power.minimize {
                     for (pid, state) in &states {
                         if *state == "parked" && loaded.contains(pid) && minimized_once.insert(*pid) {
                             if let Some((name, handle, _)) = clients.iter().find(|c| c.2 == *pid) {

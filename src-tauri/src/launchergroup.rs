@@ -32,6 +32,11 @@ pub async fn launch_account(account: String) -> Result<String, String> {
 /// character with the launcher's Quick launch: open its account's row, then press and hold the
 /// mouse on the character's portrait, as Tsa does by hand. The mouse is only pressed while the
 /// launcher is the window in front and nothing covers that spot; it's put back where it was.
+/// For the PI page's Log in tab (lib.rs): the same, from a thread of the caller's.
+pub fn play_character_now(account: &str, character: &str) -> Result<String, String> {
+    imp::play_character(account.trim(), character.trim())
+}
+
 #[tauri::command]
 pub async fn launch_character(account: String, character: String) -> Result<String, String> {
     let (account, character) = (account.trim().to_string(), character.trim().to_string());
@@ -81,6 +86,12 @@ fn group_rows(boxes: &[(String, String)]) -> Vec<(String, String, String)> {
     }
     rows.retain(|r| !r.0.is_empty());
     rows
+}
+
+/// 30 Nov: learn how a launch group row's lists open (for the editor to come).
+#[tauri::command]
+pub async fn launcher_learn_dropdown() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(imp::learn_dropdown).await.map_err(|e| e.to_string())?
 }
 
 /// The account name of a launcher row: the row's last word ("Girl Shady … Tsawind tsawind" → "tsawind").
@@ -382,6 +393,18 @@ mod imp {
             Ok(())
         }
 
+        /// Shift+Tab, Shift+Tab, Enter (closes the Manage screen, as Tsa found).
+        pub fn shift_tab_twice_enter(hwnd: isize) -> bool {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_SHIFT, VK_TAB};
+            for _ in 0..2 {
+                if !send(hwnd, &[key(VK_SHIFT, 0, 0), key(VK_TAB, 0, 0), key(VK_TAB, 0, KEYEVENTF_KEYUP), key(VK_SHIFT, 0, KEYEVENTF_KEYUP)]) {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            send(hwnd, &[key(VK_RETURN, 0, 0), key(VK_RETURN, 0, KEYEVENTF_KEYUP)])
+        }
+
         /// Enter: take the highlighted row.
         pub fn enter(hwnd: isize) -> bool {
             send(hwnd, &[key(VK_RETURN, 0, 0), key(VK_RETURN, 0, KEYEVENTF_KEYUP)])
@@ -482,7 +505,35 @@ mod imp {
     /// 30 Nov: press MANAGE, then open each launch group in turn (its ⌄, through the accessibility
     /// tree) and read its rows: user account, character, client profile. Each group is closed
     /// again after; nothing is edited. The Manage screen is left open.
-    fn read_launch_groups(ua: &IUIAutomation, root: &IUIAutomationElement) -> serde_json::Value {
+    /// dev.337: close the Manage screen. Its ✕ has no name: it's the unnamed button level with the
+    /// "Launch Groups" heading, right of it. Else Shift+Tab twice and Enter (Tsa: that closes it),
+    /// only with the launcher in front.
+    fn close_manage(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement) {
+        let nodes = scan(ua, root);
+        let heading = nodes.iter().filter(|n| n.kind == UIA_TextControlTypeId.0 && n.name.trim() == "Launch Groups").filter_map(|n| rect_of(&n.el)).max_by_key(|r| r.2 - r.0);
+        if let Some(h) = heading {
+            let mid = (h.1 + h.3) / 2;
+            let close = nodes
+                .iter()
+                .filter(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().is_empty())
+                .filter_map(|n| rect_of(&n.el).map(|r| (n, r)))
+                .filter(|(_, r)| r.0 > h.2 && (((r.1 + r.3) / 2) - mid).abs() < 40)
+                .max_by_key(|(_, r)| r.0);
+            if let Some((button, _)) = close {
+                if press(&button.el) {
+                    log::info!("launcher survey: closed the Manage screen (its ✕)");
+                    return;
+                }
+            }
+        }
+        if keys::front(hwnd) && keys::shift_tab_twice_enter(hwnd) {
+            log::info!("launcher survey: closed the Manage screen (Shift+Tab, Shift+Tab, Enter)");
+        } else {
+            log::info!("launcher survey: left the Manage screen open (couldn't find its ✕)");
+        }
+    }
+
+    fn read_launch_groups(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement) -> serde_json::Value {
         let nodes = scan(ua, root);
         if let Some(button) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("manage")) {
             let _ = press(&button.el);
@@ -545,15 +596,76 @@ mod imp {
                 std::thread::sleep(Duration::from_millis(800));
             }
         }
-        // Close the Manage screen again (its ✕), if it has a name we know.
-        if let Some(close) = scan(ua, root).iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && ["close", "✕", "x"].contains(&n.name.trim().to_lowercase().as_str())) {
-            let _ = press(&close.el);
-        }
+        close_manage(hwnd, ua, root);
         serde_json::json!({ "groups": groups })
     }
 
+    /// 30 Nov: for the launch group editor to come: open the Manage screen, open the first group
+    /// with characters, open one row's Character list (through the tree, nothing picked) and
+    /// write what appears to the log; then close it all again.
+    pub fn learn_dropdown() -> Result<String, String> {
+        let (hwnd, ua, root) = connect()?;
+        let has_create = |ua: &IUIAutomation, root: &IUIAutomationElement| scan(ua, root).iter().any(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == "CREATE");
+        if !has_create(&ua, &root) {
+            let nodes = scan(&ua, &root);
+            let launch = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch")).unwrap_or(0);
+            if let Some(tab) = nodes[launch..].iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("account settings")) {
+                let _ = press(&tab.el);
+                std::thread::sleep(Duration::from_millis(800));
+            }
+            if sub_page(&ua, &root, "Manage Launch Groups").is_none() {
+                return Err("Couldn't open Account Settings → Manage Launch Groups (open an account in the launcher first).".into());
+            }
+            if let Some(b) = scan(&ua, &root).iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("manage")) {
+                let _ = press(&b.el);
+            }
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(300));
+                if has_create(&ua, &root) {
+                    break;
+                }
+            }
+        }
+        let nodes = scan(&ua, &root);
+        let Some(group) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && ["Daisy Bhaals", "Daisy", "The Shady Fleet"].contains(&n.name.trim())) else {
+            return Err("The Manage screen didn't open.".into());
+        };
+        let group_name = group.name.trim().to_string();
+        let Some(ec) = pattern::<IUIAutomationExpandCollapsePattern>(&group.el, UIA_ExpandCollapsePatternId) else { return Err("That group can't be opened.".into()) };
+        // SAFETY: as above.
+        let _ = unsafe { ec.Expand() };
+        std::thread::sleep(Duration::from_millis(2500));
+        let nodes = scan(&ua, &root);
+        let at = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == group_name).unwrap_or(0);
+        // A row: User account combo, Character combo, Client profile combo: the second one.
+        let combos: Vec<&Node> = nodes[at..].iter().filter(|n| n.kind == UIA_ComboBoxControlTypeId.0).take(3).collect();
+        let Some(combo) = combos.get(1) else { return Err("Couldn't find a row's Character box.".into()) };
+        let before = whole(&ua, &root);
+        let opened = pattern::<IUIAutomationExpandCollapsePattern>(&combo.el, UIA_ExpandCollapsePatternId).map(|p| {
+            // SAFETY: as above.
+            let _ = unsafe { p.Expand() };
+            p
+        });
+        std::thread::sleep(Duration::from_millis(1200));
+        let seen: std::collections::HashSet<&String> = before.iter().collect();
+        let mut appeared: Vec<String> = whole(&ua, &root).into_iter().filter(|l| !seen.contains(l)).collect();
+        // Unnamed list items too (their kind is what we need).
+        appeared.extend(scan(&ua, &root).iter().filter(|n| [UIA_ListControlTypeId.0, UIA_ListItemControlTypeId.0].contains(&n.kind)).take(40).map(|n| format!("{}:{}{}", n.kind, n.name.trim(), describe_patterns(&n.el))));
+        log::info!("launcher dropdown ({group_name}, a row's Character list): {}", appeared.join(" | "));
+        if let Some(p) = opened {
+            // SAFETY: as above.
+            let _ = unsafe { p.Collapse() };
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        // SAFETY: as above.
+        let _ = unsafe { ec.Collapse() };
+        std::thread::sleep(Duration::from_millis(800));
+        close_manage(hwnd, &ua, &root);
+        Ok(format!("Learned a Character list ({} controls) from {group_name}; written to Peepshow's log.", appeared.len()))
+    }
+
     pub fn survey() -> Result<String, String> {
-        let (_, ua, root) = connect()?;
+        let (hwnd, ua, root) = connect()?;
         let accounts = account_rows(&scan(&ua, &root));
         if accounts.is_empty() {
             return Err("Couldn't see the launcher's account list (open its EVE Online page).".into());
@@ -609,7 +721,7 @@ mod imp {
         // Manage Launch Groups once, on the last account, as the last step (it may open a screen
         // of its own: it's left open for you to close).
         // dev.333: that page only explains launch groups; its MANAGE button opens the list.
-        let manage = sub_page(&ua, &root, "Manage Launch Groups").map(|_| read_launch_groups(&ua, &root));
+        let manage = sub_page(&ua, &root, "Manage Launch Groups").map(|_| read_launch_groups(hwnd, &ua, &root));
         let report = serde_json::json!({ "manage_launch_groups": manage, "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "accounts": out });
         if let (Some(path), Ok(text)) = (crate::shared::app_config_plain("launcher-survey.json"), serde_json::to_string_pretty(&report)) {
             let _ = std::fs::write(path, text);
@@ -852,6 +964,9 @@ mod imp {
         Err("Only on Windows.".into())
     }
     pub fn survey() -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn learn_dropdown() -> Result<String, String> {
         Err("Only on Windows.".into())
     }
     pub fn play_character(_account: &str, _character: &str) -> Result<String, String> {
