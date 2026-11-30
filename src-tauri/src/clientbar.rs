@@ -416,6 +416,14 @@ mod win {
         let bar = PAIRS.lock().unwrap().iter().find(|(c, _)| *c == client).map(|(_, b)| *b);
         if let Some(bar) = bar {
             stack_above_now(bar, client);
+            // dev.336 (Tsa: "still flashes for a second"): EVE keeps raising its window while it
+            // takes the front; keep the bar on top of it for the next second too.
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    stack_above_now(bar, client);
+                }
+            });
         }
     }
 

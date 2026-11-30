@@ -514,9 +514,20 @@ mod imp {
             if !was_open {
                 // SAFETY: as above.
                 let _ = unsafe { ec.Expand() };
-                std::thread::sleep(Duration::from_millis(600));
             }
-            let nodes = scan(ua, root);
+            // dev.336: the Manage screen is slow (6 of 11 groups read empty after 600 ms): wait
+            // until the group's rows are there and stop changing, up to 6 s.
+            let mut nodes = Vec::new();
+            let mut last = usize::MAX;
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(500));
+                nodes = scan(ua, root);
+                let boxes = nodes.iter().filter(|n| n.kind == UIA_EditControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("user account")).count();
+                if boxes > 0 && boxes == last {
+                    break;
+                }
+                last = boxes;
+            }
             let at = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == name).unwrap_or(nodes.len());
             let end = nodes[at.saturating_add(1).min(nodes.len())..]
                 .iter()
@@ -531,8 +542,12 @@ mod imp {
                         let _ = unsafe { ec.Collapse() };
                     }
                 }
-                std::thread::sleep(Duration::from_millis(300));
+                std::thread::sleep(Duration::from_millis(800));
             }
+        }
+        // Close the Manage screen again (its ✕), if it has a name we know.
+        if let Some(close) = scan(ua, root).iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && ["close", "✕", "x"].contains(&n.name.trim().to_lowercase().as_str())) {
+            let _ = press(&close.el);
         }
         serde_json::json!({ "groups": groups })
     }
