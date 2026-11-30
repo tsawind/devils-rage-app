@@ -300,6 +300,36 @@ pub fn launcher_group_names(app: AppHandle) -> Vec<String> {
     survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str().map(str::to_string)).collect()
 }
 
+fn read_survey(app: &AppHandle) -> serde_json::Value {
+    crate::shared::app_config(app, "launcher-survey.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// 30 Nov: the launcher's accounts (login names, in its order), from the last "Read every account".
+#[tauri::command]
+pub fn launcher_logins(app: AppHandle) -> Vec<String> {
+    read_survey(&app)["accounts"].as_array().into_iter().flatten().filter_map(|a| a["account"].as_str().map(str::to_string)).collect()
+}
+
+/// 30 Nov: the launcher account a character is on: SeAT's account for it, then the launcher's name
+/// for that account (by its EVE account number, else by its numbered profile).
+pub fn login_of_character(app: &AppHandle, character: &str) -> Option<String> {
+    let seat = load_seat(app);
+    let account = seat.accounts.iter().find(|a| a.characters.iter().any(|c| c.name.eq_ignore_ascii_case(character.trim())))?;
+    if let Some(login) = account.launcher_user_id.and_then(|n| login_of_account(app, n)) {
+        return Some(login);
+    }
+    let number: u32 = account.profile.as_deref()?.parse().ok()?;
+    read_survey(app)["accounts"].as_array()?.iter().find(|a| own_number(a) == Some(number)).and_then(|a| a["account"].as_str().map(str::to_string))
+}
+
+/// 30 Nov (Home): log one character in by name (its account is looked up).
+#[tauri::command]
+pub async fn launch_character_named(app: AppHandle, character: String) -> Result<String, String> {
+    let character = character.trim().to_string();
+    let login = login_of_character(&app, &character).ok_or(format!("Don't know which launcher account \"{character}\" is on (Your accounts, then Read every account in Peepshow)."))?;
+    tauri::async_runtime::spawn_blocking(move || crate::launchergroup::play_character_now(&login, &character)).await.map_err(|e| e.to_string())?
+}
+
 /// The launcher's name for an EVE account number (its login, as the clients' sign-ins said).
 pub fn login_of_account(app: &AppHandle, number: u64) -> Option<String> {
     let info: serde_json::Value = crate::shared::app_config(app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok())?;

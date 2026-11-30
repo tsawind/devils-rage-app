@@ -919,10 +919,27 @@ mod imp {
             if !keys::front(hwnd) {
                 return Err("The launcher didn't come to the front, so nothing was typed. Click Launch again.".into());
             }
-            if !keys::select_all_and_type(hwnd, group) {
-                return Err("The launcher lost the front while typing: stopped.".into());
+            // 30 Nov (Tsa saw "ailyLogin"): the launcher takes a moment to put the caret in its
+            // box after coming to the front; wait, focus it again, type, and check what it says
+            // (once more if a letter was lost).
+            for attempt in 0..2 {
+                std::thread::sleep(Duration::from_millis(if attempt == 0 { 450 } else { 300 }));
+                // SAFETY: as above.
+                unsafe {
+                    let _ = target.SetFocus();
+                }
+                std::thread::sleep(Duration::from_millis(150));
+                if !keys::select_all_and_type(hwnd, group) {
+                    return Err("The launcher lost the front while typing: stopped.".into());
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                let typed = value(&target);
+                if typed.is_empty() || same_group(&typed, group) {
+                    break;
+                }
+                log::info!("launch group: the box says \"{typed}\", typing \"{group}\" again");
             }
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(400));
             if !keys::down_enter(hwnd) {
                 return Err("The launcher lost the front before Down + Enter: stopped.".into());
             }

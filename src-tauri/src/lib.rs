@@ -645,6 +645,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::characters_in_space,
             launch::launch_group_in_space,
             launch::launcher_group_names,
+            launch::launcher_logins,
+            launch::launch_character_named,
             pctune::pc_tune_status,
             clientkeys::client_keys_get,
             clientkeys::client_keys_open,
@@ -1089,7 +1091,7 @@ fn new_window_handler(
                     let character: String = url.query_pairs().find(|(k, _)| k == "character").map(|(_, v)| v.chars().take(40).collect()).unwrap_or_default();
                     let (app, me) = (app.clone(), me.clone());
                     std::thread::spawn(move || {
-                        let said = match number.and_then(|n| launch::login_of_account(&app, n)) {
+                        let said = match number.and_then(|n| launch::login_of_account(&app, n)).or_else(|| launch::login_of_character(&app, &character)) {
                             Some(login) if !character.is_empty() => match launchergroup::play_character_now(&login, &character) {
                                 Ok(said) => said,
                                 Err(e) => e,
