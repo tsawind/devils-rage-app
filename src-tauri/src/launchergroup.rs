@@ -497,9 +497,10 @@ mod imp {
                 if tab == "Account Settings" && !skip.contains(&"Launch Settings") {
                     if let Some(lines) = sub_page(&ua, &root, "Launch Settings") {
                         tabs.insert("Launch Settings".into(), serde_json::json!({ "tab": "Launch Settings", "panel": lines }));
-                        if !back_to_profile(&ua, &root) {
-                            log::warn!("launcher survey: couldn't get back from Launch Settings; not reading it on the other accounts");
-                            skip.push("Launch Settings");
+                        // dev.333: the profile page can take a moment to come back (account 8 of 33
+                        // took longer and the rest were skipped): try a few times, and go on anyway.
+                        if !(0..4).any(|_| back_to_profile(&ua, &root)) {
+                            log::warn!("launcher survey: {account}: Select Client Profile didn't come back after Launch Settings");
                         }
                     }
                 }
@@ -508,7 +509,11 @@ mod imp {
         }
         // Manage Launch Groups once, on the last account, as the last step (it may open a screen
         // of its own: it's left open for you to close).
-        let manage = sub_page(&ua, &root, "Manage Launch Groups");
+        // dev.333: that page only explains launch groups; its MANAGE button opens the list.
+        let manage = sub_page(&ua, &root, "Manage Launch Groups").map(|intro| {
+            let list = sub_page(&ua, &root, "Manage").unwrap_or_default();
+            serde_json::json!({ "intro": intro, "manage": list })
+        });
         let report = serde_json::json!({ "manage_launch_groups": manage, "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "accounts": out });
         if let (Some(path), Ok(text)) = (crate::shared::app_config_plain("launcher-survey.json"), serde_json::to_string_pretty(&report)) {
             let _ = std::fs::write(path, text);
