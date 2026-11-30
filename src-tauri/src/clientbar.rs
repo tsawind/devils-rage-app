@@ -1077,6 +1077,23 @@ pub fn clientbar_camera(app: AppHandle, name: String, on: bool) -> Result<String
     })
 }
 
+/// 30 Nov (Tsa: the 👁 should show when it's recording): the clients whose cameras are on, as Share
+/// a camera last said (through the app; Peepshow gets it by the mailbox).
+static CAMERA_ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn set_camera_on(names: Vec<String>) {
+    *CAMERA_ON.lock().unwrap() = names;
+    if !crate::clienttools::on() && crate::clienttools::peepshow_owns() {
+        let names = CAMERA_ON.lock().unwrap().clone();
+        crate::mailbox::send(crate::mailbox::To::Peepshow, serde_json::json!({ "do": "camera-state", "names": names }));
+    }
+}
+
+#[tauri::command]
+pub fn clientbar_camera_on(name: String) -> bool {
+    CAMERA_ON.lock().unwrap().iter().any(|n| *n == name)
+}
+
 /// 30 Nov: Share a camera onto the screen (it runs off-screen when the bar started it).
 #[tauri::command]
 pub fn clientbar_share_show(app: AppHandle) -> Result<String, String> {

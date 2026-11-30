@@ -629,6 +629,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_corner,
             clientbar::clientbar_watch,
             clientbar::clientbar_share_show,
+            clientbar::clientbar_camera_on,
             clientbar::clientbar_info,
             clientbar::clientbar_lock,
             clientbar::clientbar_menu,
@@ -1067,6 +1068,11 @@ fn new_window_handler(
                             scanner::focus_for_character(&app, &character);
                         }
                     }
+                }
+                // 30 Nov: Share a camera says which clients' cameras are on (the bars' 👁).
+                "/camera-state" if from_mapper(&app, &me) => {
+                    let names: Vec<String> = url.query_pairs().filter(|(k, _)| k == "c").map(|(_, v)| v.chars().take(60).collect()).collect();
+                    clientbar::set_camera_on(names);
                 }
                 // 30 Nov: the map's camera asks (on / off, what it watches) go to Share a camera
                 // through the app too, not only over the mapper's messages.

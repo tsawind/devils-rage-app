@@ -22,6 +22,10 @@
   .b.lock.on { color: #ffcf5a; }
   .b.cam { color: var(--purple); }
   .b.watch { color: #4aa3ff; }
+  /* 30 Nov: recording: a white eye with a pulsing red pupil */
+  .b.watch.rec svg path { fill: #fff; stroke: #fff; }
+  .b.watch.rec svg circle { fill: #e01818; stroke: #e01818; animation: pupil 1.4s infinite; }
+  @keyframes pupil { 50% { opacity: .35; } }
   .b.cam.rec { color: #ff4d4d; animation: recblink 1.6s infinite; }
   @keyframes recblink { 50% { opacity: .45; } }
   .it.mode { display: block; text-align: left; cursor: pointer; }
@@ -319,6 +323,9 @@
   invoke("seat_launch_groups").then(seat => {
     for (const a of seat.accounts || []) for (const c of a.characters || []) if (c.name === NAME) charId = c.id;
   }).catch(() => {});
+  // 30 Nov: 👁 turns into a recording eye while this client's cameras are on.
+  const camState = () => invoke("clientbar_camera_on", { name: NAME }).then(on => $("watch").classList.toggle("rec", !!on)).catch(() => {});
+  camState(); setInterval(camState, 3000);
   // 30 Nov: 👁 Watch: the map's "what to watch" list opens just below this button.
   $("watch").addEventListener("click", async () => {
     const r = $("watch").getBoundingClientRect();

@@ -350,6 +350,10 @@ fn peepshow_message(_app: &AppHandle, message: serde_json::Value) {
         "resume_hotkeys" => {
             crate::mainthread::run(|app| crate::launch::resume_cycle_hotkeys(app.clone()));
         }
+        "camera-state" => {
+            let names: Vec<String> = message.get("names").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            crate::clientbar::set_camera_on(names);
+        }
         "open_previews" => {
             crate::mainthread::run(|app| {
                 let _ = crate::previews::open_previews(app.clone());
