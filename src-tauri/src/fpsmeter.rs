@@ -13,6 +13,10 @@ use std::sync::Mutex;
 static WANT: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The last full second's frame rate per window handle.
 static RATES: Mutex<Option<HashMap<isize, f32>>> = Mutex::new(None);
+/// 30 Nov: windows the switch-speed test counts too (clientpower's `watch` replaces WANT each look).
+static ALSO: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// When each counted window last drew a new frame (to within 5 ms).
+static LAST: Mutex<Option<HashMap<isize, std::time::Instant>>> = Mutex::new(None);
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Count these windows (and stop counting any other).
@@ -28,6 +32,24 @@ pub fn watch(handles: &[isize]) {
     }
 }
 
+/// Count these windows as well as clientpower's (the switch-speed test); empty to stop.
+pub fn also(handles: &[isize]) {
+    *ALSO.lock().unwrap() = handles.to_vec();
+    if !handles.is_empty() && !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let _ = std::thread::Builder::new().name("fps-meter".into()).spawn(imp::run);
+    }
+}
+
+/// When this window last drew a new frame (None: not counted).
+pub fn last_frame(handle: isize) -> Option<std::time::Instant> {
+    LAST.lock().unwrap().as_ref().and_then(|l| l.get(&handle).copied())
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn drew(handle: isize, at: std::time::Instant) {
+    LAST.lock().unwrap().get_or_insert_with(HashMap::new).insert(handle, at);
+}
+
 /// Frames per second this window drew over the last second (None: not counted yet).
 pub fn fps(handle: isize) -> Option<f32> {
     RATES.lock().unwrap().as_ref().and_then(|r| r.get(&handle).copied())
@@ -38,7 +60,13 @@ fn publish(rates: HashMap<isize, f32>) {
 }
 
 fn wanted() -> Vec<isize> {
-    WANT.lock().unwrap().clone()
+    let mut want = WANT.lock().unwrap().clone();
+    for h in ALSO.lock().unwrap().iter() {
+        if !want.contains(h) {
+            want.push(*h);
+        }
+    }
+    want
 }
 
 #[cfg(windows)]
@@ -149,10 +177,15 @@ mod imp {
                     idle_since = None;
                 }
             }
-            for c in counters.values_mut() {
+            for (h, c) in counters.iter_mut() {
+                let mut got = false;
                 while let Ok(frame) = c.pool.TryGetNextFrame() {
                     c.frames += 1;
+                    got = true;
                     let _ = frame.Close();
+                }
+                if got {
+                    super::drew(*h, Instant::now());
                 }
             }
         }

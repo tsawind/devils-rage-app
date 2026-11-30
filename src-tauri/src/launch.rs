@@ -1009,6 +1009,18 @@ mod hotkeys {
                 }
             }
         }
+        // 30 Nov: a key per client (Stream Deck / F13–F24): bound as "client:<name>".
+        for ck in crate::clientkeys::load(app) {
+            if !taken.insert(ck.key.to_ascii_uppercase()) {
+                log::warn!("client key {} is already used by a group or another client; {} skipped", ck.key, ck.client);
+                continue;
+            }
+            match Shortcut::from_str(&ck.key) {
+                Ok(shortcut) if gs.register(shortcut).is_ok() => bound.push((shortcut, format!("client:{}", ck.client), true)),
+                Ok(_) => log::warn!("couldn't register client key {} (in use by another app?)", ck.key),
+                Err(_) => log::warn!("client key {} isn't a key we understand", ck.key),
+            }
+        }
         log::info!("cycle hotkeys registered: {}", bound.len());
     }
 
@@ -1016,6 +1028,10 @@ mod hotkeys {
     pub fn fired(app: &AppHandle, shortcut: &Shortcut) {
         let hit = BOUND.lock().unwrap().iter().find(|(s, _, _)| s == shortcut).map(|(_, id, fwd)| (id.clone(), *fwd));
         let Some((group_id, forward)) = hit else { return };
+        if let Some(client) = group_id.strip_prefix("client:") {
+            crate::clientkeys::bring(app, client);
+            return;
+        }
         let group: Option<Group> = all_groups(app).into_iter().find(|g| g.id == group_id);
         let Some(group) = group else { return };
         // Every open client by name, login screens as "Login N" too (28 Nov).

@@ -15,6 +15,7 @@ mod arrange;
 mod audiodetect;
 mod bar;
 mod camrec;
+mod clientkeys;
 mod clientpower;
 mod fpsmeter;
 mod soundcheck;
@@ -621,6 +622,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launchergroup::launch_character,
             launchergroup::launcher_record,
             pctune::pc_tune_status,
+            clientkeys::client_keys_get,
+            clientkeys::client_keys_open,
+            clientkeys::client_keys_set,
+            clientkeys::switch_speed_test,
             pctune::pc_tune_fix,
             clientbar::clientbar_focus_client,
             clientbar::clientbar_open_page,

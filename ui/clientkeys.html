@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fast switching</title>
+<style>
+  :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92; --red:#a8181f; --red-hi:#d6242c; --ok:#7fd67f; --warn:#e8c25a; --bad:#ff6b6b; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; user-select: none; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header .logo { border: 2px solid #ff40aa; border-radius: 8px; padding: 1px 8px; color: #ff40aa; font-weight: 700; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .grow { flex: 1; }
+  button { font: inherit; cursor: pointer; }
+  .back { background: none; border: 0; color: var(--muted); }
+  .back:hover { color: var(--text); }
+  main { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+  .note { color: var(--muted); font-size: 13px; margin: 0; }
+  ol.steps { margin: 4px 0 0; padding-left: 20px; }
+  ol.steps li { margin: 2px 0; }
+  .stats { display: flex; gap: 22px; flex-wrap: wrap; }
+  .stat b { display: block; font-size: 20px; font-weight: 600; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0; }
+  select, input[type=number], input[type=text] { background: #0d0d10; border: 1px solid var(--line); border-radius: 5px; color: var(--text); padding: 3px 6px; font: inherit; }
+  input[type=number] { width: 72px; }
+  input[type=text] { width: 320px; }
+  .btn { border: 1px solid var(--line); border-radius: 7px; background: #121216; color: var(--text); padding: 4px 12px; }
+  .btn:hover { border-color: var(--red-hi); }
+  .btn.on { border-color: #ff40aa; color: #ff40aa; }
+  .btn.ok { border-color: #2f5f2f; } .btn.ok:hover { border-color: var(--ok); }
+  .btn.warn { border-color: #6a5a24; } .btn.warn:hover { border-color: var(--warn); }
+  .btn.bad { border-color: #6a2424; } .btn.bad:hover { border-color: var(--bad); }
+  .quick { display: flex; flex-wrap: wrap; gap: 6px; }
+  .badge { font-size: 12px; border: 1px solid #ff40aa; color: #ff40aa; border-radius: 6px; padding: 0 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+  td { padding: 3px 6px; border-bottom: 1px solid #1d1d22; white-space: nowrap; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
+  .st-front { color: var(--ok); } .st-awake { color: #c9a0ff; } .st-waiting { color: #e8c25a; opacity: .7; } .st-visible { color: #9fd0ff; } .st-previous { color: #9fd0ff; } .st-loading { color: var(--warn); } .st-parked { color: var(--muted); }
+  .s-clean { color: var(--ok); } .s-some { color: var(--warn); } .s-bad { color: var(--bad); }
+  .status { color: var(--muted); font-size: 13px; min-height: 1.4em; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
+  .item { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px 10px; align-items: start; padding: 8px 0; border-bottom: 1px solid #1d1d22; }
+  .item:last-child { border-bottom: 0; }
+  .mark { font-weight: 700; }
+  .mark.ok { color: var(--ok); } .mark.warn { color: var(--warn); } .mark.bad { color: var(--bad); } .mark.ask { color: var(--muted); }
+  .item b { font-weight: 600; }
+  .item p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .gauge { height: 10px; border-radius: 5px; background: #222228; overflow: hidden; margin: 4px 0 2px; }
+  .gauge i { display: block; height: 100%; background: var(--ok); }
+  .key { min-width: 150px; text-align: left; }
+  .key.listen { border-color: #ff40aa; color: #ff40aa; }
+  input.cl { width: 220px; }
+  td.miss { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">DP</span>
+  <h1>Fast switching</h1>
+  <span class="grow"></span>
+  <button class="back" id="home">← Peepshow</button>
+</header>
+<main>
+  <div class="card">
+    <h2>A key for each client</h2>
+    <p class="note">One press brings that one client to the front, like clicking its preview. Good for a Stream Deck button or a pedal: set the button to send F13–F24 or a Ctrl+Alt combo, then record it here. Nothing is typed or clicked in EVE: the key only picks which window is in front (one press, one switch, no macro). Login screens work too ("Login 3"). Keys already used by a hotkey group stay with the group.</p>
+    <table><thead><tr><th>Client</th><th>Key</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+    <datalist id="openNames"></datalist>
+    <div class="row"><button class="btn" id="add">Add a client</button><button class="btn" id="addOpen" title="A row for every open client that has no key yet">Add every open client</button><span class="note" id="msg"></span></div>
+  </div>
+  <div class="card">
+    <h2>Switch speed test</h2>
+    <p class="note">Brings each open character forward in turn (login screens are skipped) and times two things: press → Windows has it in front, and press → the client draws its first new picture. Parked clients are woken first, as the pedal does. Don't touch the mouse or keyboard while it runs.</p>
+    <div class="row">Rounds <input type="number" id="rounds" min="1" max="10" value="2"> Wait between switches <input type="number" id="pause" min="50" max="5000" step="50" value="400"> ms
+      <button class="btn ok" id="run">Run the test</button></div>
+    <div class="row"><b id="sum"></b></div>
+    <table><thead><tr><th>Client</th><th class="n">In front</th><th class="n">First new frame</th></tr></thead><tbody id="res"></tbody></table>
+  </div>
+</main>
+<script>
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  $("home").addEventListener("click", () => { location.href = "peepshow.html"; });
+  let keys = [];
+  let open = [];
+  const say = t => { $("msg").textContent = t; };
+  const save = () => invoke("client_keys_set", { keys }).then(() => say("Saved.")).catch(e => say(String(e)));
+  const MOD_CODES = ["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"];
+  const pretty = v => v ? v.replace(/Key([A-Z])/g, "$1").replace(/Digit(\d)/g, "$1") : "— click, then press —";
+  function record(btn, row) {
+    btn.classList.add("listen");
+    btn.textContent = "press a key… (Esc clears)";
+    invoke("pause_cycle_hotkeys").catch(() => {});
+    const done = () => { window.removeEventListener("keydown", onKey, true); btn.classList.remove("listen"); invoke("resume_cycle_hotkeys").catch(() => {}); render(); save(); };
+    const onKey = e => {
+      e.preventDefault(); e.stopPropagation();
+      if (MOD_CODES.includes(e.code)) return;
+      if (e.code === "Escape") { row.key = ""; done(); return; }
+      const mods = [];
+      if (e.ctrlKey) mods.push("Control");
+      if (e.altKey) mods.push("Alt");
+      if (e.shiftKey) mods.push("Shift");
+      if (e.metaKey) mods.push("Super");
+      const key = [...mods, e.code].join("+");
+      const other = keys.find(k => k !== row && k.key && k.key.toUpperCase() === key.toUpperCase());
+      if (other) { say(pretty(key) + " is " + other.client + "'s key already."); done(); return; }
+      if (!mods.length && !/^(F\d+|Numpad.*|Pause|ScrollLock|Insert|Home|End|PageUp|PageDown)$/.test(e.code)) say("Heads up: " + pretty(key) + " on its own stops that key typing in EVE chat. F13–F24 or a combo is safer.");
+      row.key = key; done();
+    };
+    window.addEventListener("keydown", onKey, true);
+  }
+  function render() {
+    $("openNames").innerHTML = open.map(n => `<option value="${esc(n)}">`).join("");
+    const body = $("rows");
+    body.innerHTML = "";
+    keys.forEach((row, i) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td><input class="cl" list="openNames" value="${esc(row.client)}" placeholder="Character name"> ${open.includes(row.client) ? "" : '<span class="note">not open</span>'}</td><td><button class="btn key">${esc(pretty(row.key))}</button></td><td><button class="btn bad">✕</button></td>`;
+      tr.querySelector("input").addEventListener("change", e => { row.client = e.target.value.trim(); save(); render(); });
+      tr.querySelector(".key").addEventListener("click", e => record(e.currentTarget, row));
+      tr.querySelector(".bad").addEventListener("click", () => { keys.splice(i, 1); save(); render(); });
+      body.append(tr);
+    });
+  }
+  // Rows without a key aren't saved by the app: keep them on the page until they get one.
+  $("add").addEventListener("click", () => { keys.push({ client: "", key: "" }); render(); });
+  $("addOpen").addEventListener("click", () => { open.filter(n => !keys.some(k => k.client === n)).forEach(n => keys.push({ client: n, key: "" })); render(); });
+  Promise.all([invoke("client_keys_get"), invoke("client_keys_open")]).then(([k, o]) => { keys = k; open = o; render(); }).catch(e => say(String(e)));
+  $("run").addEventListener("click", async () => {
+    $("run").disabled = true;
+    $("sum").textContent = "Running… hands off the mouse and keyboard.";
+    $("res").innerHTML = "";
+    try {
+      const out = await invoke("switch_speed_test", { clients: null, rounds: parseInt($("rounds").value, 10) || 2, pauseMs: parseInt($("pause").value, 10) || 400 });
+      const ms = v => v == null ? "—" : Math.round(v) + " ms";
+      $("res").innerHTML = out.map(s => `<tr><td>${esc(s.client)}</td><td class="n${s.front_ms == null ? " miss" : ""}">${ms(s.front_ms)}</td><td class="n">${ms(s.frame_ms)}</td></tr>`).join("");
+      const med = a => { a = a.filter(v => v != null).sort((x, y) => x - y); return a.length ? Math.round(a[a.length >> 1]) + " ms (worst " + Math.round(a[a.length - 1]) + ")" : "—"; };
+      $("sum").textContent = out.length ? `${out.length} switches · in front: ${med(out.map(s => s.front_ms))} · first new frame: ${med(out.map(s => s.frame_ms))}` : "No characters open.";
+    } catch (e) { $("sum").textContent = String(e); }
+    $("run").disabled = false;
+  });
+</script>
+</body>
+</html>
