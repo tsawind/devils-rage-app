@@ -1317,6 +1317,18 @@ fn mapper_map(app: &AppHandle) -> Result<Url, String> {
     }
 }
 
+/// 30 Nov: a small window opened by a bar near a screen's right edge is pulled back onto it.
+fn keep_on_screen(window: &tauri::WebviewWindow) {
+    let (Ok(Some(monitor)), Ok(at), Ok(size)) = (window.current_monitor(), window.outer_position(), window.outer_size()) else { return };
+    let (left, top) = (monitor.position().x, monitor.position().y);
+    let (right, bottom) = (left + monitor.size().width as i32, top + monitor.size().height as i32);
+    let x = at.x.min(right - size.width as i32).max(left);
+    let y = at.y.min(bottom - size.height as i32).max(top);
+    if (x, y) != (at.x, at.y) {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
 /// 30 Nov: the client bar's 👁 Watch: Share a camera starts in the background (if it isn't
 /// running), and the map's small "what to watch" list opens by the bar.
 pub(crate) fn watch_picker(app: &AppHandle, client: &str, x: Option<i32>, y: Option<i32>) -> Result<String, String> {
@@ -1329,6 +1341,7 @@ pub(crate) fn watch_picker(app: &AppHandle, client: &str, x: Option<i32>, y: Opt
         let _ = existing.navigate(url);
         if let (Some(x), Some(y)) = (x, y) {
             let _ = existing.set_position(tauri::PhysicalPosition::new(x, y));
+            keep_on_screen(&existing);
         }
         let _ = existing.show();
         let _ = existing.set_focus();
@@ -1352,6 +1365,7 @@ pub(crate) fn watch_picker(app: &AppHandle, client: &str, x: Option<i32>, y: Opt
             Ok(window) => {
                 if let (Some(x), Some(y)) = (x, y) {
                     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+                    keep_on_screen(&window);
                 }
                 let _ = window.set_focus();
             }

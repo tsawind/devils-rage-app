@@ -296,6 +296,44 @@ pub fn login_of_account(app: &AppHandle, number: u64) -> Option<String> {
     info["accounts"][number.to_string()]["login"].as_str().map(str::to_string)
 }
 
+/// An account's own numbered client profile from the survey (Account Settings → Choose Profile).
+fn own_number(account: &serde_json::Value) -> Option<u32> {
+    account["tabs"]["Account Settings"]["panel"].as_array()?.iter().filter_map(|l| l.as_str()).find(|l| l.starts_with("50003:")).and_then(|l| {
+        let v = l.split("value=").nth(1)?;
+        v.trim_end_matches(']').split(',').next()?.trim().parse::<u32>().ok()
+    })
+}
+
+/// The EVE account number the clients' sign-ins gave for this launcher login.
+fn number_of_login(info: &serde_json::Value, login: &str) -> Option<u64> {
+    info["accounts"].as_object().into_iter().flatten().find(|(_, v)| v["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(login))).and_then(|(k, _)| k.parse::<u64>().ok())
+}
+
+/// 30 Nov: the launcher's launch groups for Your accounts: each row's account (EVE account number
+/// and/or its own profile number) and character (none = at the login screen).
+fn launcher_group_rows(survey: &serde_json::Value, info: &serde_json::Value) -> Vec<serde_json::Value> {
+    let numbers: std::collections::HashMap<String, u32> = survey["accounts"].as_array().into_iter().flatten().filter_map(|a| Some((a["account"].as_str()?.to_lowercase(), own_number(a)?))).collect();
+    survey["manage_launch_groups"]["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let name = g["name"].as_str()?;
+            let rows: Vec<serde_json::Value> = g["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| {
+                    let login = m["account"].as_str()?;
+                    let character = m["character"].as_str().filter(|c| !c.is_empty() && *c != "Character");
+                    Some(serde_json::json!({ "launcher_user_id": number_of_login(info, login), "number": numbers.get(&login.to_lowercase()), "character": character }))
+                })
+                .collect();
+            Some(serde_json::json!({ "name": name, "rows": rows }))
+        })
+        .collect()
+}
+
 /// 30 Nov: Omega end date and PLEX of each account from the launcher survey, as SeAT takes them.
 fn launcher_status_rows(survey: &serde_json::Value, info: &serde_json::Value) -> Vec<serde_json::Value> {
     let after = |panel: &serde_json::Value, label: &str| -> Option<String> {
@@ -306,8 +344,11 @@ fn launcher_status_rows(survey: &serde_json::Value, info: &serde_json::Value) ->
     let mut out = Vec::new();
     for account in survey["accounts"].as_array().into_iter().flatten() {
         let Some(login) = account["account"].as_str() else { continue };
-        let number = info["accounts"].as_object().into_iter().flatten().find(|(_, v)| v["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(login))).and_then(|(k, _)| k.parse::<u64>().ok());
-        let Some(number) = number else { continue };
+        let number = number_of_login(info, login);
+        let own = own_number(account);
+        if number.is_none() && own.is_none() {
+            continue;
+        }
         let clone = account["tabs"]["Clone State"]["tab"].as_str().unwrap_or_default().to_lowercase();
         if !clone.contains("omega") && !clone.contains("alpha") {
             continue;
@@ -315,7 +356,7 @@ fn launcher_status_rows(survey: &serde_json::Value, info: &serde_json::Value) ->
         let alpha = clone.contains("alpha");
         let until = after(&account["tabs"]["Clone State"]["panel"], "EXPIRES ON").filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-');
         let plex = after(&account["tabs"]["PLEX"]["panel"], "PLEX BALANCE").and_then(|p| p.replace([',', '.', ' '], "").parse::<u64>().ok());
-        out.push(serde_json::json!({ "launcher_user_id": number, "alpha": alpha, "omega_until": if alpha { None } else { until }, "plex": plex }));
+        out.push(serde_json::json!({ "launcher_user_id": number, "number": own, "alpha": alpha, "omega_until": if alpha { None } else { until }, "plex": plex }));
     }
     out
 }
@@ -335,6 +376,7 @@ pub fn follow_launcher_survey(app: AppHandle) {
             let survey: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let rows = launcher_status_rows(&survey, &info);
+            let groups = launcher_group_rows(&survey, &info);
             sent = Some(stamp);
             if rows.is_empty() {
                 continue;
@@ -356,6 +398,31 @@ pub fn follow_launcher_survey(app: AppHandle) {
                     Ok(r) if r.status().is_success() => log::info!("launcher survey: Omega dates and PLEX sent to Your accounts ({})", r.text().await.unwrap_or_default()),
                     Ok(r) => log::info!("launcher survey: SeAT didn't take the Omega dates / PLEX ({})", r.status()),
                     Err(e) => log::info!("launcher survey: couldn't send the Omega dates / PLEX ({e})"),
+                }
+                // 30 Nov: the launcher's launch groups become your own groups in Your accounts.
+                if groups.is_empty() {
+                    return;
+                }
+                let Ok((cookies, Some(xsrf))) = seat_session(&app) else { return };
+                let sent = crate::http_client()
+                    .post(format!("{}/devilsrage/accounts/launcher-groups", crate::SEAT_URL))
+                    .header("Accept", "application/json")
+                    .header("Cookie", cookies)
+                    .header("X-XSRF-TOKEN", xsrf)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .json(&serde_json::json!({ "groups": groups }))
+                    .timeout(std::time::Duration::from_secs(30))
+                    .send()
+                    .await;
+                match sent {
+                    Ok(r) if r.status().is_success() => {
+                        log::info!("launcher survey: launch groups copied to Your accounts ({})", r.text().await.unwrap_or_default());
+                        if let Ok(data) = fetch_seat(&app).await {
+                            let _ = store_seat(&app, &data);
+                        }
+                    }
+                    Ok(r) => log::info!("launcher survey: SeAT didn't take the launch groups ({}: {})", r.status(), r.text().await.unwrap_or_default().chars().take(300).collect::<String>()),
+                    Err(e) => log::info!("launcher survey: couldn't send the launch groups ({e})"),
                 }
             });
         }
@@ -1250,6 +1317,25 @@ mod survey_tests {
         assert_eq!(rows[0]["plex"], 1025);
         assert_eq!(rows[1]["alpha"], true);
         assert!(rows[1]["omega_until"].is_null());
+    }
+
+    #[test]
+    fn launch_groups_from_the_survey() {
+        let survey = serde_json::json!({
+            "accounts": [{ "account": "tsawind13", "tabs": { "Account Settings": { "panel": ["50020:Choose Profile", "50003:[value=13]", "50004:Default[value=13]"] } } }],
+            "manage_launch_groups": { "groups": [{ "name": "Daisy", "members": [
+                { "account": "Tsawind2", "character": "Darkness Holder", "profile": "2" },
+                { "account": "tsawind13", "character": "", "profile": "13" }
+            ] }] }
+        });
+        let info = serde_json::json!({ "accounts": { "10979282": { "login": "Tsawind2" } } });
+        let groups = super::launcher_group_rows(&survey, &info);
+        assert_eq!(groups[0]["name"], "Daisy");
+        assert_eq!(groups[0]["rows"][0]["launcher_user_id"], 10979282);
+        assert_eq!(groups[0]["rows"][0]["character"], "Darkness Holder");
+        assert!(groups[0]["rows"][1]["launcher_user_id"].is_null());
+        assert_eq!(groups[0]["rows"][1]["number"], 13);
+        assert!(groups[0]["rows"][1]["character"].is_null());
     }
 }
 
