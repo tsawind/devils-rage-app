@@ -419,6 +419,22 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         clienttools::show_running_app();
         return;
     }
+    // 30 Nov (Tsa: "we need to fix the streaming local, it still shows relay"; "I don't want that
+    // popup"): every WebView2 window of the Devils app gets the same extra switches, set before
+    // the first one starts:
+    // - WebRtcHideLocalIpsWithMdns off: your own camera window to window on this PC used
+    //   "x.local" addresses that never resolved, so it always fell back to the relay;
+    // - no occlusion / background throttling: Share a camera keeps running (timers, frames,
+    //   recordings) when it's off-screen or behind other windows.
+    // Tauri's own switches (msWebOOUI, msPdfOOUI, msSmartScreenProtection) are kept in the list.
+    #[cfg(windows)]
+    if !tools && std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling \
+             --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows",
+        );
+    }
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .manage(planetscan::Engine::default())
@@ -611,6 +627,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             incognito::incognito_hide,
             clientbar::clientbar_set,
             clientbar::clientbar_corner,
+            clientbar::clientbar_watch,
             clientbar::clientbar_info,
             clientbar::clientbar_lock,
             clientbar::clientbar_menu,
@@ -1019,7 +1036,7 @@ fn new_window_handler(
                 }
                 // Cameras: the share page / wall's own Close button (its window goes, even if the
                 // page is too busy to close itself).
-                "/close-window" if me == "cameras" || me == "camwall" => {
+                "/close-window" if me == "cameras" || me == "camwall" || me == "watchpick" => {
                     if let Some(window) = app.get_webview_window(&me) {
                         log::info!("closing the {me} window (its Close button)");
                         let _ = window.destroy();
@@ -1286,35 +1303,114 @@ pub(crate) fn camera_share(app: &AppHandle) -> Result<bool, String> {
     };
     let url = mapper.join(&format!("/maps/{slug}/cameras/share")).map_err(|e| e.to_string())?;
     let marker = APP_MARKER.get().cloned().unwrap_or_default();
-    open_camera_window(app, &marker, url);
+    open_camera_window_at(app, &marker, url, true);
     Ok(false)
+}
+
+/// The map's slug when the app's mapper view is on a map.
+fn mapper_map(app: &AppHandle) -> Result<Url, String> {
+    let mapper = app.get_webview(MAPPER_VIEW).and_then(|v| v.url().ok()).ok_or("the mapper isn't open")?;
+    let parts: Vec<&str> = mapper.path().trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["maps", slug, ..] if from_mapper(app, MAPPER_VIEW) => mapper.join(&format!("/maps/{slug}/")).map_err(|e| e.to_string()),
+        _ => Err("Open your map in the app first, then try again.".into()),
+    }
+}
+
+/// 30 Nov: the client bar's 👁 Watch: Share a camera starts in the background (if it isn't
+/// running), and the map's small "what to watch" list opens by the bar.
+pub(crate) fn watch_picker(app: &AppHandle, client: &str, x: Option<i32>, y: Option<i32>) -> Result<String, String> {
+    let base = mapper_map(app)?;
+    let _ = camera_share(app)?;
+    let mut url = base.join("cameras/watch").map_err(|e| e.to_string())?;
+    url.query_pairs_mut().append_pair("client", client);
+    let marker = APP_MARKER.get().cloned().unwrap_or_default();
+    if let Some(existing) = app.get_webview_window("watchpick") {
+        let _ = existing.navigate(url);
+        if let (Some(x), Some(y)) = (x, y) {
+            let _ = existing.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok("Pick what to watch.".into());
+    }
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut builder = WebviewWindowBuilder::new(&app2, "watchpick", WebviewUrl::External(url))
+            .disable_drag_drop_handler()
+            .title("Devil's Rage · watch")
+            .inner_size(360.0, 480.0)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .initialization_script(marker.clone())
+            .on_new_window(new_window_handler(app2.clone(), marker, "watchpick".to_string()));
+        if let (Some(x), Some(y)) = (x, y) {
+            builder = builder.position(x as f64, y as f64);
+        }
+        match builder.build() {
+            Ok(window) => {
+                if let (Some(x), Some(y)) = (x, y) {
+                    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+                }
+                let _ = window.set_focus();
+            }
+            Err(err) => log::warn!("couldn't open the watch list: {err}"),
+        }
+    });
+    Ok("Pick what to watch.".into())
 }
 
 /// Cameras: opens (or brings up) the cameras / camera wall window. Built off the page's own
 /// event (like `go`), so a page waiting on the answer never holds it up.
 fn open_camera_window(app: &AppHandle, marker: &str, url: Url) {
+    open_camera_window_at(app, marker, url, false);
+}
+
+/// Where Share a camera waits when it runs in the background (off every screen; it keeps
+/// working there, see the WebView2 switches in `run`).
+const OFF_SCREEN: f64 = -32000.0;
+
+/// 30 Nov: `background`: Share a camera opens off-screen (the client bar's camera / watch buttons
+/// run it; Tsa: "I don't want to have that popup"). Opened from the map, it comes on screen.
+pub(crate) fn open_camera_window_at(app: &AppHandle, marker: &str, url: Url, background: bool) {
     let Some(label) = camera_window(&url) else { return };
     if let Some(existing) = app.get_webview_window(label) {
-        let _ = existing.navigate(url);
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
+        if existing.url().ok().map(|u| u.path().to_string()) != Some(url.path().to_string()) || label == "watchpick" {
+            let _ = existing.navigate(url);
+        }
+        if !background {
+            if existing.outer_position().is_ok_and(|p| p.x <= OFF_SCREEN as i32 + 100) {
+                let _ = existing.center();
+            }
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_focus();
+        }
         return;
     }
     log::info!("opening the {label} window ({})", url.path());
     let app = app.clone();
     let marker = marker.to_string();
     tauri::async_runtime::spawn(async move {
-        let built = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
+        let mut builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
             .disable_drag_drop_handler()
-            .title(if label == "cameras" { "Devil's Rage · share a camera" } else { "Devil's Rage · camera wall" })
+            .title(match label {
+                "cameras" => "Devil's Rage · share a camera",
+                "watchpick" => "Devil's Rage · watch",
+                _ => "Devil's Rage · camera wall",
+            })
             .inner_size(1360.0, 860.0)
             .initialization_script(marker.clone())
-            .on_new_window(new_window_handler(app.clone(), marker, label.to_string()))
-            .build();
-        match built {
+            .on_new_window(new_window_handler(app.clone(), marker, label.to_string()));
+        if background {
+            builder = builder.position(OFF_SCREEN, OFF_SCREEN).focused(false).skip_taskbar(true);
+        }
+        match builder.build() {
             Ok(window) => {
-                let _ = window.set_focus();
+                if !background {
+                    let _ = window.set_focus();
+                }
             }
             Err(err) => log::warn!("couldn't open the {label} window: {err}"),
         }
@@ -1330,6 +1426,7 @@ fn camera_window(url: &Url) -> Option<&'static str> {
     let parts: Vec<&str> = url.path().trim_matches('/').split('/').collect();
     match parts.as_slice() {
         ["maps", _, "cameras", "share"] => Some("cameras"),
+        ["maps", _, "cameras", "watch"] => Some("watchpick"),
         ["maps", _, "cameras"] => Some("camwall"),
         _ => None,
     }

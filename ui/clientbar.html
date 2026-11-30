@@ -21,6 +21,7 @@
   .b.drag.off { cursor: not-allowed; opacity: .35; }
   .b.lock.on { color: #ffcf5a; }
   .b.cam { color: var(--purple); }
+  .b.watch { color: #4aa3ff; }
   .b.cam.rec { color: #ff4d4d; animation: recblink 1.6s infinite; }
   @keyframes recblink { 50% { opacity: .45; } }
   .it.mode { display: block; text-align: left; cursor: pointer; }
@@ -128,6 +129,8 @@
     <svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg></button>
   <button class="b cam" id="cam" data-btn="camera" title="Camera (mapper surveillance) and recordings for this client">
     <svg viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="13" height="11" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></svg></button>
+  <button class="b watch" id="watch" data-btn="camera" title="Watch: pick a hole, a structure or a hostile fleet for this client to watch (camera, recording and the map's Watching, all at once)">
+    <svg viewBox="0 0 24 24"><path d="M1.5 12s4-7 10.5-7 10.5 7 10.5 7-4 7-10.5 7S1.5 12 1.5 12z"/><circle cx="12" cy="12" r="3.2"/></svg></button>
   <button class="b" id="pop" data-btn="popout" title="Pop out (on top of EVE): the mapper's scanner for this character">
     <svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><rect x="11.5" y="11" width="8" height="6" rx="1"/></svg></button>
   <span class="gap"></span>
@@ -316,6 +319,13 @@
   invoke("seat_launch_groups").then(seat => {
     for (const a of seat.accounts || []) for (const c of a.characters || []) if (c.name === NAME) charId = c.id;
   }).catch(() => {});
+  // 30 Nov: 👁 Watch: the map's "what to watch" list opens just below this button.
+  $("watch").addEventListener("click", async () => {
+    const r = $("watch").getBoundingClientRect();
+    const k = window.devicePixelRatio || 1;
+    const x = Math.round((window.screenX + r.left) * k), y = Math.round((window.screenY + r.bottom + 4) * k);
+    try { $("watch").title = await invoke("clientbar_watch", { name: NAME, x, y }); } catch (e) { $("watch").title = String(e); }
+  });
   $("pop").addEventListener("click", async () => {
     if (!charId) { $("pop").title = "This character isn't in SeAT, so the mapper can't pop it out"; return; }
     try { $("pop").title = await invoke("clientbar_popout", { id: Number(charId), name: NAME }); } catch (e) { $("pop").title = String(e); }

@@ -78,7 +78,8 @@ fn default_buttons() -> Vec<String> {
 
 /// The small bar's width for the buttons shown (logical px): ⋮⋮, ›, ⚙, the buttons, gaps, padding.
 pub fn bar_width(buttons: &[String]) -> f64 {
-    let each: f64 = buttons.iter().map(|b| if b == "move" { 46.0 } else { 30.0 }).sum();
+    // 30 Nov: "camera" is two buttons now (📹 and 👁 Watch).
+    let each: f64 = buttons.iter().map(|b| match b.as_str() { "move" => 46.0, "camera" => 60.0, _ => 30.0 }).sum();
     12.0 + 16.0 + 20.0 + 30.0 + each + 2.0 * (buttons.len() as f64 + 3.0)
 }
 
@@ -1049,17 +1050,44 @@ pub fn clientbar_camera(app: AppHandle, name: String, on: bool) -> Result<String
     if !crate::incognito::is_public_name(&name) {
         return Err(format!("{name} is incognito (not on your SeAT accounts or mapper login), so it isn't shared with the mapper's cameras."));
     }
+    let detail = serde_json::json!({ "client": name, "on": on });
     if !crate::camera_share(&app)? {
-        return Ok("Opening Share a camera… press again once it has loaded.".into());
+        // 30 Nov: Share a camera now starts in the background; tell it once it has loaded.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            for wait in [8, 8] {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                let detail = detail.clone();
+                crate::mainthread::run(move |app| {
+                    if let Some(view) = app.get_webview("cameras") {
+                        let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:camera', {{ detail: {detail} }}));"));
+                    }
+                });
+            }
+            let _ = app;
+        });
+        return Ok(format!("Starting Share a camera in the background; {name}'s camera follows in a few seconds."));
     }
     let view = app.get_webview("cameras").ok_or("Share a camera closed")?;
-    let detail = serde_json::json!({ "client": name, "on": on });
     view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:camera', {{ detail: {detail} }}));")).map_err(|e| e.to_string())?;
     Ok(if on {
         format!("Asked Share a camera to turn on {name}'s cameras. If nothing starts, share {name}'s EVE window there once.")
     } else {
         format!("Asked Share a camera to turn off {name}'s cameras.")
     })
+}
+
+/// 30 Nov: the bar's 👁 Watch: what should this client watch (a hole, a structure, the system, a
+/// hostile fleet)? The map's small list opens at (x, y), by the bar.
+#[tauri::command]
+pub fn clientbar_watch(app: AppHandle, name: String, x: Option<i32>, y: Option<i32>) -> Result<String, String> {
+    if crate::clienttools::on() {
+        return ask_app(serde_json::json!({ "do": "watch", "name": name, "x": x, "y": y }), "cameras");
+    }
+    if !crate::incognito::is_public_name(&name) {
+        return Err(format!("{name} is incognito (not on your SeAT accounts or mapper login), so it isn't shared with the mapper's cameras."));
+    }
+    crate::watch_picker(&app, &name, x, y)
 }
 
 #[tauri::command]

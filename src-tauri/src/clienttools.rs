@@ -295,6 +295,16 @@ pub fn app_message(_app: &AppHandle, message: serde_json::Value) {
                 }
             });
         }
+        "watch" => {
+            let name = text("name");
+            let at = |k: &str| message.get(k).and_then(serde_json::Value::as_i64).map(|v| v as i32);
+            let (x, y) = (at("x"), at("y"));
+            crate::mainthread::run(move |app| {
+                if let Err(err) = crate::clientbar::clientbar_watch(app.clone(), name, x, y) {
+                    log::warn!("watch from Peepshow: {err}");
+                }
+            });
+        }
         "popout" => {
             let (name, id) = (text("name"), message.get("id").and_then(serde_json::Value::as_i64).unwrap_or(0));
             crate::mainthread::run(move |app| {
