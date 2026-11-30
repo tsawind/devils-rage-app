@@ -32,6 +32,46 @@ pub async fn launch_account(account: String) -> Result<String, String> {
 /// character with the launcher's Quick launch: open its account's row, then press and hold the
 /// mouse on the character's portrait, as Tsa does by hand. The mouse is only pressed while the
 /// launcher is the window in front and nothing covers that spot; it's put back where it was.
+/// 30 Nov (Home): start one account, or one of its characters, with a chosen client profile:
+/// the launcher's profile for that account is set, the client starts, and after 12 s the
+/// account goes back to the profile it had (so its next normal launch is as before).
+#[tauri::command]
+pub async fn launch_with_profile(account: String, character: Option<String>, profile: Option<String>) -> Result<String, String> {
+    let (account, character, profile) = (account.trim().to_string(), character.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()), profile.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()));
+    tauri::async_runtime::spawn_blocking(move || {
+        let before = match &profile {
+            Some(p) => Some(imp::set_profile(&account, p)?),
+            None => None,
+        };
+        let started = match &character {
+            Some(c) => imp::play_character(&account, c),
+            None => imp::play_account(&account),
+        };
+        if let (Some(before), Some(p)) = (before, &profile) {
+            if !before.is_empty() && !before.eq_ignore_ascii_case(p) {
+                let account = account.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(12));
+                    // SAFETY: COM for this helper thread (the launcher is read through it).
+                    match imp::set_profile(&account, &before) {
+                        Ok(_) => log::info!("launcher: {account} is back on profile {before}"),
+                        Err(e) => log::warn!("launcher: couldn't put {account} back on profile {before}: {e}"),
+                    }
+                });
+            }
+        }
+        started
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 30 Nov: make a launch group in the launcher (if `create`) and add these rows (account,
+/// character or "" for the login screen, client profile) by typing into its empty last row.
+pub fn add_group_rows(group: &str, create: bool, rows: &[(String, String, String)]) -> Result<String, String> {
+    imp::add_group_rows(group, create, rows)
+}
+
 /// For the PI page's Log in tab (lib.rs): the same, from a thread of the caller's.
 pub fn play_character_now(account: &str, character: &str) -> Result<String, String> {
     imp::play_character(account.trim(), character.trim())
@@ -880,6 +920,179 @@ mod imp {
         Ok(format!("Starting \"{account}\"."))
     }
 
+    /// Open the launcher's Manage screen (Account Settings → Manage Launch Groups → MANAGE) unless
+    /// it's open; true when its CREATE button shows.
+    fn open_manage(ua: &IUIAutomation, root: &IUIAutomationElement) -> bool {
+        let has_create = || scan(ua, root).iter().any(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == "CREATE");
+        if has_create() {
+            return true;
+        }
+        let _ = press_tab(ua, root, "Account Settings");
+        let _ = sub_page(ua, root, "Manage Launch Groups");
+        if let Some(b) = scan(ua, root).iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("manage")) {
+            let _ = press(&b.el);
+        }
+        (0..20).any(|_| {
+            std::thread::sleep(Duration::from_millis(300));
+            has_create()
+        })
+    }
+
+    /// Type `text` into a launcher box that suggests as you type (focus, type, Down + Enter) and
+    /// read it back. `find` finds the box again after each step (the screen redraws).
+    fn type_pick(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, find: &dyn Fn(&[Node]) -> Option<usize>, text: &str, pick: bool) -> Result<(), String> {
+        for attempt in 0..2 {
+            let nodes = scan(ua, root);
+            let i = find(&nodes).ok_or("Lost the box to type into.")?;
+            // SAFETY: as above.
+            unsafe {
+                let _ = nodes[i].el.SetFocus();
+            }
+            std::thread::sleep(Duration::from_millis(if attempt == 0 { 350 } else { 250 }));
+            if !keys::select_all_and_type(hwnd, text) {
+                return Err("The launcher lost the front while typing: stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            if pick && !keys::down_enter(hwnd) {
+                return Err("The launcher lost the front: stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(900));
+            let now = scan(ua, root);
+            if find(&now).map(|i| value(&now[i].el)).is_some_and(|v| same_group(&v, text)) {
+                return Ok(());
+            }
+        }
+        Err(format!("The launcher didn't take \"{text}\"."))
+    }
+
+    pub fn add_group_rows(group: &str, create: bool, rows: &[(String, String, String)]) -> Result<String, String> {
+        let (hwnd, ua, root) = connect()?;
+        if !open_manage(&ua, &root) {
+            return Err("Couldn't open the launcher's Manage launch groups screen (open an account's row in the launcher first).".into());
+        }
+        if !keys::front(hwnd) {
+            return Err("The launcher didn't come to the front, so nothing was typed.".into());
+        }
+        let group_button = |nodes: &[Node]| nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && same_group(&n.name, group) && pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId).is_some());
+        if create && group_button(&scan(&ua, &root)).is_none() {
+            let add_box = |nodes: &[Node]| nodes.iter().position(|n| n.kind == UIA_EditControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("add launch group"));
+            type_pick(hwnd, &ua, &root, &add_box, group, false)?;
+            let nodes = scan(&ua, &root);
+            let create_button = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == "CREATE").ok_or("No CREATE button.")?;
+            let _ = press(&create_button.el);
+            std::thread::sleep(Duration::from_millis(1500));
+            if group_button(&scan(&ua, &root)).is_none() {
+                return Err(format!("Pressed CREATE but \"{group}\" didn't appear."));
+            }
+            log::info!("launcher: made launch group \"{group}\"");
+        }
+        // Open the group (its rows show below its button).
+        {
+            let nodes = scan(&ua, &root);
+            let i = group_button(&nodes).ok_or(format!("The launcher has no group \"{group}\"."))?;
+            if let Some(ec) = pattern::<IUIAutomationExpandCollapsePattern>(&nodes[i].el, UIA_ExpandCollapsePatternId) {
+                // SAFETY: as above.
+                if unsafe { ec.CurrentExpandCollapseState() }.is_ok_and(|s| s.0 == 0) {
+                    let _ = unsafe { ec.Expand() };
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2500));
+        }
+        // The group's boxes: from its button to the next group's.
+        let boxes = |nodes: &[Node], label: &str| -> Vec<usize> {
+            let Some(start) = group_button(nodes) else { return Vec::new() };
+            let end = nodes[start + 1..]
+                .iter()
+                .position(|n| n.kind == UIA_ButtonControlTypeId.0 && pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId).is_some() && !n.name.trim().is_empty())
+                .map_or(nodes.len(), |i| start + 1 + i);
+            (start + 1..end).filter(|&i| nodes[i].kind == UIA_EditControlTypeId.0 && nodes[i].name.trim().eq_ignore_ascii_case(label)).collect()
+        };
+        let mut added = 0;
+        for (account, character, profile) in rows {
+            // The empty row at the end: its User account box is the last one.
+            let last_of = |label: &'static str| move |nodes: &[Node]| -> Option<usize> { boxes(nodes, label).last().copied() };
+            type_pick(hwnd, &ua, &root, &last_of("User account"), account, true).map_err(|e| format!("{account}: {e} ({added} rows added)"))?;
+            // The row just filled: its account's User account box (the last one with it).
+            let row_box = |label: &'static str| {
+                move |nodes: &[Node]| -> Option<usize> {
+                    let users = boxes(nodes, "User account");
+                    let row = users.iter().rposition(|&i| same_group(&value(&nodes[i].el), account))?;
+                    boxes(nodes, label).get(row).copied()
+                }
+            };
+            if !character.is_empty() {
+                type_pick(hwnd, &ua, &root, &row_box("Character"), character, true).map_err(|e| format!("{account} / {character}: {e} ({added} rows added)"))?;
+            }
+            if !profile.is_empty() {
+                type_pick(hwnd, &ua, &root, &row_box("Client profile"), profile, true).map_err(|e| format!("{account} profile {profile}: {e} ({added} rows added)"))?;
+            }
+            added += 1;
+            log::info!("launcher: {group} + {account} / {} / {profile}", if character.is_empty() { "login screen" } else { character });
+        }
+        close_manage(hwnd, &ua, &root);
+        Ok(format!("Added {added} row(s) to \"{group}\" in the launcher.{}", if create { " (made the group first)" } else { "" }))
+    }
+
+    /// 30 Nov: press one of the right panel's tabs ("EVE Online", "Account Settings"…).
+    fn press_tab(ua: &IUIAutomation, root: &IUIAutomationElement, tab: &str) -> bool {
+        let nodes = scan(ua, root);
+        let launch = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch")).unwrap_or(0);
+        let Some(button) = nodes[launch..].iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().to_lowercase().starts_with(&tab.to_lowercase())) else { return false };
+        let pressed = press(&button.el);
+        std::thread::sleep(Duration::from_millis(700));
+        pressed
+    }
+
+    /// 30 Nov (Tsa: "a profile dropdown"): set an account's client profile in the launcher
+    /// (Account Settings → Select Client Profile → Choose Profile: typed in, Down + Enter, read
+    /// back), then back to its EVE Online tab. Returns the profile it had before.
+    pub fn set_profile(account: &str, profile: &str) -> Result<String, String> {
+        let (hwnd, ua, root) = connect()?;
+        open_row(&ua, &root, account)?;
+        if !press_tab(&ua, &root, "Account Settings") {
+            return Err("Couldn't open the launcher's Account Settings.".into());
+        }
+        let _ = sub_page(&ua, &root, "Select Client Profile");
+        std::thread::sleep(Duration::from_millis(300));
+        let nodes = scan(&ua, &root);
+        let at = nodes.iter().position(|n| n.name.trim().eq_ignore_ascii_case("choose profile")).ok_or("The launcher shows no Choose Profile box.")?;
+        let edit = nodes[at..].iter().find(|n| n.kind == UIA_EditControlTypeId.0).ok_or("The launcher shows no Choose Profile box.")?;
+        let before = value(&edit.el);
+        if same_group(&before, profile) {
+            let _ = press_tab(&ua, &root, "EVE Online");
+            return Ok(before);
+        }
+        if !keys::front(hwnd) {
+            return Err("The launcher didn't come to the front, so nothing was typed.".into());
+        }
+        for attempt in 0..2 {
+            std::thread::sleep(Duration::from_millis(if attempt == 0 { 450 } else { 300 }));
+            // SAFETY: as above.
+            unsafe {
+                let _ = edit.el.SetFocus();
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            if !keys::select_all_and_type(hwnd, profile) {
+                return Err("The launcher lost the front while typing: stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            if !keys::down_enter(hwnd) {
+                return Err("The launcher lost the front before Down + Enter: stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(600));
+            let now = scan(&ua, &root);
+            let shown = now.iter().position(|n| n.name.trim().eq_ignore_ascii_case("choose profile")).and_then(|i| now[i..].iter().find(|n| n.kind == UIA_EditControlTypeId.0)).map(|n| value(&n.el)).unwrap_or_default();
+            if same_group(&shown, profile) {
+                log::info!("launcher: {account}'s client profile {before} → {profile}");
+                let _ = press_tab(&ua, &root, "EVE Online");
+                return Ok(before);
+            }
+            log::info!("launcher: {account}'s profile box says \"{shown}\" after typing \"{profile}\"");
+        }
+        let _ = press_tab(&ua, &root, "EVE Online");
+        Err(format!("The launcher didn't take profile \"{profile}\" for {account} (is there a profile with that name?)."))
+    }
+
     pub fn launch(group: &str) -> Result<String, String> {
         let hwnd = launcher_window().ok_or("Open the EVE launcher (signed in) first.")?;
         // SAFETY: COM set up for this worker thread; the automation object is released when dropped.
@@ -981,6 +1194,12 @@ mod imp {
         Err("Only on Windows.".into())
     }
     pub fn survey() -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn set_profile(_account: &str, _profile: &str) -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn add_group_rows(_group: &str, _create: bool, _rows: &[(String, String, String)]) -> Result<String, String> {
         Err("Only on Windows.".into())
     }
     pub fn learn_dropdown() -> Result<String, String> {

@@ -34,6 +34,7 @@
   .quickLaunch button, .quickLaunch select { font: inherit; font-size: 13px; background: #16161a; color: #e6e6ea; border: 1px solid #2c2c33; border-radius: 8px; padding: 5px 12px; cursor: pointer; }
   .quickLaunch button.red { border-color: #a8181f; background: #1c0d0e; color: #f3c6c6; }
   .quickLaunch button.red:hover { border-color: #d6242c; }
+  .quickLaunch select { color-scheme: dark; }
   .quickLaunch .ql-break { flex-basis: 100%; height: 0; }
   .quickLaunch input { font: inherit; font-size: 13px; background: #16161a; color: #e6e6ea; border: 1px solid #2c2c33; border-radius: 8px; padding: 5px 10px; }
   .quickLaunch .ql-say { color: #8a8a92; font-size: 12px; flex-basis: 100%; text-align: center; min-height: 1.2em; }
@@ -124,11 +125,10 @@
     <button class="ql red" id="qlGo">🚀 Launch</button>
     <span class="ql-break"></span>
     <span class="ql-label">One</span>
-    <input id="qlChar" list="qlChars" placeholder="Character" style="width:12em">
-    <datalist id="qlChars"></datalist>
-    <button class="red" id="qlCharGo" title="Log this character straight in (the launcher's Quick launch on its account)">▶ Character</button>
-    <select id="qlAcct"><option value="">Account…</option></select>
-    <button class="red" id="qlAcctGo" title="Start this account with its own client profile (PLAY NOW)">▶ Account</button>
+    <select id="qlAcct"><option value="">Every account…</option></select>
+    <select id="qlChar"><option value="">Character…</option></select>
+    <select id="qlProf" title="Client profile: its own unless you pick another (the account goes back to its own after the client starts)"><option value="">Its own profile</option></select>
+    <button class="red" id="qlOneGo" title="Start this character (Quick launch), or the account at character select when no character is picked">▶ Launch</button>
     <span class="ql-say" id="qlSay"></span>
   </div>
   <div class="sites hubs">
@@ -274,24 +274,40 @@
     const all = document.getElementById("qlAll");
     for (const name of names) { const o = document.createElement("option"); o.value = name; o.textContent = name; all.append(o); }
     document.getElementById("qlGo").addEventListener("click", () => go(all.value));
-    // One character or one account.
-    const seat = await invoke("seat_launch_groups").catch(() => ({ accounts: [] }));
-    const chars = document.getElementById("qlChars");
-    for (const a of seat.accounts || []) for (const c of a.characters || []) { const o = document.createElement("option"); o.value = c.name; chars.append(o); }
-    const acct = document.getElementById("qlAcct");
-    for (const login of await invoke("launcher_logins").catch(() => [])) { const o = document.createElement("option"); o.value = login; o.textContent = login; acct.append(o); }
-    document.getElementById("qlCharGo").addEventListener("click", async () => {
-      const name = document.getElementById("qlChar").value.trim();
-      if (!name) return;
-      const away = await invoke("characters_in_space", { names: [name] }).catch(() => []);
-      if (away.length && !confirm(name + " is IN SPACE" + (away[0][1] ? " in " + away[0][1] : "") + " (SeAT's last ESI location). Log it in anyway?")) return;
-      say("Logging in " + name + "… (hands off the mouse for 2 seconds)");
-      try { say(await invoke("launch_character_named", { character: name })); } catch (e) { say(String(e)); }
-    });
-    document.getElementById("qlAcctGo").addEventListener("click", async () => {
-      if (!acct.value) return;
-      say("Starting " + acct.value + "…");
-      try { say(await invoke("launch_account", { account: acct.value })); } catch (e) { say(String(e)); }
+    // 30 Nov: one account / character, with its own or another client profile.
+    const board = await invoke("launcher_board").catch(() => ({ accounts: [], profiles: [] }));
+    const acct = document.getElementById("qlAcct"), charSel = document.getElementById("qlChar"), prof = document.getElementById("qlProf");
+    for (const a of board.accounts) { const o = document.createElement("option"); o.value = a.login; o.textContent = a.login + (a.profile ? " · " + a.profile : ""); acct.append(o); }
+    for (const p of board.profiles) { const o = document.createElement("option"); o.value = p; o.textContent = "Profile " + p; prof.append(o); }
+    const fillChars = () => {
+      charSel.innerHTML = "";
+      const pick = board.accounts.filter(a => !acct.value || a.login === acct.value);
+      const first = document.createElement("option"); first.value = ""; first.textContent = acct.value ? "At character select" : "Character…"; charSel.append(first);
+      for (const a of pick) {
+        const group = document.createElement("optgroup"); group.label = a.login;
+        for (const c of a.characters) { const o = document.createElement("option"); o.value = a.login + "\u0001" + c; o.textContent = c; group.append(o); }
+        charSel.append(group);
+      }
+    };
+    acct.addEventListener("change", fillChars);
+    charSel.addEventListener("change", () => { const [login] = charSel.value.split("\u0001"); if (login && !acct.value) { acct.value = login; fillChars(); charSel.value = login; } });
+    fillChars();
+    document.getElementById("qlOneGo").addEventListener("click", async () => {
+      const [fromChar, name] = charSel.value ? charSel.value.split("\u0001") : ["", ""];
+      const account = acct.value || fromChar;
+      if (!account) { say("Pick an account or a character."); return; }
+      if (name) {
+        const away = await invoke("characters_in_space", { names: [name] }).catch(() => []);
+        const btn = document.getElementById("qlOneGo");
+        if (away.length && !btn.dataset.armed) {
+          btn.dataset.armed = "1"; setTimeout(() => delete btn.dataset.armed, 6000);
+          say("⚠ " + name + " is IN SPACE" + (away[0][1] ? " in " + away[0][1] : "") + " (SeAT's last ESI location). Press Launch again to log it in anyway.");
+          return;
+        }
+        delete btn.dataset.armed;
+      }
+      say((name ? "Logging in " + name : "Starting " + account) + (prof.value ? " on profile " + prof.value : "") + "… (hands off the launcher for a few seconds)");
+      try { say(await invoke("launch_with_profile", { account, character: name || null, profile: prof.value || null })); } catch (e) { say(String(e)); }
     });
     document.getElementById("quickLaunch").hidden = false;
   })();

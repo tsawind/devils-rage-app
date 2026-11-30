@@ -628,6 +628,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_set,
             clientbar::clientbar_corner,
             clientbar::clientbar_watch,
+            clientbar::clientbar_share_show,
             clientbar::clientbar_info,
             clientbar::clientbar_lock,
             clientbar::clientbar_menu,
@@ -641,12 +642,16 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launchergroup::launcher_record,
             launchergroup::launcher_survey,
             launchergroup::launcher_learn_dropdown,
+            launchergroup::launch_with_profile,
             lastlogin::enter_character,
             launch::characters_in_space,
             launch::launch_group_in_space,
             launch::launcher_group_names,
             launch::launcher_logins,
             launch::launch_character_named,
+            launch::launcher_board,
+            launch::launcher_group_check,
+            launch::launcher_group_update,
             pctune::pc_tune_status,
             clientkeys::client_keys_get,
             clientkeys::client_keys_open,
@@ -1323,6 +1328,24 @@ pub(crate) fn camera_share(app: &AppHandle) -> Result<bool, String> {
     let marker = APP_MARKER.get().cloned().unwrap_or_default();
     open_camera_window_at(app, &marker, url, true);
     Ok(false)
+}
+
+/// 30 Nov: Share a camera on screen (opened if it isn't running).
+pub(crate) fn show_camera_share(app: &AppHandle) -> Result<String, String> {
+    if let Some(window) = app.get_webview_window("cameras") {
+        if window.outer_position().is_ok_and(|p| p.x <= OFF_SCREEN as i32 + 100) {
+            let _ = window.center();
+        }
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok("Share a camera is up.".into());
+    }
+    let base = mapper_map(app)?;
+    let url = base.join("cameras/share").map_err(|e| e.to_string())?;
+    let marker = APP_MARKER.get().cloned().unwrap_or_default();
+    open_camera_window_at(app, &marker, url, false);
+    Ok("Opening Share a camera.".into())
 }
 
 /// The map's slug when the app's mapper view is on a map.

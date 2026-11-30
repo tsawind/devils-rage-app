@@ -295,6 +295,13 @@ pub fn app_message(_app: &AppHandle, message: serde_json::Value) {
                 }
             });
         }
+        "share-show" => {
+            crate::mainthread::run(|app| {
+                if let Err(err) = crate::clientbar::clientbar_share_show(app.clone()) {
+                    log::warn!("Share a camera from Peepshow: {err}");
+                }
+            });
+        }
         "watch" => {
             let name = text("name");
             let at = |k: &str| message.get(k).and_then(serde_json::Value::as_i64).map(|v| v as i32);

@@ -316,8 +316,31 @@
         go.addEventListener("click", () => launchNamed(g.name));
         row.append(go);
       }
-      row.append(open);
-      card.append(top, members, opts, cyc, stackRow(prefs, "seat-" + g.id, () => { save(); render(); }), row, check);
+      // 30 Nov: compare with the EVE launcher's group of this name and add what it lacks.
+      const said = el("div", "note"); said.style.whiteSpace = "pre-wrap";
+      const checkBtn = el("button", "btn red", "🔍 Check launcher");
+      checkBtn.title = "Compare this group with the EVE launcher's (from Peepshow's last Read every account)";
+      const fix = el("button", "btn red", "⟳ Update launcher"); fix.hidden = true;
+      fix.title = "Make the group in the EVE launcher if it has none, and add the rows it lacks (typed in, as you would; nothing is removed). Leave the launcher alone while it works.";
+      checkBtn.addEventListener("click", async () => {
+        const r = await invoke("launcher_group_check", { group: g.name }).catch(e => ({ error: String(e) }));
+        if (r.error) { said.textContent = r.error; return; }
+        const line = (x) => "  " + x.account + " · " + (x.character || "login screen") + (x.profile ? " · profile " + x.profile : "");
+        const parts = [];
+        if (!r.in_launcher) parts.push("The launcher has no group called “" + g.name + "”.");
+        if (r.missing.length) parts.push("Missing in the launcher:\n" + r.missing.map(line).join("\n"));
+        if (r.extra.length) parts.push("In the launcher only (remove there if unwanted):\n" + r.extra.map(line).join("\n"));
+        if (r.unknown.length) parts.push("Don't know the launcher account of: " + r.unknown.join(", "));
+        said.textContent = parts.length ? parts.join("\n") : "✓ Matches the launcher.";
+        fix.hidden = !(r.missing.length || !r.in_launcher);
+      });
+      fix.addEventListener("click", async () => {
+        said.textContent = "Typing into the launcher… hands off for a minute.";
+        try { said.textContent = await invoke("launcher_group_update", { group: g.name }) + "\nPress Read every account in Peepshow to refresh the comparison."; }
+        catch (e) { said.textContent = String(e); }
+      });
+      row.append(open, checkBtn, fix);
+      card.append(top, members, opts, cyc, stackRow(prefs, "seat-" + g.id, () => { save(); render(); }), row, said, check);
       host.append(card);
     });
   }

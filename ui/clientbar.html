@@ -433,7 +433,8 @@
   let camTick = 0;
   setInterval(() => { camTick++; if (menu === "camMenu" || camTick % 3 === 0) videoState(); }, 1000);
   $("camShare").addEventListener("click", async () => {
-    try { say("camSay", await invoke("clientbar_camera", { name: NAME, on: true }).then(() => "Share a camera is open.")); } catch (e) { say("camSay", String(e), "bad"); }
+    // 30 Nov: brings Share a camera onto the screen (it runs in the background otherwise).
+    try { say("camSay", await invoke("clientbar_share_show")); } catch (e) { say("camSay", String(e), "bad"); }
   });
 
   // ⚙ This client.

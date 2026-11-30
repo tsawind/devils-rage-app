@@ -1077,6 +1077,15 @@ pub fn clientbar_camera(app: AppHandle, name: String, on: bool) -> Result<String
     })
 }
 
+/// 30 Nov: Share a camera onto the screen (it runs off-screen when the bar started it).
+#[tauri::command]
+pub fn clientbar_share_show(app: AppHandle) -> Result<String, String> {
+    if crate::clienttools::on() {
+        return ask_app(serde_json::json!({ "do": "share-show" }), "cameras");
+    }
+    crate::show_camera_share(&app)
+}
+
 /// 30 Nov: the bar's 👁 Watch: what should this client watch (a hole, a structure, the system, a
 /// hostile fleet)? The map's small list opens at (x, y), by the bar.
 #[tauri::command]

@@ -310,6 +310,109 @@ pub fn launcher_logins(app: AppHandle) -> Vec<String> {
     read_survey(&app)["accounts"].as_array().into_iter().flatten().filter_map(|a| a["account"].as_str().map(str::to_string)).collect()
 }
 
+/// The launcher login and own profile number of one of Your accounts (by nickname).
+fn launcher_account_of(app: &AppHandle, seat: &SeatData, survey: &serde_json::Value, nickname: &str) -> Option<(String, Option<String>)> {
+    let account = seat.accounts.iter().find(|a| a.nickname == nickname)?;
+    let number: Option<u32> = account.profile.as_deref().and_then(|p| p.parse().ok());
+    let by_number = survey["accounts"].as_array().into_iter().flatten().find(|a| number.is_some() && own_number(a) == number).and_then(|a| a["account"].as_str().map(str::to_string));
+    let login = account.launcher_user_id.and_then(|n| login_of_account(app, n)).or(by_number)?;
+    Some((login, number.map(|n| n.to_string())))
+}
+
+/// 30 Nov (Tsa: "a red update/check so the app goes into the launcher, makes sure it's all proper
+/// compared to this launch groups area"): one group of Your accounts against the launcher's
+/// group of the same name (from the last Read every account). Rows are (launcher account,
+/// character or "" at the login screen, client profile).
+#[tauri::command]
+pub fn launcher_group_check(app: AppHandle, group: String) -> serde_json::Value {
+    let seat = load_seat(&app);
+    let survey = read_survey(&app);
+    let Some(g) = seat.groups.iter().find(|g| g.name.eq_ignore_ascii_case(group.trim())) else {
+        return serde_json::json!({ "error": "No such group in Your accounts." });
+    };
+    let mut wanted: Vec<(String, String, String)> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    for m in &g.members {
+        match launcher_account_of(&app, &seat, &survey, &m.account) {
+            Some((login, profile)) => wanted.push((login, m.name.clone(), profile.unwrap_or_default())),
+            None => unknown.push(m.name.clone()),
+        }
+    }
+    for l in &g.logins {
+        match launcher_account_of(&app, &seat, &survey, &l.account) {
+            Some((login, profile)) => wanted.push((login, String::new(), profile.unwrap_or_default())),
+            None => unknown.push(l.account.clone()),
+        }
+    }
+    let launcher = survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(group.trim())));
+    let have: Vec<(String, String, String)> = launcher
+        .and_then(|x| x["members"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|m| (m["account"].as_str().unwrap_or_default().to_string(), m["character"].as_str().unwrap_or_default().to_string(), m["profile"].as_str().unwrap_or_default().to_string()))
+        .collect();
+    let same = |a: &(String, String, String), b: &(String, String, String)| a.0.eq_ignore_ascii_case(&b.0) && a.1.eq_ignore_ascii_case(&b.1);
+    let missing: Vec<_> = wanted.iter().filter(|w| !have.iter().any(|h| same(w, h))).map(|w| serde_json::json!({ "account": w.0, "character": w.1, "profile": w.2 })).collect();
+    let extra: Vec<_> = have.iter().filter(|h| !wanted.iter().any(|w| same(w, h))).map(|h| serde_json::json!({ "account": h.0, "character": h.1, "profile": h.2 })).collect();
+    serde_json::json!({ "in_launcher": launcher.is_some(), "missing": missing, "extra": extra, "unknown": unknown })
+}
+
+/// Add what the launcher's group lacks (and make the group if it has none). Rows are only
+/// added, never removed: extra rows are listed for you to remove in the launcher.
+#[tauri::command]
+pub async fn launcher_group_update(app: AppHandle, group: String) -> Result<String, String> {
+    let check = launcher_group_check(app.clone(), group.clone());
+    if let Some(e) = check["error"].as_str() {
+        return Err(e.to_string());
+    }
+    let rows: Vec<(String, String, String)> = check["missing"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| (m["account"].as_str().unwrap_or_default().to_string(), m["character"].as_str().unwrap_or_default().to_string(), m["profile"].as_str().unwrap_or_default().to_string()))
+        .collect();
+    let create = !check["in_launcher"].as_bool().unwrap_or(false);
+    if rows.is_empty() && !create {
+        return Ok(format!("\"{group}\" already matches the launcher."));
+    }
+    let name = group.trim().to_string();
+    tauri::async_runtime::spawn_blocking(move || crate::launchergroup::add_group_rows(&name, create, &rows)).await.map_err(|e| e.to_string())?
+}
+
+/// 30 Nov (Home's launch row): every launcher account in its order with its own profile number and
+/// its characters (Your accounts), and every client profile the launcher's groups use.
+#[tauri::command]
+pub fn launcher_board(app: AppHandle) -> serde_json::Value {
+    let survey = read_survey(&app);
+    let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let seat = load_seat(&app);
+    let mut accounts = Vec::new();
+    for a in survey["accounts"].as_array().into_iter().flatten() {
+        let Some(login) = a["account"].as_str() else { continue };
+        let own = own_number(a);
+        let number = number_of_login(&info, login);
+        let seat_account = seat
+            .accounts
+            .iter()
+            .find(|s| number.is_some() && s.launcher_user_id == number)
+            .or_else(|| seat.accounts.iter().find(|s| own.is_some() && s.profile.as_deref().and_then(|p| p.parse::<u32>().ok()) == own));
+        let characters: Vec<String> = seat_account.map(|s| s.characters.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
+        accounts.push(serde_json::json!({ "login": login, "profile": own.map(|n| n.to_string()), "characters": characters }));
+    }
+    let mut profiles: Vec<String> = Vec::new();
+    for g in survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten() {
+        for m in g["members"].as_array().into_iter().flatten() {
+            if let Some(p) = m["profile"].as_str().filter(|p| !p.is_empty()) {
+                if !profiles.iter().any(|x| x.eq_ignore_ascii_case(p)) {
+                    profiles.push(p.to_string());
+                }
+            }
+        }
+    }
+    profiles.sort_by_key(|p| (p.parse::<u32>().is_err(), p.parse::<u32>().unwrap_or(0), p.to_lowercase()));
+    serde_json::json!({ "accounts": accounts, "profiles": profiles })
+}
+
 /// 30 Nov: the launcher account a character is on: SeAT's account for it, then the launcher's name
 /// for that account (by its EVE account number, else by its numbered profile).
 pub fn login_of_character(app: &AppHandle, character: &str) -> Option<String> {
