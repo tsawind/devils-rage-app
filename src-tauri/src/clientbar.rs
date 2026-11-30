@@ -393,6 +393,66 @@ mod win {
         unsafe { SetWindowPos(handle as HWND, std::ptr::null_mut(), to.x, to.y, to.w, to.h, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
 
+    /// 30 Nov (Tsa: "the taskbar flashes away and comes back" on clicking another client): the
+    /// clicked client jumps above its own bar until the next look (150 ms or more) puts the bar
+    /// back on top. Windows now tells us the moment a window comes to the front, and its bar is
+    /// put back above it at once.
+    static PAIRS: std::sync::Mutex<Vec<(isize, isize)>> = std::sync::Mutex::new(Vec::new());
+    static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Which bar belongs to which client (client handle, bar handle), set every look.
+    pub fn set_pairs(pairs: Vec<(isize, isize)>) {
+        *PAIRS.lock().unwrap() = pairs;
+        if !HOOKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let _ = std::thread::Builder::new().name("bar-front".into()).spawn(follow_front);
+        }
+    }
+
+    unsafe extern "system" fn came_forward(_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _event: u32, hwnd: windows::Win32::Foundation::HWND, id_object: i32, _child: i32, _thread: u32, _time: u32) {
+        if id_object != 0 {
+            return;
+        }
+        let client = hwnd.0 as isize;
+        let bar = PAIRS.lock().unwrap().iter().find(|(c, _)| *c == client).map(|(_, b)| *b);
+        if let Some(bar) = bar {
+            stack_above_now(bar, client);
+        }
+    }
+
+    fn follow_front() {
+        use windows::Win32::UI::Accessibility::SetWinEventHook;
+        use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MSG};
+        // SAFETY: an out-of-context hook: Windows calls `came_forward` on this thread, from the
+        // message loop below, for as long as the program runs.
+        unsafe {
+            let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(came_forward), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            if hook.is_invalid() {
+                log::warn!("client bars: couldn't follow which window is in front");
+                return;
+            }
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    /// Like `stack_above`, without waiting for our window's thread (it's called from the hook).
+    fn stack_above_now(ours: isize, client: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, SetWindowPos, GW_HWNDPREV, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+        // SAFETY: z-order queries / changes on our own window and the client's handle.
+        unsafe {
+            let above = GetWindow(client as HWND, GW_HWNDPREV);
+            if above as isize == ours {
+                return;
+            }
+            let after = if above.is_null() { HWND_TOP } else { above };
+            SetWindowPos(ours as HWND, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+    }
+
     /// Puts our bar window just above its client in the stacking order (no move, no focus).
     /// Whether a window is shown (Windows' own flag).
     pub fn visible(handle: isize) -> bool {
@@ -538,6 +598,7 @@ mod win {
     pub fn frame(_h: isize) -> Option<Spot> {
         None
     }
+    pub fn set_pairs(_pairs: Vec<(isize, isize)>) {}
     pub fn window_rect(_h: isize) -> Option<Spot> {
         None
     }
@@ -810,6 +871,7 @@ fn bars_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool, i
             let _ = window.destroy();
         }
     }
+    let mut pairs: Vec<(isize, isize)> = Vec::new();
     for (name, handle) in &open {
         let label = label_for(name);
         let Some(window) = app.get_webview_window(&label) else {
@@ -864,6 +926,9 @@ fn bars_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool, i
         // Shown whenever the client is; kept just above its client in Windows' stacking
         // order (not on top of everything), so whatever covers the client covers it too.
         let see = true;
+        if let Some(ours) = our_hwnd(&window) {
+            pairs.push((*handle, ours));
+        }
         // 22 Nov: always, menu open or not: an open ⚙ menu never gets the focus, so it never
         // closed by itself, and the bar fell behind its client once that was moved (Tsa).
         if let Some(ours) = our_hwnd(&window) {
@@ -912,6 +977,7 @@ fn bars_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool, i
         }
         shown.insert(label, (see, place, region));
     }
+    win::set_pairs(pairs);
     missing
 }
 
