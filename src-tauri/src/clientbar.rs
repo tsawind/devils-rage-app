@@ -394,6 +394,12 @@ mod win {
     }
 
     /// Puts our bar window just above its client in the stacking order (no move, no focus).
+    /// Whether a window is shown (Windows' own flag).
+    pub fn visible(handle: isize) -> bool {
+        // SAFETY: a plain query on a window handle.
+        unsafe { IsWindowVisible(handle as HWND) != 0 }
+    }
+
     pub fn stack_above(ours: isize, client: isize) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, SetWindowPos, GW_HWNDPREV, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
         // SAFETY: z-order queries / changes on our own window and the client's handle.
@@ -549,6 +555,9 @@ mod win {
         true
     }
     pub fn stack_above(_ours: isize, _client: isize) {}
+    pub fn visible(_h: isize) -> bool {
+        true
+    }
     pub fn resize(_h: isize, _to: Spot) {}
     pub const FRAME_BITS: u32 = 0xCF0000;
     pub const EX_FRAME_BITS: u32 = 0;
@@ -895,7 +904,10 @@ fn bars_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool, i
             MODES.lock().unwrap().get_or_insert_with(HashMap::new).insert(name.clone(), (place.frame, top_css, grip));
             let _ = window.eval(format!("window.setMode && window.setMode({}, {top_css}, {grip})", place.frame));
         }
-        if before.is_none_or(|b| b.0 != see) {
+        // 29 Nov (dev.328): also when the bar is hidden behind our back (Tsa: the bar didn't come
+        // back after a client was restored from minimized): shown again whenever its client is.
+        let hidden_now = see && our_hwnd(&window).is_some_and(|h| !win::visible(h));
+        if before.is_none_or(|b| b.0 != see) || hidden_now {
             let _ = if see { window.show() } else { window.hide() };
         }
         shown.insert(label, (see, place, region));
