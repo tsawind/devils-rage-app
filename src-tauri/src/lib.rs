@@ -33,6 +33,7 @@ mod incognito;
 #[allow(dead_code)]
 mod pcaccounts;
 mod launch;
+mod lastlogin;
 mod launchergroup;
 mod pctune;
 mod clientaudio;
@@ -621,6 +622,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launchergroup::launch_account,
             launchergroup::launch_character,
             launchergroup::launcher_record,
+            launchergroup::launcher_survey,
+            lastlogin::enter_character,
             pctune::pc_tune_status,
             clientkeys::client_keys_get,
             clientkeys::client_keys_open,
@@ -841,6 +844,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                 #[cfg(desktop)]
                 launch::register_cycle_hotkeys(&handle);
                 previews::start_watch(handle.clone());
+                lastlogin::start();
                 clientbar::start(handle.clone());
             }
             if let Err(err) = tray::build(&handle) {

@@ -48,6 +48,21 @@ pub async fn launcher_record() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(imp::record).await.map_err(|e| e.to_string())?
 }
 
+/// 30 Nov: read every account in the launcher, one after another: its row, then each of its tabs
+/// on the right (EVE Online, PLEX, Clone State, Account Settings). Selecting rows and tabs only,
+/// through the launcher's accessibility tree (no mouse, no keys); nothing is changed or pressed
+/// inside a tab. Saved to launcher-survey.json in the app's settings folder and logged.
+#[tauri::command]
+pub async fn launcher_survey() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(imp::survey).await.map_err(|e| e.to_string())?
+}
+
+/// The account name of a launcher row: the row's last word ("Girl Shady … Tsawind tsawind" → "tsawind").
+#[cfg_attr(not(windows), allow(dead_code))]
+fn account_of_row(row: &str) -> Option<String> {
+    row.split_whitespace().last().map(str::to_string)
+}
+
 /// Whether an account row's name is this account's: the row is named after the account, and an
 /// open (selected) row starts with its characters' names ("Girl Shady Tsawind Gallente Tsawind
 /// tsawind").
@@ -75,7 +90,7 @@ mod imp {
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
         IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Descendants, UIA_ButtonControlTypeId,
         UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
-        UIA_ListControlTypeId, UIA_ImageControlTypeId, UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_ValuePatternId, UIA_PATTERN_ID,
+        UIA_ListControlTypeId, UIA_ImageControlTypeId, UIA_ListItemControlTypeId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, IUIAutomationTogglePattern, UIA_TogglePatternId, UIA_ValuePatternId, UIA_PATTERN_ID,
     };
 
     struct Node {
@@ -367,6 +382,98 @@ mod imp {
         Ok((hwnd, ua, root))
     }
 
+    /// One control for the survey: "type:name[value=…, on/off, selected]".
+    fn survey_line(n: &Node) -> String {
+        let mut extra = Vec::new();
+        let v = value(&n.el);
+        if !v.is_empty() {
+            extra.push(format!("value={v}"));
+        }
+        if let Some(t) = pattern::<IUIAutomationTogglePattern>(&n.el, UIA_TogglePatternId) {
+            // SAFETY: as above.
+            let on = unsafe { t.CurrentToggleState() }.map(|s| s.0 == 1).unwrap_or(false);
+            extra.push(if on { "on".into() } else { "off".into() });
+        }
+        if let Some(p) = pattern::<IUIAutomationSelectionItemPattern>(&n.el, UIA_SelectionItemPatternId) {
+            // SAFETY: as above.
+            if unsafe { p.CurrentIsSelected() }.is_ok_and(|b| b.as_bool()) {
+                extra.push("selected".into());
+            }
+        }
+        let tail = if extra.is_empty() { String::new() } else { format!("[{}]", extra.join(", ")) };
+        format!("{}:{}{}", n.kind, n.name.trim(), tail)
+    }
+
+    /// The account rows' names, top to bottom: the buttons between the news list and ADD ACCOUNT.
+    fn account_rows(nodes: &[Node]) -> Vec<String> {
+        let buttons: Vec<&Node> = nodes.iter().filter(|n| n.kind == UIA_ButtonControlTypeId.0).collect();
+        let Some(end) = buttons.iter().position(|n| n.name.trim().eq_ignore_ascii_case("add account")) else { return Vec::new() };
+        let start = buttons.iter().position(|n| n.name.trim().eq_ignore_ascii_case("view news archive")).map_or(0, |i| i + 1);
+        buttons[start..end].iter().filter_map(|n| super::account_of_row(&n.name)).collect()
+    }
+
+    /// The right-hand panel: every control after the LAUNCH button, up to the server status line.
+    fn panel(nodes: &[Node]) -> Vec<String> {
+        let Some(at) = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch")) else { return Vec::new() };
+        nodes[at + 1..]
+            .iter()
+            .take_while(|n| !n.name.trim().starts_with("Tranquility"))
+            .filter(|n| !n.name.trim().is_empty() || !value(&n.el).is_empty())
+            .take(300)
+            .map(survey_line)
+            .collect()
+    }
+
+    pub fn survey() -> Result<String, String> {
+        let (_, ua, root) = connect()?;
+        let accounts = account_rows(&scan(&ua, &root));
+        if accounts.is_empty() {
+            return Err("Couldn't see the launcher's account list (open its EVE Online page).".into());
+        }
+        let started = std::time::Instant::now();
+        let mut out = Vec::new();
+        // A tab that doesn't change the panel (e.g. one that opens a web page instead) is
+        // read once, then left alone for the other accounts.
+        let mut skip: Vec<&str> = Vec::new();
+        for account in &accounts {
+            let nodes = scan(&ua, &root);
+            let Some(row) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && super::row_of_account(&n.name, account)) else { continue };
+            if row.name.trim().len() <= account.len() {
+                let _ = press(&row.el);
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            let nodes = scan(&ua, &root);
+            let row_name = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && super::row_of_account(&n.name, account)).map(|n| n.name.trim().to_string()).unwrap_or_default();
+            let mut tabs = serde_json::Map::new();
+            let mut before = panel(&scan(&ua, &root));
+            for tab in ["EVE Online", "PLEX", "Clone State", "Account Settings"] {
+                if skip.contains(&tab) {
+                    continue;
+                }
+                let nodes = scan(&ua, &root);
+                let launch = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch")).unwrap_or(0);
+                let Some(button) = nodes[launch..].iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().to_lowercase().starts_with(&tab.to_lowercase())) else { continue };
+                let title = button.name.trim().to_string();
+                let _ = press(&button.el);
+                std::thread::sleep(Duration::from_millis(700));
+                let now = panel(&scan(&ua, &root));
+                if now == before && tab != "EVE Online" {
+                    log::info!("launcher survey: the {tab} tab didn't change the panel; not reading it on the other accounts");
+                    skip.push(tab);
+                }
+                tabs.insert(tab.to_string(), serde_json::json!({ "tab": title, "panel": now.clone() }));
+                before = now;
+            }
+            out.push(serde_json::json!({ "account": account, "row": row_name, "tabs": tabs }));
+        }
+        let report = serde_json::json!({ "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "accounts": out });
+        if let (Some(path), Ok(text)) = (crate::shared::app_config_plain("launcher-survey.json"), serde_json::to_string_pretty(&report)) {
+            let _ = std::fs::write(path, text);
+        }
+        log::info!("launcher survey: {} accounts in {} s: {}", out.len(), started.elapsed().as_secs(), report);
+        Ok(format!("Read {} accounts in the launcher ({} s). Saved for Claude to look at.", out.len(), started.elapsed().as_secs()))
+    }
+
     pub fn record() -> Result<String, String> {
         let (_, ua, root) = connect()?;
         let mut nodes = Vec::new();
@@ -600,6 +707,9 @@ mod imp {
     pub fn record() -> Result<String, String> {
         Err("Only on Windows.".into())
     }
+    pub fn survey() -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
     pub fn play_character(_account: &str, _character: &str) -> Result<String, String> {
         Err("Only on Windows.".into())
     }
@@ -617,6 +727,13 @@ mod tests {
         assert!(!row_of_account("Tsawind2", "tsawind"));
         assert!(!row_of_account("tsawind10", "tsawind1"));
         assert!(!row_of_account("Tsawind2", ""));
+    }
+
+    #[test]
+    fn account_of_an_open_or_closed_row() {
+        assert_eq!(super::account_of_row("Girl Shady Tsawind Gallente Tsawind tsawind").as_deref(), Some("tsawind"));
+        assert_eq!(super::account_of_row("Tsawind2").as_deref(), Some("Tsawind2"));
+        assert_eq!(super::account_of_row("  "), None);
     }
 
     #[test]

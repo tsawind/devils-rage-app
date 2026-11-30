@@ -494,6 +494,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(desktop)]
     crate::launch::register_cycle_hotkeys(app);
     crate::previews::start_watch(app.clone());
+    crate::lastlogin::start();
     crate::clientbar::start(app.clone());
     tray(app)?;
     crate::mailbox::start(crate::mailbox::To::Peepshow, peepshow_message);
