@@ -257,6 +257,13 @@ fn follow_moves(app: &AppHandle) {
         if !keeps_a_spot(&name) || crate::capture::minimized_handle(handle) || crate::clientbar::ours_lately(handle) {
             continue;
         }
+        // dev.342 (Tsa: tsawind10 opened at DailyLogin's small size): never login screens, and
+        // never a client started in a launch group's own profile (its size is that profile's).
+        if crate::launch::login_number(&name).is_some()
+            || crate::startline::known_profile_of_window(handle).flatten().is_some_and(|p| crate::groupsetup::is_group_profile(&p))
+        {
+            continue;
+        }
         let (Some(now), Some(spot)) = (window_spot(handle), with(app, |layout| spot_now(layout, &name))) else { continue };
         let entry = seen.entry(name.clone()).or_insert((now, Instant::now(), Instant::now()));
         let at_spot = (now.x - spot.x).abs() <= 4 && (now.y - spot.y).abs() <= 4;
