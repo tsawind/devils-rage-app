@@ -822,7 +822,15 @@
   let keeping = false;
   function planetComplete(s) {
     const base = s.base_map || {}, own = s.sky && s.sky.own;
-    return (base.coverage || 0) >= 0.999 && (own ? own.done || 0 : 0) >= 0.999;
+    return (base.coverage || 0) >= 0.999 && skyReady(own);
+  }
+  /** 1 Dec (Tsa, J145735 VII: "I don't think we will get much past 92 % with this setup"): the
+   *  stars and fine levels are what places the camera, so with both at 99 % the sky is enough for
+   *  resources; the nebula level can stall short of that behind broad rings. */
+  function skyReady(own) {
+    if (!own) return false;
+    const lv = own.levels || [];
+    return (own.done || 0) >= 0.999 || ((lv[1] || 0) >= 0.99 && (lv[2] || 0) >= 0.99);
   }
   /** Resources done on this planet: in this session, or saved to SeAT in the last 12 hours (and
    *  since "Scan all again" was pressed for it, if it was). */
