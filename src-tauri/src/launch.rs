@@ -894,12 +894,26 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
     let seat = load_seat(app);
     let accounts = seat.accounts.clone();
     let labels = login_labels(&seat);
+    // 1 Dec (Tsa: a client "should be tied to the profile that it launched with"): an open client
+    // is in a SeAT group's stack only when it runs a profile that group launches it with.
+    let running: std::collections::HashMap<String, String> = crate::clipboard::open_eve_windows().into_iter().filter_map(|(n, h)| crate::startline::settings_folder_of_window(h).map(|p| (n, p))).collect();
+    let survey = if running.is_empty() { serde_json::Value::Null } else { read_survey(app) };
+    let own_profile: std::collections::HashMap<String, String> = accounts.iter().flat_map(|a| a.characters.iter().filter_map(move |c| a.profile.clone().map(|p| (c.name.clone(), p)))).collect();
     let mut out: Vec<Group> = seat
         .groups
         .into_iter()
         .map(|g| {
             let p = prefs.get(&g.id.to_string()).cloned().unwrap_or_default();
-            let mut members: Vec<String> = in_order(g.members.into_iter().map(|m| m.name).collect(), &p.order);
+            let launcher_rows: Vec<(String, String)> = survey["manage_launch_groups"]["groups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|lg| lg["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&g.name)))
+                .flat_map(|lg| lg["members"].as_array().cloned().unwrap_or_default())
+                .filter_map(|m| Some((m["character"].as_str()?.to_string(), m["profile"].as_str()?.to_string())))
+                .collect();
+            let names: Vec<String> = g.members.into_iter().map(|m| m.name).filter(|name| profile_fits(name, &running, &p, &launcher_rows, &own_profile)).collect();
+            let mut members: Vec<String> = in_order(names, &p.order);
             // 28 Nov: its own login screens ("Login N"), in Login order; then only those cycle,
             // not every login screen on the PC.
             let mut own: Vec<String> = g.logins.iter().filter_map(|l| labels.get(&l.account).cloned()).collect();
@@ -923,6 +937,25 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
     }
     out.extend(local);
     out
+}
+
+/// 1 Dec: is this member's open client (if any) running a profile its group launches it with?
+/// Its own profile in the group, the group's profile, its row's profile in the launcher; with
+/// none of those set, its account's own numbered profile. Closed or not-yet-read: yes.
+fn profile_fits(name: &str, running: &std::collections::HashMap<String, String>, p: &GroupPrefs, launcher_rows: &[(String, String)], own_profile: &std::collections::HashMap<String, String>) -> bool {
+    let Some(now) = running.get(name) else { return true };
+    let mut expected: Vec<&str> = Vec::new();
+    expected.extend(p.member_profiles.get(name).map(String::as_str));
+    expected.extend(p.launcher_profile.as_deref());
+    expected.extend(launcher_rows.iter().filter(|(c, _)| c.eq_ignore_ascii_case(name)).map(|(_, pr)| pr.as_str()));
+    expected.retain(|e| !e.trim().is_empty());
+    if expected.is_empty() {
+        match own_profile.get(name) {
+            Some(own) => expected.push(own.as_str()),
+            None => return true,
+        }
+    }
+    expected.iter().any(|e| e.trim().eq_ignore_ascii_case(now.trim()))
 }
 
 /// 1 Dec: who a group's profile / account rules bring in that isn't listed already, in account
@@ -1663,6 +1696,19 @@ pub fn cycle_shortcut_fired(app: &AppHandle, shortcut: &tauri_plugin_global_shor
 mod survey_tests {
     fn r(a: &str, c: &str, p: &str) -> super::LauncherRow {
         (a.into(), c.into(), p.into())
+    }
+
+    #[test]
+    fn stack_membership_follows_the_running_profile() {
+        use std::collections::HashMap;
+        let running: HashMap<String, String> = [("Darkness Holder".to_string(), "PI2".to_string())].into_iter().collect();
+        let own: HashMap<String, String> = [("Darkness Holder".to_string(), "2".to_string())].into_iter().collect();
+        let pi2 = super::GroupPrefs { launcher_profile: Some("PI2".into()), ..Default::default() };
+        let roll = super::GroupPrefs::default();
+        assert!(super::profile_fits("Darkness Holder", &running, &pi2, &[], &own));
+        assert!(!super::profile_fits("Darkness Holder", &running, &roll, &[], &own));
+        assert!(super::profile_fits("Darkness Holder", &running, &roll, &[("Darkness Holder".into(), "PI2".into())], &own));
+        assert!(super::profile_fits("Not Open", &running, &roll, &[], &own));
     }
 
     #[test]
