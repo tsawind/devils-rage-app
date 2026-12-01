@@ -584,7 +584,16 @@
       if (mapImg) {
         lctx.imageSmoothingEnabled = mapKind === "resource" || f.k < 1.5;
         lctx.imageSmoothingQuality = "high";
-        lctx.drawImage(mapImg, f.x, f.y, iw * f.k, ih * f.k);
+        if (mapKind === "sky") {
+          // 1 Dec (Tsa: the sky map ran inverted next to the planet map): the sky is shown as the
+          // sky behind each spot of the planet (turned over and half way round), so it lines up
+          // with the planet map and its cross moves the same way when the planet turns.
+          const w = iw * f.k, h = ih * f.k;
+          lctx.save(); lctx.translate(0, 2 * f.y + h); lctx.scale(1, -1);
+          lctx.drawImage(mapImg, iw / 2, 0, iw / 2, ih, f.x, f.y, w / 2, h);
+          lctx.drawImage(mapImg, 0, 0, iw / 2, ih, f.x + w / 2, f.y, w / 2, h);
+          lctx.restore();
+        } else lctx.drawImage(mapImg, f.x, f.y, iw * f.k, ih * f.k);
       } else {
         lctx.fillStyle = "#0e0e14"; lctx.fillRect(f.x, f.y, iw * f.k, ih * f.k);
         lctx.fillStyle = "#8a8a92"; lctx.font = `${13 * dpr}px Segoe UI, sans-serif`; lctx.textAlign = "center";
@@ -602,7 +611,10 @@
     // A circle of angular radius r (degrees) at (lat from the north pole, lon) on this map: wider
     // the nearer a pole it is.
     const RAD = Math.PI / 180;
-    const circle = (lat, lon, r) => {
+    // Where a point of this map is drawn: the sky's are turned to line up with the planet map.
+    const shown = (lat, lon) => (mapKind === "sky" ? [180 - lat, (lon + 180) % 360] : [lat, lon]);
+    const circle = (lat0, lon0, r) => {
+      const [lat, lon] = shown(lat0, lon0);
       const x = f.x + (lon / 360) * iw * f.k, y = f.y + (lat / 180) * ih * f.k;
       const ry = (r / 180) * ih * f.k, rx = (Math.min(180, r / Math.max(0.12, Math.sin(lat * RAD))) / 360) * iw * f.k;
       mctx.beginPath(); mctx.ellipse(x, y, rx, ry, 0, 0, 2 * Math.PI);
@@ -644,11 +656,12 @@
         circle(cross.lat, cross.lon, outer); mctx.stroke();
         mctx.setLineDash([]);
       }
-      const x = f.x + (cross.lon / 360) * iw * f.k, y = f.y + (cross.lat / 180) * ih * f.k;
+      const [clat, clon] = shown(cross.lat, cross.lon);
+      const x = f.x + (clon / 360) * iw * f.k, y = f.y + (clat / 180) * ih * f.k;
       mctx.strokeStyle = s.pose.placed ? "#ff5a4a" : "#f0c040"; mctx.lineWidth = 2 * dpr;
       mctx.beginPath(); mctx.moveTo(x - 9 * dpr, y); mctx.lineTo(x + 9 * dpr, y); mctx.moveTo(x, y - 9 * dpr); mctx.lineTo(x, y + 9 * dpr); mctx.stroke();
     }
-    setText($("mapZoom"), (zMap.k > 1 ? `${zMap.k.toFixed(1)}× · ` : "") + (mapKind === "sky" ? "the sky round this planet" : mapKind === "resource" ? `${(status && status.run && status.run.resource) || "resource"}: EVE's colours, low → high · north at the top` : "north at the top"));
+    setText($("mapZoom"), (zMap.k > 1 ? `${zMap.k.toFixed(1)}× · ` : "") + (mapKind === "sky" ? "the sky behind each spot of the planet · lined up with the planet map" : mapKind === "resource" ? `${(status && status.run && status.run.resource) || "resource"}: EVE's colours, low → high · north at the top` : "north at the top"));
   }
 
   // ---------- reading the status: steps, tips, events ----------
