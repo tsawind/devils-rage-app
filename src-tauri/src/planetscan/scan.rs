@@ -17,6 +17,9 @@ pub const PAINT_FACING: f64 = 0.8;
 /// A resource scan from within about 45° (facing ≥ 0.7): EVE's resource fields are smooth on a
 /// 1° grid, so a bit more of each picture counts and a planet fills in faster.
 pub const RESOURCE_FACING: f64 = 0.7;
+/// dev.348: past 60° latitude (the caps the camera can't look straight down on): from within
+/// about 63° of the disc's middle.
+pub const POLAR_FACING: f64 = 0.45;
 const SETTLED: f32 = 0.97;
 /// A planet map colour this bright (glowing lava) can't be seen through: EVE's resource colours
 /// laid over it read as nothing.
@@ -399,8 +402,12 @@ impl Map {
                             while x <= x1 {
                                 if let Some(v) = to_sphere(x as f64, y as f64, disc) {
                                     let f = facing_of(&v, disc);
-                                    if f >= min_facing {
-                                        let (lat, lon) = lat_lon(&apply(&qt, &v), mirrored);
+                                    // dev.348 (Tsa: the bottom of the map stays empty): EVE's camera
+                                    // can't tilt over the poles, so the caps past 60° are read from
+                                    // nearer the planet's edge (a cell keeps its most face-on look).
+                                    let (lat, lon) = if f >= POLAR_FACING { lat_lon(&apply(&qt, &v), mirrored) } else { (0.0, 0.0) };
+                                    let polar = !(PI / 6.0..=PI * 5.0 / 6.0).contains(&lat);
+                                    if f >= min_facing || (f >= POLAR_FACING && polar) {
                                         let row = ((lat / PI * gh as f64).floor() as usize).min(gh - 1);
                                         let col = ((lon / (2.0 * PI) * gw as f64).floor() as usize).min(gw - 1);
                                         let cell = row * gw + col;

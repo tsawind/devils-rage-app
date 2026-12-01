@@ -715,6 +715,8 @@
   function updatePage(s) {
     const cap = s.capture || {}, proc = s.proc || {};
     setHtml($("rates"), s.client ? `EVE <b>${Math.round(cap.fps || 0)}</b> fps · app <b>${Math.round(proc.fps || 0)}</b> fps · ${Math.round(proc.ms || 0)} ms · page <b>${pageTiming.fps}</b> fps · ${s.size ? s.size.join("×") : ""} · ${esc(cap.method || "starting")}` : "");
+    // dev.348: where each picture's time goes (hover the line).
+    { const pt = (proc && proc.parts) || {}; $("rates").title = s.client ? "Per picture (ms): " + Object.entries(pt).map(([k, v]) => k + " " + (Math.round(v * 10) / 10)).join(" · ") + (proc && proc.cores ? " · " + proc.cores + " cores" : "") : ""; }
     const pose = s.pose, own = s.sky && s.sky.own, bor = s.sky && s.sky.borrowed, base = s.base_map || {};
     // 1, 2
     setState(1, planet ? planet.name : "pick one", planet ? "ok" : "warn", !!planet && !!s.client);

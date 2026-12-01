@@ -294,6 +294,14 @@ struct Session {
     /// The "the rest is …" hints (sky, planet map, resource), worked out a few times a second.
     hints: [Option<String>; 3],
     hints_at: Option<Instant>,
+    /// dev.348 (Tsa: "it keeps losing the sky"): EVE darkens the sky while a resource is lit,
+    /// and the recorded sky (painted unlit) stops matching. This one is painted from the pictures
+    /// as they look now (planet, what's lit), only at facings the recorded sky gave, and followed
+    /// when the recorded sky can't be: (planet, what's lit, the sky).
+    live_sky: Option<(u64, String, Sky)>,
+    live_painted: Option<(f64, f64, Instant)>,
+    /// The facing this picture came from the live sky (never painted from).
+    by_live: bool,
 }
 
 /// Measuring a gas giant's rings from over its poles: the top first, then the bottom (with what
@@ -402,6 +410,9 @@ impl Default for Session {
             timing: [0.0; 6],
             hints: [None, None, None],
             hints_at: None,
+            live_sky: None,
+            live_painted: None,
+            by_live: false,
         }
     }
 }
@@ -888,6 +899,8 @@ impl Session {
         let tries = self.skies_to_try();
         // A gas giant with too little sky left beside its rings: none of it is trusted.
         let sky_usable = !gas || rings.is_none() || sky_share >= FOLLOW_MIN_SKY;
+        let live_key = (self.planet_id().unwrap_or(0), self.run.as_ref().map(|r| r.resource.clone()).unwrap_or_default());
+        self.by_live = false;
         if let Some(pose) = self.pose.as_mut() {
             pose.placed = false;
             pose.by_planet = false;
@@ -914,6 +927,25 @@ impl Session {
                     pose.level = fo.level;
                     pose.sky_of = Some(*id);
                     break;
+                }
+            }
+            // dev.348: the sky as it looks right now (darkened while a resource is lit).
+            if !pose.placed && sky_usable {
+                if let Some((pid, key, live)) = self.live_sky.as_mut() {
+                    if (*pid, key.as_str()) == (live_key.0, live_key.1.as_str()) && live.mirrored == pose.mirrored && live.coverage() > 0.02 {
+                        if let Ok(fo) = sky::follow(&view, live, predicted, None).or_else(|_| sky::follow(&view, live, now, None)) {
+                            if fo.coarse >= 0.5 {
+                                pose.before = Some(now);
+                                pose.yaw = fo.yaw;
+                                pose.pitch = fo.pitch;
+                                pose.placed = true;
+                                pose.coarse = fo.coarse;
+                                pose.stars = fo.stars;
+                                pose.level = fo.level;
+                                self.by_live = true;
+                            }
+                        }
+                    }
                 }
             }
             // Past a gas giant's broad rings (too little sky): placed on its own planet map, from
@@ -1118,6 +1150,24 @@ impl Session {
                             p.sky_of = Some(pid);
                             p.placed = true;
                         }
+                    }
+                }
+            }
+        }
+
+        // ---- dev.348: the sky as it looks now, from facings the recorded sky gave ----
+        if let (Some(pose), true) = (self.pose.as_ref(), sky_usable && self.rim_ok.0) {
+            if pose.placed && !pose.by_planet && !self.by_live && pose.sky_of.is_some() && self.ui.as_ref().is_some_and(|u| u.ready()) {
+                let due = self.live_painted.is_none_or(|(y, p, t)| t.elapsed() > Duration::from_millis(250) || (apart((y, p), (pose.yaw, pose.pitch)) > 0.5 * DEG && t.elapsed() > Duration::from_millis(80)));
+                if due {
+                    let fresh = self.live_sky.as_ref().is_none_or(|(pid, key, live)| (*pid, key.as_str()) != (live_key.0, live_key.1.as_str()) || live.mirrored != pose.mirrored);
+                    if fresh {
+                        self.live_sky = Some((live_key.0, live_key.1.clone(), Sky::new(pose.mirrored)));
+                    }
+                    let q = pose_q(pose.yaw, pose.pitch);
+                    self.live_painted = Some((pose.yaw, pose.pitch, Instant::now()));
+                    if let Some((_, _, live)) = self.live_sky.as_mut() {
+                        live.paint(&view, &q, &[sky::COARSE, sky::MEDIUM]);
                     }
                 }
             }

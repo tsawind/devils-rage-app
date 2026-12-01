@@ -16,6 +16,9 @@ pub const BASE_W: usize = 2048;
 pub const BASE_H: usize = 1024;
 /// Less face-on than this isn't painted (the edge is smeared and stretched).
 pub const BASE_FACING: f64 = 0.6;
+/// dev.348: the caps past 60° latitude, which the camera can't look straight down on, are also
+/// painted from this far out (a cell keeps its most face-on look).
+const BASE_POLAR_FACING: f64 = 0.4;
 /// A cell this face-on is as good as it gets: no more painting there.
 const SETTLED: f32 = 0.985;
 
@@ -66,7 +69,7 @@ fn spots_for(w: usize, h: usize, disc: &Disc) -> Vec<Spot> {
         for x in x0..=x1 {
             let Some(v) = to_sphere(x as f64 + 0.5, y as f64 + 0.5, disc) else { continue };
             let f = facing_of(&v, disc);
-            if f >= BASE_FACING {
+            if f >= BASE_POLAR_FACING {
                 out.push(Spot { pixel: (y * w + x) as u32, v: [v[0] as f32, v[1] as f32, v[2] as f32], facing: f as f32 });
             }
         }
@@ -166,6 +169,9 @@ impl Base {
             let col = ((lon / (2.0 * std::f32::consts::PI) * wf) as usize).min(w - 1);
             let c = row * w + col;
             let f = sp.facing;
+            if (f as f64) < BASE_FACING && (lat > std::f32::consts::FRAC_PI_6 && lat < 5.0 * std::f32::consts::FRAC_PI_6) {
+                continue;
+            }
             if self.best[c] >= SETTLED && f < self.best[c] {
                 continue;
             }
@@ -262,6 +268,9 @@ impl Base {
                 .iter()
                 .step_by(every)
                 .filter_map(|sp| {
+                    if (sp.facing as f64) < BASE_FACING {
+                        return None;
+                    }
                     let (x, y) = ((sp.pixel as usize % pic.w) as i64, (sp.pixel as usize / pic.w) as i64);
                     if x < k || y < k || x + k >= pic.w as i64 || y + k >= pic.h as i64 {
                         return None;
