@@ -321,6 +321,27 @@
       psel.title = "The client profile this group's rows get in the EVE launcher (Check / Update launcher use it)";
       psel.addEventListener("change", () => { prefs.launcher_profile = psel.value || null; save(); });
       prof.append(psel);
+      // 1 Dec: a character's own profile in this group (over the one above).
+      const own = el("div", "add");
+      const drawOwn = () => {
+        own.innerHTML = "";
+        own.append(el("span", "note", "Own profile for:"));
+        const mp = prefs.member_profiles || {};
+        Object.entries(mp).forEach(([name, p]) => {
+          const chip = el("span", "chip", `${name} → ${/^\d+$/.test(p) ? "Profile " + p : p} `);
+          const x = el("button", "sw", "✕"); x.title = "Back to the group's profile";
+          x.addEventListener("click", () => { delete mp[name]; prefs.member_profiles = mp; save(); drawOwn(); });
+          chip.append(x); own.append(chip);
+        });
+        const who = el("select"); who.append(new Option("character…", ""));
+        g.members.filter(m => !(prefs.hidden || []).includes(m.name) && !mp[m.name]).forEach(m => who.append(new Option(m.name, m.name)));
+        const which = el("select");
+        [...new Set(launcherProfiles || [])].forEach(p => which.append(new Option(/^\d+$/.test(p) ? "Profile " + p : p, p)));
+        const add = el("button", null, "Set");
+        add.addEventListener("click", () => { if (!who.value || !which.value) return; mp[who.value] = which.value; prefs.member_profiles = mp; save(); drawOwn(); });
+        own.append(who, which, add);
+      };
+      drawOwn();
       // The EVE launcher can't be set from here (its groups sit in its encrypted file), so a checklist.
       const accounts = [];
       ordered.forEach(n => { const m = g.members.find(x => x.name === n); if (m && !accounts.includes(m.account)) accounts.push(m.account); });
@@ -394,7 +415,7 @@
         } catch (e) { keep(String(e)); }
       });
       row.append(open, checkBtn, fix);
-      card.append(top, members, opts, cyc, lcyc, prof, stackRow(prefs, "seat-" + g.id, () => { save(); render(); }), row, said, check);
+      card.append(top, members, opts, cyc, lcyc, prof, own, stackRow(prefs, "seat-" + g.id, () => { save(); render(); }), row, said, check);
       host.append(card);
     });
   }

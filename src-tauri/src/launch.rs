@@ -263,6 +263,10 @@ pub struct GroupPrefs {
     /// none: each account's own numbered profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_profile: Option<String>,
+    /// 1 Dec (Tsa: "different profiles for different characters"): a character's own profile in
+    /// this group, over `launcher_profile` (Tsawind Gallente on "1", Darkness Holder on "Scan").
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub member_profiles: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -364,12 +368,13 @@ fn wanted_rows(app: &AppHandle, group: &str) -> Result<(Vec<LauncherRow>, Vec<St
     let g = seat.groups.iter().find(|g| g.name.eq_ignore_ascii_case(group.trim())).ok_or("No such group in Your accounts.")?;
     let prefs = load_prefs(app).groups.get(&g.id.to_string()).cloned().unwrap_or_default();
     let profile_for = |own: Option<String>| prefs.launcher_profile.clone().filter(|p| !p.is_empty()).or(own).unwrap_or_default();
+    let profile_of = |name: &str, own: Option<String>| prefs.member_profiles.get(name).filter(|p| !p.trim().is_empty()).cloned().unwrap_or_else(|| profile_for(own));
     let labels = login_labels(&seat);
     let mut wanted: Vec<LauncherRow> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
     for m in g.members.iter().filter(|m| !prefs.skipped.contains(&m.name) && !prefs.hidden.contains(&m.name)) {
         match launcher_account_of(app, &seat, &survey, &m.account) {
-            Some((login, own)) => wanted.push((login, m.name.clone(), profile_for(own))),
+            Some((login, own)) => wanted.push((login, m.name.clone(), profile_of(&m.name, own))),
             None => unknown.push(m.name.clone()),
         }
     }
@@ -1248,6 +1253,7 @@ pub fn save_seat_group_prefs(app: AppHandle, id: u64, prefs: GroupPrefs) -> Resu
         login_forward_hotkey: prefs.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
         login_backward_hotkey: prefs.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
         launcher_profile: prefs.launcher_profile.map(|p| p.trim().chars().take(40).collect::<String>()).filter(|p| !p.is_empty()),
+        member_profiles: prefs.member_profiles.into_iter().map(|(k, v)| (k, v.trim().chars().take(40).collect::<String>())).filter(|(_, v)| !v.is_empty()).take(100).collect(),
     };
     crate::cycle::forget(&format!("seat-{id}"));
     all.groups.insert(id.to_string(), clean);
