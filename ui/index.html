@@ -306,8 +306,14 @@
         }
         delete btn.dataset.armed;
       }
-      say((name ? "Logging in " + name : "Starting " + account) + (prof.value ? " on profile " + prof.value : "") + "… (hands off the launcher for a few seconds)");
-      try { say(await invoke("launch_with_profile", { account, character: name || null, profile: prof.value || null })); } catch (e) { say(String(e)); }
+      say((name ? "Logging in " + name : "Starting " + account) + (prof.value ? " on profile " + prof.value : "") + "… (checking its profile first; hands off the launcher" + (prof.value ? " for about 30 seconds: it puts the profile back after" : " for a few seconds") + ")");
+      // dev.346: its own profile goes along, so the launcher's setting is checked before every launch.
+      const own = (board.accounts.find(a => a.login === account) || {}).profile || null;
+      try {
+        const r = await invoke("launch_with_profile", { account, character: name || null, profile: prof.value || null, own });
+        say(r);
+        if (r.includes("⚠")) alert(r);
+      } catch (e) { say(String(e)); alert(String(e)); }
     });
     document.getElementById("quickLaunch").hidden = false;
   })();

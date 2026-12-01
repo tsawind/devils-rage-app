@@ -36,31 +36,42 @@ pub async fn launch_account(account: String) -> Result<String, String> {
 /// the launcher's profile for that account is set, the client starts, and after 12 s the
 /// account goes back to the profile it had (so its next normal launch is as before).
 #[tauri::command]
-pub async fn launch_with_profile(account: String, character: Option<String>, profile: Option<String>) -> Result<String, String> {
-    let (account, character, profile) = (account.trim().to_string(), character.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()), profile.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()));
+pub async fn launch_with_profile(account: String, character: Option<String>, profile: Option<String>, own: Option<String>) -> Result<String, String> {
+    let clean = |v: Option<String>| v.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    let (account, character, profile, own) = (account.trim().to_string(), clean(character), clean(profile), clean(own));
     tauri::async_runtime::spawn_blocking(move || {
-        let before = match &profile {
-            Some(p) => Some(imp::set_profile(&account, p)?),
-            None => None,
-        };
+        // dev.346 (Tsa): check the account's profile before every launch: the one asked for, or
+        // its own. A wrong one is set (and checked); if it can't be, nothing is launched.
+        let wanted = profile.clone().or(own.clone());
+        let mut said = Vec::new();
+        if let Some(w) = &wanted {
+            let before = imp::set_profile(&account, w)?;
+            if !before.eq_ignore_ascii_case(w) {
+                said.push(format!("{account} was on profile \"{before}\": set to {w} for this launch."));
+            }
+        }
         let started = match &character {
             Some(c) => imp::play_character(&account, c),
             None => imp::play_account(&account),
-        };
-        if let (Some(before), Some(p)) = (before, &profile) {
-            if !before.is_empty() && !before.eq_ignore_ascii_case(p) {
-                let account = account.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(12));
-                    // SAFETY: COM for this helper thread (the launcher is read through it).
-                    match imp::set_profile(&account, &before) {
-                        Ok(_) => log::info!("launcher: {account} is back on profile {before}"),
-                        Err(e) => log::warn!("launcher: couldn't put {account} back on profile {before}: {e}"),
-                    }
+        }?;
+        said.insert(0, started);
+        // Another profile than its own just for this launch: put its own back once the client
+        // has started, and read it again a few seconds later.
+        if let (Some(p), Some(o)) = (&profile, &own) {
+            if !p.eq_ignore_ascii_case(o) {
+                std::thread::sleep(std::time::Duration::from_secs(12));
+                let back = imp::set_profile(&account, o).and_then(|_| {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    imp::profile_now(&account)
                 });
+                match back {
+                    Ok(now) if now.trim().eq_ignore_ascii_case(o) => said.push(format!("{account} is back on its own profile {o} (checked).")),
+                    Ok(now) => said.push(format!("⚠ {account} shows profile \"{now}\", not its own {o}: set it by hand before launching it again.")),
+                    Err(e) => said.push(format!("⚠ {account} may not be back on profile {o}: {e}")),
+                }
             }
         }
-        started
+        Ok(said.join("\n"))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -460,6 +471,11 @@ mod imp {
         /// Enter: take the highlighted row.
         pub fn enter(hwnd: isize) -> bool {
             send(hwnd, &[key(VK_RETURN, 0, 0), key(VK_RETURN, 0, KEYEVENTF_KEYUP)])
+        }
+
+        /// Down: the next row in a list.
+        pub fn down(hwnd: isize) -> bool {
+            send(hwnd, &[key(VK_DOWN, 0, 0), key(VK_DOWN, 0, KEYEVENTF_KEYUP)])
         }
 
         /// Down then Enter: the first match in the list.
@@ -1242,51 +1258,91 @@ mod imp {
     /// 30 Nov (Tsa: "a profile dropdown"): set an account's client profile in the launcher
     /// (Account Settings → Select Client Profile → Choose Profile: typed in, Down + Enter, read
     /// back), then back to its EVE Online tab. Returns the profile it had before.
-    pub fn set_profile(account: &str, profile: &str) -> Result<String, String> {
-        let (hwnd, ua, root) = connect()?;
-        open_row(&ua, &root, account)?;
-        if !press_tab(&ua, &root, "Account Settings") {
+    /// The account's Select Client Profile page (its row, Account Settings, the sub-page).
+    fn open_profile_page(ua: &IUIAutomation, root: &IUIAutomationElement, account: &str) -> Result<(), String> {
+        open_row(ua, root, account)?;
+        if !press_tab(ua, root, "Account Settings") {
             return Err("Couldn't open the launcher's Account Settings.".into());
         }
-        let _ = sub_page(&ua, &root, "Select Client Profile");
-        std::thread::sleep(Duration::from_millis(300));
-        let nodes = scan(&ua, &root);
-        let at = nodes.iter().position(|n| n.name.trim().eq_ignore_ascii_case("choose profile")).ok_or("The launcher shows no Choose Profile box.")?;
-        let edit = nodes[at..].iter().find(|n| n.kind == UIA_EditControlTypeId.0).ok_or("The launcher shows no Choose Profile box.")?;
-        let before = value(&edit.el);
+        let _ = sub_page(ua, root, "Select Client Profile");
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(())
+    }
+
+    /// The Choose Profile box: its node index and value.
+    fn profile_box(nodes: &[Node]) -> Option<(usize, String)> {
+        let at = nodes.iter().position(|n| n.name.trim().eq_ignore_ascii_case("choose profile"))?;
+        let i = (at..nodes.len()).find(|&i| nodes[i].kind == UIA_EditControlTypeId.0)?;
+        Some((i, value(&nodes[i].el)))
+    }
+
+    /// 30 Nov (Tsa: Tsawind2 ended up on 12, not 2): read the account's profile fresh, from its
+    /// page opened again (the box can show what was typed before the pick lands).
+    fn read_profile_fresh(ua: &IUIAutomation, root: &IUIAutomationElement, account: &str) -> Result<String, String> {
+        let _ = press_tab(ua, root, "EVE Online");
+        std::thread::sleep(Duration::from_millis(500));
+        open_profile_page(ua, root, account)?;
+        profile_box(&scan(ua, root)).map(|(_, v)| v).ok_or("The launcher shows no Choose Profile box.".into())
+    }
+
+    /// What an account's client profile is now (read only).
+    pub fn profile_now(account: &str) -> Result<String, String> {
+        let (_, ua, root) = connect()?;
+        let shown = read_profile_fresh(&ua, &root, account);
+        let _ = press_tab(&ua, &root, "EVE Online");
+        shown
+    }
+
+    /// 30 Nov (Tsa: "a profile dropdown"): set an account's client profile in the launcher.
+    /// dev.346 (Tsa: "it didn't go slow enough… ended up loading profile 12"): typed in, then the
+    /// list's pick tried in turn (Enter, Down + Enter, Down Down + Enter…), each one checked by
+    /// opening the page again and reading the box: only the exact name counts ("12" is not
+    /// "2"). Back on the EVE Online tab after. Returns the profile it had before.
+    pub fn set_profile(account: &str, profile: &str) -> Result<String, String> {
+        let (hwnd, ua, root) = connect()?;
+        open_profile_page(&ua, &root, account)?;
+        let before = profile_box(&scan(&ua, &root)).map(|(_, v)| v).ok_or("The launcher shows no Choose Profile box.")?;
         if same_group(&before, profile) {
             let _ = press_tab(&ua, &root, "EVE Online");
             return Ok(before);
         }
-        if !keys::front(hwnd) {
-            return Err("The launcher didn't come to the front, so nothing was typed.".into());
-        }
-        for attempt in 0..2 {
-            std::thread::sleep(Duration::from_millis(if attempt == 0 { 450 } else { 300 }));
+        let mut shown = before.clone();
+        for downs in 0..=6 {
+            if !keys::front(hwnd) {
+                let _ = press_tab(&ua, &root, "EVE Online");
+                return Err(format!("The launcher lost the front while setting {account}'s profile: stopped. It shows \"{shown}\"; check it before launching that account."));
+            }
+            let nodes = scan(&ua, &root);
+            let Some((i, _)) = profile_box(&nodes) else { break };
             // SAFETY: as above.
             unsafe {
-                let _ = edit.el.SetFocus();
+                let _ = nodes[i].el.SetFocus();
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(300));
             if !keys::select_all_and_type(hwnd, profile) {
-                return Err("The launcher lost the front while typing: stopped.".into());
+                break;
             }
-            std::thread::sleep(Duration::from_millis(400));
-            if !keys::down_enter(hwnd) {
-                return Err("The launcher lost the front before Down + Enter: stopped.".into());
+            std::thread::sleep(Duration::from_millis(700));
+            for _ in 0..downs {
+                if !keys::down(hwnd) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
             }
-            std::thread::sleep(Duration::from_millis(600));
-            let now = scan(&ua, &root);
-            let shown = now.iter().position(|n| n.name.trim().eq_ignore_ascii_case("choose profile")).and_then(|i| now[i..].iter().find(|n| n.kind == UIA_EditControlTypeId.0)).map(|n| value(&n.el)).unwrap_or_default();
+            if !keys::enter(hwnd) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1200));
+            shown = read_profile_fresh(&ua, &root, account)?;
             if same_group(&shown, profile) {
-                log::info!("launcher: {account}'s client profile {before} → {profile}");
+                log::info!("launcher: {account}'s client profile {before} → {profile} (checked)");
                 let _ = press_tab(&ua, &root, "EVE Online");
                 return Ok(before);
             }
-            log::info!("launcher: {account}'s profile box says \"{shown}\" after typing \"{profile}\"");
+            log::info!("launcher: {account}'s profile shows \"{shown}\" after typing \"{profile}\" and {downs} Down; trying the next");
         }
         let _ = press_tab(&ua, &root, "EVE Online");
-        Err(format!("The launcher didn't take profile \"{profile}\" for {account} (is there a profile with that name?)."))
+        Err(format!("Couldn't set {account} to profile \"{profile}\": the launcher shows \"{shown}\". Set it by hand (Account Settings → Select Client Profile) before launching that account."))
     }
 
     pub fn launch(group: &str) -> Result<String, String> {
@@ -1393,6 +1449,9 @@ mod imp {
         Err("Only on Windows.".into())
     }
     pub fn set_profile(_account: &str, _profile: &str) -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn profile_now(_account: &str) -> Result<String, String> {
         Err("Only on Windows.".into())
     }
     pub fn add_group_rows(_group: &str, _create: bool, _rows: &[(String, String, String)]) -> Result<String, String> {

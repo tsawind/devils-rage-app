@@ -1197,8 +1197,18 @@ pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String
     // Its own spot first (an account's login screen remembers where you put it).
     if crate::clientwindows::keeps_a_spot(&name) {
         if let Some(spot) = crate::clientwindows::remembered(&app, &name) {
-            log::info!("{name}: to its own spot");
-            return crate::clientwindows::place_in_spot(&app, &name, handle, spot);
+            // dev.346 (Tsa: Chester came in at the DailyLogin size): a login screen is never
+            // resized by us. Its size is its profile's; EVE saves whatever size it has into that
+            // profile. A spot of another size: moved there, its own size kept.
+            let same_size = crate::clientwindows::window_spot(handle).is_some_and(|now| now.w == spot.w && now.h == spot.h);
+            if same_size {
+                log::info!("{name}: to its own spot");
+                return crate::clientwindows::place_in_spot(&app, &name, handle, spot);
+            }
+            if let Some(to) = near_spot(&app, handle, spot) {
+                log::info!("{name}: to its own spot, its own size kept ({}x{} remembered)", spot.w, spot.h);
+                return crate::clientwindows::place_window(handle, to);
+            }
         }
     }
     // Else near one of its account's characters. Their spot may be from the other display mode
@@ -1272,6 +1282,11 @@ fn remember_moved_logins(app: &AppHandle, watch: &mut HashMap<isize, LoginWatch>
             continue;
         }
         entry.saved = true;
+        // dev.346: not a login screen started in a launch group's own profile (DailyLogin): its
+        // window is that group's, not the account's (it saved 1040x807 as Login 3, 9, 11, 30).
+        if crate::startline::profile_of_window(handle).is_some_and(|p| crate::groupsetup::is_group_profile(&p)) {
+            continue;
+        }
         crate::clientwindows::remember_one(app, &name, rect);
         log::info!("{name}: remembered its spot {}x{} at {},{}", rect.w, rect.h, rect.x, rect.y);
     }
