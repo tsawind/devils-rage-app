@@ -128,6 +128,10 @@
       <input type="text" id="filter" placeholder="Find a character…" style="width: 220px">
       <button class="btn small" id="allLogins">Every account at the login screen</button>
       <button class="btn small" id="clearAll">Clear</button>
+      <span class="muted" style="font-size: 12px; margin-left: 6px">One character of every account:</span>
+      <button class="btn small slotPick" data-slot="0" title="Each account's Main character (else its first)">Slot 1</button>
+      <button class="btn small slotPick" data-slot="1" title="Each account's Second character (else its second)">Slot 2</button>
+      <button class="btn small slotPick" data-slot="2" title="Each account's Third character (else its third)">Slot 3</button>
     </div>
     <div class="accounts" id="accounts" style="max-height: 420px"></div>
   </section>
@@ -217,6 +221,7 @@
     [1600, 900], [1600, 1024], [1600, 1200], [1680, 1050], [1920, 1080], [1920, 1200], [1920, 1440], [2048, 1536], [2560, 1440], [2560, 1600], [3840, 2160]];
   const STEPS = [["start", "Start"], ["name", "Name"], ["who", "Who's in it"], ["base", "Settings from"], ["sound", "Sound & graphics"], ["window", "Window"], ["keys", "Pedal keys"], ["review", "Create"]];
 
+  let slotGroups = [];
   let accounts = [], pick = {}, keys = { forward: null, backward: null }, loginNames = {};
   let editing = null; // { profile, name } while changing a group made here
   let levers = [], prefsList = [], values = {}, prefs = {};
@@ -607,6 +612,21 @@
   $("filter").addEventListener("input", renderAccounts);
   $("allLogins").addEventListener("click", () => { accounts.forEach(a => { pick[a.nickname] = "login"; }); render(); });
   $("clearAll").addEventListener("click", () => { pick = {}; render(); });
+  // 30 Nov: slot N of every account: its character in that corp slot group, else the characters
+  // not in any slot fill the free slots in the account's order.
+  function slotCharacter(a, n) {
+    const by = [null, null, null];
+    a.characters.forEach(c => { const k = slotGroups.findIndex(s => s.has(c.id)); if (k >= 0 && !by[k]) by[k] = c; });
+    const rest = a.characters.filter(c => !by.includes(c));
+    for (let k = 0; k < 3; k++) if (!by[k]) by[k] = rest.shift() || null;
+    return by[n];
+  }
+  document.querySelectorAll(".slotPick").forEach(b => b.addEventListener("click", () => {
+    const n = Number(b.dataset.slot);
+    pick = {};
+    accounts.forEach(a => { const c = slotCharacter(a, n); if (c) pick[a.nickname] = c.id; });
+    render();
+  }));
   $("baseline").addEventListener("change", render);
   $("preset").addEventListener("change", () => usePreset($("preset").value));
   $("winOn").addEventListener("change", () => { win.on = $("winOn").checked; if (!win.on && placing) stopPlacing(); renderWindow(); });
@@ -628,7 +648,10 @@
     usePreset("alt");
     $("keys").append(keyButton("Next", (k) => { keys.forward = k; }), keyButton("Prev", (k) => { keys.backward = k; }));
     try { await invoke("seat_refresh"); } catch (e) { status("Your accounts: " + e, "bad"); }
-    accounts = (await invoke("seat_launch_groups").catch(() => ({ accounts: [] }))).accounts || [];
+    const lg = await invoke("seat_launch_groups").catch(() => ({ accounts: [] }));
+    accounts = lg.accounts || [];
+    // 30 Nov (Tsa: "divide all my accounts into 3 groups"): the corp slots Main / Second / Third.
+    slotGroups = ["Main", "Second", "Third"].map(n => new Set((((lg.groups || []).map(x => x.group).find(g => g && g.name === n)) || { members: [] }).members.map(m => m.character_id)));
     loginNames = await invoke("account_login_names").catch(() => ({}));
     accounts.sort((a, b) => natural(a.nickname, b.nickname));
     go(0);
