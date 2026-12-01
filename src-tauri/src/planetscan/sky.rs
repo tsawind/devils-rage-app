@@ -1458,15 +1458,21 @@ pub fn rim_still_there(pic: &Pic, disc: &Disc) -> bool {
             continue;
         }
         rays += 1;
-        let (mut best, mut at) = (0.0, 0.0);
-        for k in 2..prof.len() - 2 {
-            let step = (prof[k + 2].1 + prof[k + 1].1 - prof[k - 1].1 - prof[k - 2].1).abs() / 2.0;
-            if step > best {
-                best = step;
-                at = prof[k].0;
-            }
-        }
-        if best > 10.0 && (at - disc.r).abs() < disc.r * 0.06 {
+        // dev.347 (Tsa, lava planet with Felsic Magma lit): a clear step at the edge counts even
+        // when a glowing spot just inside it is a sharper step (it used to take only the sharpest).
+        // Inside brighter than outside at that step (sky outside), and the band just outside the
+        // edge darker than the band just inside: a zoomed-in planet (texture both sides) fails.
+        let mean = |lo: f64, hi: f64| {
+            let v: Vec<f64> = prof.iter().filter(|(r, _)| *r >= disc.r * lo && *r <= disc.r * hi).map(|(_, l)| *l).collect();
+            if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 }
+        };
+        let darker_outside = mean(1.08, 1.2) + 6.0 < mean(0.82, 0.94);
+        let at_edge = darker_outside
+            && (2..prof.len() - 2).any(|k| {
+                let step = (prof[k - 1].1 + prof[k - 2].1 - prof[k + 2].1 - prof[k + 1].1) / 2.0;
+                step > 10.0 && (prof[k].0 - disc.r).abs() < disc.r * 0.06
+            });
+        if at_edge {
             agree += 1;
         }
     }
