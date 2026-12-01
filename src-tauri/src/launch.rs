@@ -1610,13 +1610,20 @@ mod hotkeys {
             .collect();
         let last = LAST.lock().unwrap().clone();
         let holds_front = |order: &[String]| front_names.iter().any(|n| order.contains(n));
+        // 1 Dec (Tsa: the pedal did nothing right after launching PI 2 until a client was clicked):
+        // with no client of the key's stacks in front (the launcher or the app is), the stack
+        // with open clients wins, the one used last first, then the one with the most open.
+        let open_in = |order: &[String]| order.iter().filter(|n| clients.iter().any(|(c, _)| c == *n)).count();
         let chosen = candidates
             .iter()
             .find(|c| Some(&c.0) == last.as_ref() && holds_front(&c.3))
             .or_else(|| candidates.iter().find(|c| holds_front(&c.3)))
+            .or_else(|| candidates.iter().find(|c| Some(&c.0) == last.as_ref() && open_in(&c.3) > 0))
+            .or_else(|| candidates.iter().filter(|c| open_in(&c.3) > 0).max_by_key(|c| open_in(&c.3)))
             .or_else(|| candidates.iter().find(|c| Some(&c.0) == last.as_ref()))
             .or(candidates.first());
         let Some((group_id, forward, group, order)) = chosen.cloned() else { return };
+        log::info!("pedal: {} {} ({} open in it; front: {})", group.name, if forward { "next" } else { "back" }, open_in(&order), front_names.first().map_or("not a client", String::as_str));
         *LAST.lock().unwrap() = Some(group_id.clone());
         let mut open: HashSet<String> = clients.iter().map(|(name, _)| name.clone()).collect();
         open.extend(logins.iter().map(|h| format!("login:{h}")));

@@ -51,6 +51,10 @@ pub struct BarSettings {
     /// live by us when they open in EVE's Window mode.
     #[serde(default)]
     pub bare: BTreeSet<String>,
+    /// 1 Dec: clients locked in place (⚙ → Lock), kept across restarts; "profile:PI1" locks every
+    /// client started with that launch group's profile (Tsa: the default setup is locked).
+    #[serde(default)]
+    pub locked: BTreeSet<String>,
     /// "right" (default), "center" or "left" (past EVE's Neocom).
     #[serde(default = "default_corner")]
     pub corner: String,
@@ -85,7 +89,7 @@ pub fn bar_width(buttons: &[String]) -> f64 {
 
 impl Default for BarSettings {
     fn default() -> Self {
-        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), corner: default_corner(), buttons: default_buttons(), version: 1 }
+        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), corner: default_corner(), buttons: default_buttons(), version: 1 }
     }
 }
 
@@ -150,7 +154,18 @@ pub fn unlocked(name: &str) -> bool {
 }
 
 fn locked(name: &str) -> bool {
-    LOCKED.lock().unwrap().as_ref().is_some_and(|set| set.contains(name))
+    let profile_key = handle_of(name).and_then(crate::startline::known_profile_of_window).flatten().map(|p| format!("profile:{p}"));
+    let guard = LOCKED.lock().unwrap();
+    let Some(set) = guard.as_ref() else { return false };
+    set.contains(name) || profile_key.is_some_and(|k| set.contains(&k))
+}
+
+/// The saved locks into memory, once.
+fn load_locked(app: &AppHandle) {
+    let mut guard = LOCKED.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(settings(app).locked.into_iter().collect());
+    }
 }
 
 pub fn label_for(name: &str) -> String {
@@ -1369,6 +1384,7 @@ pub fn clientbar_resize_live(name: String, width: i32, height: i32) -> Result<St
 /// This client's details for the bar's ⚙.
 #[tauri::command]
 pub fn clientbar_info(app: AppHandle, name: String) -> serde_json::Value {
+    load_locked(&app);
     let handle = handle_of(&name);
     let floating = settings(&app).floating.contains(&name);
     let frame = handle.and_then(win::frame);
@@ -1390,14 +1406,31 @@ pub fn clientbar_info(app: AppHandle, name: String) -> serde_json::Value {
 }
 
 #[tauri::command]
-pub fn clientbar_lock(name: String, locked: bool) {
-    let mut guard = LOCKED.lock().unwrap();
-    let set = guard.get_or_insert_with(HashSet::new);
-    if locked {
-        set.insert(name);
-    } else {
-        set.remove(&name);
+pub fn clientbar_lock(app: AppHandle, name: String, locked: bool) {
+    load_locked(&app);
+    // On a launch group's own profile the lock is the profile's: every client started with it.
+    let profile_key = handle_of(&name).and_then(crate::startline::profile_of_window).filter(|p| crate::groupsetup::is_group_profile(p)).map(|p| format!("profile:{p}"));
+    let keys: Vec<String> = std::iter::once(name).chain(profile_key).collect();
+    {
+        let mut guard = LOCKED.lock().unwrap();
+        let set = guard.get_or_insert_with(HashSet::new);
+        for k in &keys {
+            if locked {
+                set.insert(k.clone());
+            } else {
+                set.remove(k);
+            }
+        }
     }
+    change(&app, |s| {
+        for k in &keys {
+            if locked {
+                s.locked.insert(k.clone());
+            } else {
+                s.locked.remove(k);
+            }
+        }
+    });
 }
 
 /// Which buttons the bars show (⚙ → Buttons on the bar).
@@ -1461,6 +1494,7 @@ fn ghost(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 /// let go and the client moves there once, at its exact size, and is remembered at its new spot.
 #[tauri::command]
 pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
+    load_locked(&app);
     if locked(&name) {
         return Err("This client is locked in place (⚙ → Unlock).".into());
     }
