@@ -495,6 +495,33 @@ mod imp {
             send(hwnd, &[key(VK_DOWN, 0, 0), key(VK_DOWN, 0, KEYEVENTF_KEYUP)])
         }
 
+        fn tap(hwnd: isize, vk: VIRTUAL_KEY, shift: bool) -> bool {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
+            if shift {
+                send(hwnd, &[key(VK_SHIFT, 0, 0), key(vk, 0, 0), key(vk, 0, KEYEVENTF_KEYUP), key(VK_SHIFT, 0, KEYEVENTF_KEYUP)])
+            } else {
+                send(hwnd, &[key(vk, 0, 0), key(vk, 0, KEYEVENTF_KEYUP)])
+            }
+        }
+
+        /// dev.357 (Tsa: "use tab, shift tab, arrows, and enter"): Tab / Shift+Tab.
+        pub fn tab(hwnd: isize, back: bool) -> bool {
+            tap(hwnd, windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_TAB, back)
+        }
+
+        /// Esc: close an open list.
+        pub fn escape(hwnd: isize) -> bool {
+            tap(hwnd, windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE, false)
+        }
+
+        /// Ctrl+A, Backspace: empty the box (after a row is added, the launcher leaves the typed
+        /// account in the new empty row's box).
+        pub fn clear(hwnd: isize) -> bool {
+            const VK_A: VIRTUAL_KEY = 0x41;
+            send(hwnd, &[key(VK_CONTROL, 0, 0), key(VK_A, 0, 0), key(VK_A, 0, KEYEVENTF_KEYUP), key(VK_CONTROL, 0, KEYEVENTF_KEYUP)])
+                && tap(hwnd, windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_BACK, false)
+        }
+
         /// Down then Enter: the first match in the list.
         pub fn down_enter(hwnd: isize) -> bool {
             send(hwnd, &[key(VK_DOWN, 0, 0), key(VK_DOWN, 0, KEYEVENTF_KEYUP)]) && {
@@ -1167,11 +1194,6 @@ mod imp {
         rows
     }
 
-    /// Which of the group's rows is this account + character ("" at the login screen).
-    fn row_index(nodes: &[Node], group: &str, account: &str, character: &str) -> Option<usize> {
-        row_nodes(nodes, group).iter().position(|(u, c, _)| same_group(&value(&nodes[*u].el), account) && c.trim().eq_ignore_ascii_case(character.trim()))
-    }
-
     /// dev.356: pick a row's character. The Character box is a list, not a text box (Tsa's
     /// screenshots): it gets the keyboard, Down opens the list on its first name, so Down × k +
     /// Enter picks the k-th; after each try the row is read again and only the exact name counts.
@@ -1276,46 +1298,180 @@ mod imp {
         Ok(Some(rows))
     }
 
-    /// Remove one row: the button on the row's own line, furthest right (its ✕), never one named
-    /// for an account, a launch or CREATE. Checked after: the row must be gone, else stop.
-    fn remove_row(ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, account: &str, character: &str) -> Result<(), String> {
+    /// dev.357: the element with the keyboard right now.
+    fn focused(ua: &IUIAutomation) -> Option<IUIAutomationElement> {
+        // SAFETY: plain query.
+        unsafe { ua.GetFocusedElement() }.ok()
+    }
+
+    fn is_focused(ua: &IUIAutomation, el: &IUIAutomationElement) -> bool {
+        // SAFETY: plain compare.
+        focused(ua).is_some_and(|f| unsafe { ua.CompareElements(&f, el) }.is_ok_and(|b| b.as_bool()))
+    }
+
+    /// Put the keyboard in one box (the only step that isn't a key) and check it's there.
+    fn focus_on(ua: &IUIAutomation, el: &IUIAutomationElement) -> bool {
+        for _ in 0..3 {
+            // SAFETY: plain call on a launcher element.
+            unsafe {
+                let _ = el.SetFocus();
+            }
+            std::thread::sleep(Duration::from_millis(600));
+            if is_focused(ua, el) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Wait (laggy page) until `ok` holds on a fresh read, up to `secs`.
+    fn wait_for(ua: &IUIAutomation, root: &IUIAutomationElement, secs: u64, ok: impl Fn(&[Node]) -> bool) -> bool {
+        for _ in 0..secs * 2 {
+            if ok(&scan(ua, root)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        false
+    }
+
+    fn key_ok(done: bool) -> Result<(), String> {
+        if done { Ok(()) } else { Err("The launcher lost the front: stopped.".into()) }
+    }
+
+    /// Row `r`'s cells as the launcher shows them now: (account, character, profile).
+    fn row_text(nodes: &[Node], group: &str, r: usize) -> Option<Row> {
+        let rows = row_nodes(nodes, group);
+        let (u, c, p) = rows.get(r)?;
+        Some((value(&nodes[*u].el), c.clone(), p.map(|p| value(&nodes[p].el)).unwrap_or_default()))
+    }
+
+    /// Type into the focused box slowly, take the list's first match (Down, Enter), and check.
+    fn kb_choose(hwnd: isize, text: &str) -> Result<(), String> {
+        key_ok(keys::type_slow(hwnd, text, 70))?;
+        std::thread::sleep(Duration::from_millis(1500));
+        key_ok(keys::down(hwnd))?;
+        std::thread::sleep(Duration::from_millis(600));
+        key_ok(keys::enter(hwnd))
+    }
+
+    /// Take row `r` off: keyboard in its User account box, Esc, Tab to the box's ✕ (checked:
+    /// a button inside the box), Enter, then wait for the row to go.
+    fn kb_remove_row(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, row: &Row) -> Result<(), String> {
         let nodes = scan(ua, root);
-        let (start, end) = group_range(&nodes, group).ok_or("Lost the group.")?;
-        let who = if character.is_empty() { format!("{account} (login screen)") } else { format!("{account} / {character}") };
-        let r = row_index(&nodes, group, account, character).ok_or(format!("Couldn't find the row {who}."))?;
         let rows = row_nodes(&nodes, group);
-        let line = rect_of(&nodes[rows[r].0].el).ok_or("The row has no place on screen.")?;
-        let mid = (line.1 + line.3) / 2;
-        // dev.355: the ✕ inside the row's User account box (between it and the Character box):
-        // the row has no remove button of its own (Tsa's screenshot).
-        // The ✕ sits inside the account box: just right of its middle, left of its right edge + 4.
-        let right_edge = line.2 + 4;
-        let pick = (start + 1..end)
-            .filter(|&i| nodes[i].kind == UIA_ButtonControlTypeId.0 && pattern::<IUIAutomationExpandCollapsePattern>(&nodes[i].el, UIA_ExpandCollapsePatternId).is_none())
-            .filter(|&i| {
-                let name = nodes[i].name.to_lowercase();
-                !name.contains("account") && !name.contains("launch") && !name.contains("create") && !name.contains("play")
-            })
-            .filter_map(|i| rect_of(&nodes[i].el).map(|r| (i, r)))
-            .filter(|(_, r)| r.0 > line.0 && r.2 <= right_edge && ((r.1 + r.3) / 2 - mid).abs() < 20)
-            .max_by_key(|(_, r)| r.0);
-        let Some((i, _)) = pick else {
-            for i in start + 1..end {
-                log::info!("launcher row learn: kind {} {:?} {:?}", nodes[i].kind, nodes[i].name, rect_of(&nodes[i].el));
-            }
-            return Err(format!("Couldn't find the remove button on {who}'s row (written to the log): remove it in the launcher by hand."));
-        };
-        log::info!("launcher: {group} - {who}: pressing {:?}", nodes[i].name);
-        if !press(&nodes[i].el) {
-            return Err(format!("The remove button on {who}'s row didn't press."));
+        let (u, _, _) = rows.get(r).ok_or("the row isn't there")?;
+        if !same_group(&value(&nodes[*u].el), &row.0) {
+            return Err(format!("row {} shows {} now", r + 1, value(&nodes[*u].el)));
         }
-        for _ in 0..8 {
-            std::thread::sleep(Duration::from_millis(400));
-            if row_index(&scan(ua, root), group, account, character).is_none() {
-                return Ok(());
+        let boxr = rect_of(&nodes[*u].el).ok_or("the row has no place on screen")?;
+        let count = rows.len();
+        if !focus_on(ua, &nodes[*u].el) {
+            return Err("couldn't put the keyboard in its User account box: nothing pressed".into());
+        }
+        key_ok(keys::escape(hwnd))?;
+        std::thread::sleep(Duration::from_millis(500));
+        key_ok(keys::tab(hwnd, false))?;
+        std::thread::sleep(Duration::from_millis(700));
+        let on_x = focused(ua).filter(|f| unsafe { f.CurrentControlType() }.is_ok_and(|t| t == UIA_ButtonControlTypeId)).and_then(|f| rect_of(&f)).is_some_and(|b| b.0 >= boxr.0 && b.2 <= boxr.2 + 4 && ((b.1 + b.3) / 2 - (boxr.1 + boxr.3) / 2).abs() < 20);
+        if !on_x {
+            let _ = keys::escape(hwnd);
+            return Err("Tab didn't land on the box's ✕: nothing pressed".into());
+        }
+        key_ok(keys::enter(hwnd))?;
+        let gone = wait_for(ua, root, 10, |n| row_nodes(n, group).len() < count);
+        let _ = keys::escape(hwnd);
+        std::thread::sleep(Duration::from_millis(500));
+        if gone { Ok(()) } else { Err("pressed its ✕ but the row stayed".into()) }
+    }
+
+    /// Row `r`'s client profile: keyboard in its box, type, first match, check.
+    fn kb_profile(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, profile: &str) -> Result<(), String> {
+        let nodes = scan(ua, root);
+        let p = row_nodes(&nodes, group).get(r).and_then(|x| x.2).ok_or("no Client profile box on the row")?;
+        if !is_focused(ua, &nodes[p].el) && !focus_on(ua, &nodes[p].el) {
+            return Err("couldn't put the keyboard in the Client profile box: nothing typed".into());
+        }
+        kb_choose(hwnd, profile)?;
+        let set = wait_for(ua, root, 8, |n| row_text(n, group, r).is_some_and(|t| t.2.trim().eq_ignore_ascii_case(profile.trim())));
+        let _ = keys::escape(hwnd);
+        std::thread::sleep(Duration::from_millis(400));
+        if set {
+            return Ok(());
+        }
+        let shows = row_text(&scan(ua, root), group, r).map(|t| t.2).unwrap_or_default();
+        Err(format!("the box shows \"{shows}\" instead of \"{profile}\": stopped"))
+    }
+
+    /// Add row `r` at the bottom, the way Tsa does it by hand (dev.357, tried on PI 1):
+    /// account box: type, Down, Enter → the launcher adds the row and a new empty one, leaving
+    /// the typed name in the empty one (Ctrl+A, Backspace, Esc) → Shift+Tab ×3 to the new row's
+    /// Character (its list opens): type, Down, Enter → Tab ×2 to its Client profile: type,
+    /// Down, Enter. Each step is read back; anything unexpected stops it.
+    fn kb_add_row(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, w: &Row) -> Result<(), String> {
+        let (account, character, profile) = w;
+        let nodes = scan(ua, root);
+        let rows = row_nodes(&nodes, group);
+        if rows.len() != r + 1 {
+            return Err(format!("expected {} filled rows above the empty one, found {}", r, rows.len().saturating_sub(1)));
+        }
+        let empty = rows[r].0;
+        if !value(&nodes[empty].el).trim().is_empty() {
+            let _ = focus_on(ua, &nodes[empty].el) && keys::clear(hwnd);
+        }
+        if !is_focused(ua, &nodes[empty].el) && !focus_on(ua, &nodes[empty].el) {
+            return Err("couldn't put the keyboard in the empty User account box: nothing typed".into());
+        }
+        kb_choose(hwnd, account)?;
+        if !wait_for(ua, root, 10, |n| row_nodes(n, group).len() == r + 2 && row_text(n, group, r).is_some_and(|t| same_group(&t.0, account))) {
+            let shows = row_text(&scan(ua, root), group, r).map(|t| t.0).unwrap_or_default();
+            return Err(format!("the launcher didn't add the row (account box shows \"{shows}\")"));
+        }
+        // The typed name is left in the new empty row: clear it so it isn't added by mistake.
+        std::thread::sleep(Duration::from_millis(500));
+        let nodes = scan(ua, root);
+        let next = row_nodes(&nodes, group).get(r + 1).map(|x| x.0).ok_or("no new empty row")?;
+        if !is_focused(ua, &nodes[next].el) && !focus_on(ua, &nodes[next].el) {
+            return Err("lost the keyboard after adding the row".into());
+        }
+        key_ok(keys::clear(hwnd))?;
+        std::thread::sleep(Duration::from_millis(400));
+        key_ok(keys::escape(hwnd))?;
+        std::thread::sleep(Duration::from_millis(600));
+        if !character.is_empty() {
+            for _ in 0..3 {
+                key_ok(keys::tab(hwnd, true))?;
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            // Checked: the keyboard is on this row's line, between its account and profile boxes.
+            let nodes = scan(ua, root);
+            let rows = row_nodes(&nodes, group);
+            let ur = rect_of(&nodes[rows[r].0].el).ok_or("the row has no place on screen")?;
+            let pl = rows[r].2.and_then(|p| rect_of(&nodes[p].el)).map_or(i32::MAX, |p| p.0);
+            let on_char = focused(ua).and_then(|f| rect_of(&f)).is_some_and(|f| ((f.1 + f.3) / 2 - (ur.1 + ur.3) / 2).abs() < 20 && f.0 >= ur.2 && f.2 <= pl);
+            if !on_char {
+                let _ = keys::escape(hwnd);
+                return Err("Shift+Tab didn't land on the row's Character box: nothing typed".into());
+            }
+            kb_choose(hwnd, character)?;
+            if !wait_for(ua, root, 8, |n| row_text(n, group, r).is_some_and(|t| t.1.trim().eq_ignore_ascii_case(character.trim()))) {
+                let _ = keys::escape(hwnd);
+                let shows = row_text(&scan(ua, root), group, r).map(|t| t.1).unwrap_or_default();
+                return Err(format!("Character shows \"{shows}\" instead of \"{character}\""));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            // Tab ×2: past the character's ✕ to the profile box (picking a character resets it).
+            for _ in 0..2 {
+                key_ok(keys::tab(hwnd, false))?;
+                std::thread::sleep(Duration::from_millis(600));
             }
         }
-        Err(format!("Pressed the button on {who}'s row but the row stayed: stopped."))
+        if !profile.is_empty() {
+            kb_profile(hwnd, ua, root, group, r, profile)?;
+        }
+        let _ = keys::escape(hwnd);
+        std::thread::sleep(Duration::from_millis(800));
+        Ok(())
     }
 
     pub fn sync_group(group: &str, wanted: &[Row]) -> Result<(String, Vec<Row>), String> {
@@ -1345,62 +1501,45 @@ mod imp {
         open_group(&ua, &root, group)?;
         let have = rows_now(&scan(&ua, &root), group);
         let label = |r: &Row| if r.1.is_empty() { format!("{} (login screen)", r.0) } else { format!("{} / {}", r.0, r.1) };
-        // 1. Rows the group shouldn't have.
-        for row in have.iter().filter(|h| !wanted.iter().any(|w| same(w, h))) {
-            if let Err(e) = remove_row(&ua, &root, group, &row.0, &row.1) {
-                close_manage(hwnd, &ua, &root);
-                return Err(stop(e, &done));
+        let fail = |e: String, done: &[String]| -> String {
+            let _ = keys::escape(hwnd);
+            close_manage(hwnd, &ua, &root);
+            stop(e, done)
+        };
+        // dev.357 (Tsa: "delete everything down to tsawind2… do it all with hotkeys"): the
+        // launcher starts rows top to bottom and only adds at the bottom, so keep the rows that
+        // already match from the top, take every row below them off (bottom first), then add the
+        // rest in order. All by keyboard, each step read back before the next.
+        let keep = have.iter().zip(wanted).take_while(|(h, w)| same(w, h)).count();
+        for (r, row) in have.iter().enumerate().skip(keep).rev() {
+            if let Err(e) = kb_remove_row(hwnd, &ua, &root, group, r, row) {
+                return Err(fail(format!("removing {}: {e}", label(row)), &done));
             }
             log::info!("launcher: {group} - {}", label(row));
             done.push(format!("removed {}", label(row)));
         }
-        // 2. Rows on the wrong client profile.
-        for w in wanted.iter().filter(|w| !w.2.is_empty() && have.iter().any(|h| same(w, h) && !h.2.trim().eq_ignore_ascii_case(w.2.trim()))) {
-            if !keys::front(hwnd) {
-                return Err(stop("The launcher lost the front: stopped.".into(), &done));
+        for (r, w) in wanted.iter().enumerate().take(keep) {
+            if !w.2.is_empty() && !have[r].2.trim().eq_ignore_ascii_case(w.2.trim()) {
+                if let Err(e) = kb_profile(hwnd, &ua, &root, group, r, &w.2) {
+                    return Err(fail(format!("{} profile {}: {e}", label(w), w.2), &done));
+                }
+                done.push(format!("{} on profile {}", label(w), w.2));
             }
-            let find = |nodes: &[Node]| -> Option<usize> {
-                let r = row_index(nodes, group, &w.0, &w.1)?;
-                row_nodes(nodes, group).get(r).and_then(|x| x.2)
-            };
-            if let Err(e) = type_pick(hwnd, &ua, &root, &find, &w.2, true) {
-                close_manage(hwnd, &ua, &root);
-                return Err(stop(format!("{} profile {}: {e}", label(w), w.2), &done));
-            }
-            done.push(format!("{} on profile {}", label(w), w.2));
         }
-        // 3. Rows it lacks, typed into its empty last row.
-        for (account, character, profile) in wanted.iter().filter(|w| !have.iter().any(|h| same(w, h))) {
-            let w = (account.clone(), character.clone(), profile.clone());
-            let last_of = |label: &'static str| move |nodes: &[Node]| -> Option<usize> { boxes_in(nodes, group, label).last().copied() };
-            let before = boxes_in(&scan(&ua, &root), group, "User account").len();
-            let result = type_pick(hwnd, &ua, &root, &last_of("User account"), account, true)
-                .and_then(|()| {
-                    // The launcher adds a fresh empty row once one is filled: wait for it (laggy page).
-                    for _ in 0..12 {
-                        if boxes_in(&scan(&ua, &root), group, "User account").len() > before {
-                            return Ok(());
-                        }
-                        std::thread::sleep(Duration::from_millis(500));
-                    }
-                    Ok(())
-                })
-                // Character first: picking one puts the row's profile back to Default.
-                .and_then(|()| if character.is_empty() { Ok(()) } else { pick_character(hwnd, &ua, &root, group, account, character) })
-                .and_then(|()| {
-                    if profile.is_empty() {
-                        return Ok(());
-                    }
-                    let profile_box = |nodes: &[Node]| -> Option<usize> { row_nodes(nodes, group).iter().rev().find(|(u, _, _)| same_group(&value(&nodes[*u].el), account)).and_then(|r| r.2) };
-                    type_pick(hwnd, &ua, &root, &profile_box, profile, true)
-                });
-            if let Err(e) = result {
-                close_manage(hwnd, &ua, &root);
-                return Err(stop(format!("{}: {e}", label(&w)), &done));
+        for (r, w) in wanted.iter().enumerate().skip(keep) {
+            if let Err(e) = kb_add_row(hwnd, &ua, &root, group, r, w) {
+                return Err(fail(format!("adding {}: {e}", label(w)), &done));
             }
-            log::info!("launcher: {group} + {} / {profile}", label(&w));
-            done.push(format!("added {}", label(&w)));
-            std::thread::sleep(Duration::from_millis(1500));
+            log::info!("launcher: {group} + {} / {}", label(w), w.2);
+            done.push(format!("added {}", label(w)));
+        }
+        // The whole group read back against what was wanted, row by row.
+        std::thread::sleep(Duration::from_millis(1500));
+        let now = rows_now(&scan(&ua, &root), group);
+        let right = now.len() == wanted.len() && now.iter().zip(wanted).all(|(h, w)| same(w, h) && (w.2.is_empty() || h.2.trim().eq_ignore_ascii_case(w.2.trim())));
+        if !right {
+            let shown = now.iter().map(|r| format!("{} · {} · {}", r.0, if r.1.is_empty() { "login screen" } else { &r.1 }, r.2)).collect::<Vec<_>>().join("\n  ");
+            return Err(fail(format!("⚠ The group doesn't read back as wanted. The launcher shows:\n  {shown}"), &done));
         }
         std::thread::sleep(Duration::from_millis(600));
         let after = rows_now(&scan(&ua, &root), group);

@@ -364,7 +364,16 @@ fn wanted_rows(app: &AppHandle, group: &str) -> Result<(Vec<LauncherRow>, Vec<St
             None => unknown.push(l.account.clone()),
         }
     }
+    // dev.357 (Tsa: the launcher starts a group's rows top to bottom, "that is the launch order"):
+    // rows in account order, tsawind2 before tsawind9 before tsawind11.
+    wanted.sort_by_key(|r| account_order(&r.0));
     Ok((wanted, unknown))
+}
+
+/// "Tsawind11" → ("tsawind", 11): letters, then the number at the end (none: 0).
+fn account_order(login: &str) -> (String, u32) {
+    let digits: String = login.chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
+    (login[..login.len() - digits.len()].to_lowercase(), digits.parse().unwrap_or(0))
 }
 
 fn same_row(a: &LauncherRow, b: &LauncherRow) -> bool {
@@ -381,7 +390,10 @@ fn compare_rows(wanted: &[LauncherRow], have: Option<&[LauncherRow]>) -> serde_j
         .iter()
         .filter_map(|w| have.iter().find(|h| same_row(w, h)).filter(|h| !w.2.is_empty() && !h.2.trim().eq_ignore_ascii_case(w.2.trim())).map(|h| serde_json::json!({ "account": w.0, "character": w.1, "has": h.2, "wants": w.2 })))
         .collect();
-    serde_json::json!({ "missing": missing, "extra": extra, "profile": profile })
+    // dev.357: the rows both have, in the launcher's order, must follow `wanted`'s order.
+    let at: Vec<usize> = have.iter().filter_map(|h| wanted.iter().position(|w| same_row(w, h))).collect();
+    let order = at.windows(2).any(|p| p[0] > p[1]);
+    serde_json::json!({ "missing": missing, "extra": extra, "profile": profile, "order": order })
 }
 
 /// Keep the survey's copy of one launcher group up to date after a live look (None: it's gone).
@@ -1598,6 +1610,12 @@ mod survey_tests {
         assert_eq!(out["profile"].as_array().unwrap().len(), 1);
         assert_eq!(out["profile"][0]["has"], "1");
         assert_eq!(out["profile"][0]["wants"], "5");
+        assert_eq!(out["order"], false);
+        let swapped = vec![r("tsawind5", "Feelyx", "5"), r("tsawind3", "DeltaMechanicZz", "3")];
+        assert_eq!(super::compare_rows(&wanted, Some(&swapped))["order"], true);
+        let mut logins = vec!["tsawind11".to_string(), "Tsawind2".into(), "tsawind9".into(), "tsawind".into()];
+        logins.sort_by_key(|l| super::account_order(l));
+        assert_eq!(logins, ["tsawind", "Tsawind2", "tsawind9", "tsawind11"]);
         let none = super::compare_rows(&wanted, None);
         assert_eq!(none["missing"].as_array().unwrap().len(), 3);
     }

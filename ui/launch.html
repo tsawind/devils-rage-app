@@ -357,10 +357,11 @@
         if (r.missing.length) parts.push("To add:\n" + r.missing.map(line).join("\n"));
         if (r.extra.length) parts.push("To remove:\n" + r.extra.map(line).join("\n"));
         if (r.profile.length) parts.push("Wrong profile:\n" + r.profile.map(x => "  " + x.account + " · " + (x.character || "login screen") + " · " + (x.has || "none") + " → " + x.wants).join("\n"));
+        if (r.order) parts.push("Rows are out of launch order (the launcher starts them top to bottom): Update re-adds them in account order.");
         if (r.unknown.length) parts.push("Don't know the launcher account of: " + r.unknown.join(", "));
         const ok = !parts.length;
         said.textContent = (ok ? "✓ Matches the launcher" : parts.join("\n")) + (r.source === "live" ? (ok ? " (looked just now)." : "") : "\n(" + r.source + ")");
-        fix.hidden = !(r.missing.length || r.extra.length || r.profile.length || !r.in_launcher);
+        fix.hidden = !(r.missing.length || r.extra.length || r.profile.length || r.order || !r.in_launcher);
         checkState.set(g.name, { text: said.textContent, fix: !fix.hidden });
         if (!said.isConnected) render();
       };
