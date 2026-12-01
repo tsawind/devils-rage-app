@@ -268,6 +268,8 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
             backward_hotkey: setup.backward_hotkey,
             skipped: Vec::new(),
             login_screens: setup.login_screens || !setup.login_accounts.is_empty(),
+            // 30 Nov: Check / Update launcher give its rows this group's own profile.
+            launcher_profile: Some(folder.clone()),
             ..Default::default()
         },
     )?;
