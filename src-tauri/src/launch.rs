@@ -372,7 +372,9 @@ fn wanted_rows(app: &AppHandle, group: &str) -> Result<(Vec<LauncherRow>, Vec<St
     let labels = login_labels(&seat);
     let mut wanted: Vec<LauncherRow> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
-    for m in g.members.iter().filter(|m| !prefs.skipped.contains(&m.name) && !prefs.hidden.contains(&m.name)) {
+    // 1 Dec (Tsa: Tsawind Gallente "launched, but not in the stack"): switched off only takes it
+    // off the pedal; hidden ones aren't launched.
+    for m in g.members.iter().filter(|m| !prefs.hidden.contains(&m.name)) {
         match launcher_account_of(app, &seat, &survey, &m.account) {
             Some((login, own)) => wanted.push((login, m.name.clone(), profile_of(&m.name, own))),
             None => unknown.push(m.name.clone()),

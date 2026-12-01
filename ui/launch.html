@@ -333,7 +333,7 @@
         const mp = prefs.member_profiles || {};
         Object.entries(mp).forEach(([name, p]) => {
           const chip = el("span", "chip", `${name} → ${/^\d+$/.test(p) ? "Profile " + p : p} `);
-          const x = el("button", "sw", "✕"); x.title = "Back to the group's profile";
+          const x = el("button", null, "✕"); x.title = "Back to the group's profile"; x.style.cssText = "margin-left:4px;padding:0 6px";
           x.addEventListener("click", () => { delete mp[name]; prefs.member_profiles = mp; save(); drawOwn(); });
           chip.append(x); own.append(chip);
         });
