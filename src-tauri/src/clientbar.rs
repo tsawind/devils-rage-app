@@ -2072,6 +2072,9 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
     let now = style_of(&app, &name, handle);
     log::info!("{name}: window mode button {style} (now {now}{})", size.map(|(w, h)| format!(", size {w}×{h}")).unwrap_or_default());
     let remembers = crate::clientwindows::keeps_a_spot(&name);
+    // 1 Dec (Tsa: "our big bar, EVE using windowed mode" on every PI alt): on a launch group's own
+    // profile the choice is the profile's: every client started with it opens that way.
+    let profile_key = crate::startline::profile_of_window(handle).filter(|p| crate::groupsetup::is_group_profile(p)).map(|p| format!("profile:{p}"));
     let resized = |handle: isize| -> Result<bool, String> {
         match size {
             Some((w, h)) if win::client_size(handle) != Some((w, h)) => set_client_size(handle, w, h).map(|_| true),
@@ -2090,6 +2093,14 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
                 // EVE's own Fixed Window is EVE's: not remembered as ours.
                 if remembers && !now.starts_with("eve-") {
                     s.bare.insert(name.clone());
+                }
+                if let Some(key) = profile_key.clone().filter(|_| !now.starts_with("eve-")) {
+                    s.bare.insert(key.clone());
+                    if floating {
+                        s.floating.insert(key);
+                    } else {
+                        s.floating.remove(&key);
+                    }
                 }
             });
             let what = if floating { "Floating: no frame, just the small bar" } else { "Fixed: our title bar, no Windows frame" };
@@ -2112,6 +2123,10 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
             }
             change(&app, |s| {
                 s.bare.remove(&name);
+                if let Some(key) = &profile_key {
+                    s.bare.remove(key);
+                    s.floating.remove(key);
+                }
             });
             if now == "windows" {
                 if resized(handle)? {
@@ -2273,7 +2288,9 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
             AUTO_DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert((handle, name.clone()));
             continue;
         }
-        if !wanted.bare.contains(name) {
+        let profile_key = crate::startline::known_profile_of_window(handle).flatten().map(|p| format!("profile:{p}"));
+        let by_profile = profile_key.as_ref().is_some_and(|k| wanted.bare.contains(k));
+        if !wanted.bare.contains(name) && !by_profile {
             continue;
         }
         let old_enough = FIRST_SEEN.lock().unwrap().as_ref().and_then(|m| m.get(&handle)).is_some_and(|t| t.elapsed() > Duration::from_millis(2500));
@@ -2295,7 +2312,8 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
             continue;
         }
         let at = crate::clientwindows::remembered_fixed(app, name);
-        match make_bare(app, handle, wanted.floating.contains(name), at.map(|s| (s.w, s.h)), at) {
+        let floating = wanted.floating.contains(name) || (by_profile && profile_key.as_ref().is_some_and(|k| wanted.floating.contains(k)));
+        match make_bare(app, handle, floating, at.map(|s| (s.w, s.h)), at) {
             Ok(to) => log::info!("{name}: opened in Window mode, Windows' frame off as remembered ({}×{})", to.w, to.h),
             Err(err) => log::warn!("{name}: couldn't take Windows' frame off: {err}"),
         }
