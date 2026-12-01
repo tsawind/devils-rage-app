@@ -284,8 +284,17 @@
   // A login screen ("Login 2"): its account from its sign-in token (certain), else from the
   // profile it was started with.
   let loginLabel = "";
-  const titleText = () => "EVE - " + NAME + (loginLabel ? " · " + loginLabel : "");
+  // 1 Dec (Tsa): no "EVE - ", and always the profile it runs ("WickedWrench · Profile PI1").
+  let profileLabel = "";
+  const titleText = () => NAME + (loginLabel ? " · " + loginLabel : "") + (profileLabel ? " · " + profileLabel : "");
   $("title").textContent = titleText();
+  const loadProfile = () => invoke("clientbar_login_profile", { name: NAME }).then((p) => {
+    if (!p) return;
+    profileLabel = "Profile " + p;
+    $("title").textContent = titleText();
+  }).catch(() => {});
+  loadProfile();
+  setTimeout(loadProfile, 5000);
   // 20 Nov: in Client Tools (no mapper), no camera or scanner pop-out buttons.
   // 22 Nov: in Devil's Peepshow, Camera and Pop out ask the Devils app (it says so when it's closed).
   // 20 Nov: Spy / Ally / Public mark (checked again now and then: it can change in Your accounts).
@@ -307,8 +316,7 @@
       const byProfile = profile ? accounts.find(a => String(a.profile) === String(profile)) : null;
       const profileOk = byProfile && !(user && byProfile.launcher_user_id != null && String(byProfile.launcher_user_id) !== String(user));
       const acct = byUser || (profileOk ? byProfile : null);
-      const warn = byUser && profile && String(byUser.profile) !== String(profile) ? ` ⚠ started with settings_${profile}` : "";
-      loginLabel = acct ? `Account ${acct.nickname} (${(acct.characters || []).map(c => c.name).join(", ")})${warn}` : user ? `EVE account ${user} (not in Your accounts)` : `settings_${profile}`;
+      loginLabel = acct ? `Account ${acct.nickname} (${(acct.characters || []).map(c => c.name).join(", ")})` : user ? `EVE account ${user} (not in Your accounts)` : "";
       $("title").textContent = titleText();
       if (acct) invoke("clientbar_place_like", { name: NAME, like: (acct.characters || []).map(c => c.name) }).catch(() => {});
     })();
