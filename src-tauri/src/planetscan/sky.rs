@@ -1462,16 +1462,19 @@ pub fn rim_still_there(pic: &Pic, disc: &Disc) -> bool {
         rays += 1;
         // dev.347 (Tsa, lava planet with Felsic Magma lit): a clear step at the edge counts even
         // when a glowing spot just inside it is a sharper step (it used to take only the sharpest).
-        // Inside brighter than outside at that step (sky outside), and the band just outside the
-        // edge darker than the band just inside: a zoomed-in planet (texture both sides) fails.
+        // dev.351 (Tsa: IV's dark side against the bright nebula "isn't the edge"): a clear step
+        // at the edge either way (planet brighter than the sky, or a bright nebula behind its dark
+        // side), and the bands just inside and just outside really differ: a zoomed-in planet
+        // (its own texture both sides) fails.
         let mean = |lo: f64, hi: f64| {
             let v: Vec<f64> = prof.iter().filter(|(r, _)| *r >= disc.r * lo && *r <= disc.r * hi).map(|(_, l)| *l).collect();
             if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 }
         };
-        let darker_outside = mean(1.08, 1.2) + 6.0 < mean(0.82, 0.94);
-        let at_edge = darker_outside
+        let (inside, outside) = (mean(0.82, 0.94), mean(1.08, 1.2));
+        let sign = if inside >= outside { 1.0 } else { -1.0 };
+        let at_edge = (inside - outside).abs() > 6.0
             && (2..prof.len() - 2).any(|k| {
-                let step = (prof[k - 1].1 + prof[k - 2].1 - prof[k + 2].1 - prof[k + 1].1) / 2.0;
+                let step = sign * (prof[k - 1].1 + prof[k - 2].1 - prof[k + 2].1 - prof[k + 1].1) / 2.0;
                 step > 10.0 && (prof[k].0 - disc.r).abs() < disc.r * 0.06
             });
         if at_edge {
@@ -1484,6 +1487,31 @@ pub fn rim_still_there(pic: &Pic, disc: &Disc) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// dev.351: the edge holds with the planet darker than a bright nebula behind it, or brighter
+    /// than dark space; a planet filling the view (zoomed in) has no edge there.
+    #[test]
+    fn rim_found_either_way_not_when_zoomed_in() {
+        let (w, h) = (640usize, 400usize);
+        let disc = crate::planetscan::geom::Disc::with_lens(320.0, 200.0, 100.0, 375.0);
+        let paint = |inside: u8, outside: u8, textured: bool| -> Vec<u8> {
+            let mut px = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let d = (x as f64 - 320.0).hypot(y as f64 - 200.0);
+                    let l = if textured { 60 + ((x / 7 + y / 5) % 3) as u8 * 4 } else if d < 100.0 { inside } else { outside };
+                    px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[l, l, l, 255]);
+                }
+            }
+            px
+        };
+        for (inside, outside) in [(40u8, 180u8), (160u8, 10u8)] {
+            let px = paint(inside, outside, false);
+            assert!(rim_still_there(&Pic { w, h, bgra: &px }, &disc), "inside {inside}, outside {outside}");
+        }
+        let px = paint(0, 0, true);
+        assert!(!rim_still_there(&Pic { w, h, bgra: &px }, &disc), "zoomed in");
+    }
 
     #[test]
     fn sky_bytes_round_trip() {
