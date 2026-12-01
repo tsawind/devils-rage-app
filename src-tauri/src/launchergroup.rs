@@ -1102,19 +1102,13 @@ mod imp {
             // The empty row at the end: its User account box is the last one.
             let last_of = |label: &'static str| move |nodes: &[Node]| -> Option<usize> { boxes(nodes, label).last().copied() };
             type_pick(hwnd, &ua, &root, &last_of("User account"), account, true).map_err(|e| format!("{account}: {e} ({added} rows added)"))?;
-            // The row just filled: its account's User account box (the last one with it).
-            let row_box = |label: &'static str| {
-                move |nodes: &[Node]| -> Option<usize> {
-                    let users = boxes(nodes, "User account");
-                    let row = users.iter().rposition(|&i| same_group(&value(&nodes[i].el), account))?;
-                    boxes(nodes, label).get(row).copied()
-                }
-            };
+            // Character from its list first (picking one puts the profile back to Default), then the profile.
             if !character.is_empty() {
-                type_pick(hwnd, &ua, &root, &row_box("Character"), character, true).map_err(|e| format!("{account} / {character}: {e} ({added} rows added)"))?;
+                pick_character(hwnd, &ua, &root, group, account, character).map_err(|e| format!("{account} / {character}: {e} ({added} rows added)"))?;
             }
             if !profile.is_empty() {
-                type_pick(hwnd, &ua, &root, &row_box("Client profile"), profile, true).map_err(|e| format!("{account} profile {profile}: {e} ({added} rows added)"))?;
+                let profile_box = |nodes: &[Node]| -> Option<usize> { row_nodes(nodes, group).iter().rev().find(|(u, _, _)| same_group(&value(&nodes[*u].el), account)).and_then(|r| r.2) };
+                type_pick(hwnd, &ua, &root, &profile_box, profile, true).map_err(|e| format!("{account} profile {profile}: {e} ({added} rows added)"))?;
             }
             added += 1;
             log::info!("launcher: {group} + {account} / {} / {profile}", if character.is_empty() { "login screen" } else { character });
@@ -1145,11 +1139,103 @@ mod imp {
         super::group_rows(&nodes[start + 1..end].iter().filter(|n| n.kind == UIA_EditControlTypeId.0).map(|n| (n.name.trim().to_string(), value(&n.el))).collect::<Vec<_>>())
     }
 
+    /// The group's rows in order: (its User account box, its character, its Client profile box).
+    /// dev.356: by the boxes' order, not by counting each kind (an empty Character box isn't one
+    /// of the launcher's text boxes, so counting put rows out of step).
+    fn row_nodes(nodes: &[Node], group: &str) -> Vec<(usize, String, Option<usize>)> {
+        let Some((start, end)) = group_range(nodes, group) else { return Vec::new() };
+        let mut rows: Vec<(usize, String, Option<usize>)> = Vec::new();
+        for i in start + 1..end {
+            if nodes[i].kind != UIA_EditControlTypeId.0 {
+                continue;
+            }
+            match nodes[i].name.trim().to_lowercase().as_str() {
+                "user account" => rows.push((i, String::new(), None)),
+                "character" => {
+                    if let Some(r) = rows.last_mut() {
+                        r.1 = value(&nodes[i].el);
+                    }
+                }
+                "client profile" => {
+                    if let Some(r) = rows.last_mut() {
+                        r.2 = Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        rows
+    }
+
     /// Which of the group's rows is this account + character ("" at the login screen).
     fn row_index(nodes: &[Node], group: &str, account: &str, character: &str) -> Option<usize> {
-        let users = boxes_in(nodes, group, "User account");
-        let chars = boxes_in(nodes, group, "Character");
-        users.iter().enumerate().position(|(r, &u)| same_group(&value(&nodes[u].el), account) && chars.get(r).map(|&c| value(&nodes[c].el)).unwrap_or_default().trim().eq_ignore_ascii_case(character.trim()))
+        row_nodes(nodes, group).iter().position(|(u, c, _)| same_group(&value(&nodes[*u].el), account) && c.trim().eq_ignore_ascii_case(character.trim()))
+    }
+
+    /// dev.356: pick a row's character. The Character box is a list, not a text box (Tsa's
+    /// screenshots): it gets the keyboard, Down opens the list on its first name, so Down × k +
+    /// Enter picks the k-th; after each try the row is read again and only the exact name counts.
+    /// An account has three characters at most.
+    fn pick_character(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, account: &str, character: &str) -> Result<(), String> {
+        let line = |nodes: &[Node]| -> Option<(i32, i32, i32)> {
+            let rows = row_nodes(nodes, group);
+            let (u, _, p) = rows.iter().rev().find(|(u, _, _)| same_group(&value(&nodes[*u].el), account))?.clone();
+            let ur = rect_of(&nodes[u].el)?;
+            let mid = (ur.1 + ur.3) / 2;
+            let right = p.and_then(|p| rect_of(&nodes[p].el)).map_or(ur.2 + (ur.2 - ur.0) * 2, |p| p.0);
+            Some((mid, ur.2, right))
+        };
+        let cell = |nodes: &[Node], (mid, left, right): (i32, i32, i32)| -> Vec<usize> {
+            (0..nodes.len())
+                .filter(|&i| rect_of(&nodes[i].el).is_some_and(|r| ((r.1 + r.3) / 2 - mid).abs() < 20 && (r.0 + r.2) / 2 > left && (r.0 + r.2) / 2 < right))
+                .collect()
+        };
+        let shown = |nodes: &[Node]| -> bool {
+            line(nodes).is_some_and(|l| cell(nodes, l).iter().any(|&i| nodes[i].name.trim().eq_ignore_ascii_case(character.trim()) || value(&nodes[i].el).trim().eq_ignore_ascii_case(character.trim())))
+        };
+        if shown(&scan(ua, root)) {
+            return Ok(());
+        }
+        for k in 1..=4 {
+            if !keys::front(hwnd) {
+                return Err("The launcher lost the front: stopped.".into());
+            }
+            let nodes = scan(ua, root);
+            let l = line(&nodes).ok_or(format!("Lost {account}'s row."))?;
+            let parts = cell(&nodes, l);
+            let target = parts
+                .iter()
+                .copied()
+                .find(|&i| nodes[i].kind == UIA_EditControlTypeId.0)
+                .or_else(|| parts.iter().copied().find(|&i| nodes[i].kind == UIA_ComboBoxControlTypeId.0))
+                .or_else(|| parts.iter().copied().max_by_key(|&i| rect_of(&nodes[i].el).map_or(0, |r| r.2 - r.0)))
+                .ok_or(format!("No Character box on {account}'s row."))?;
+            // SAFETY: as above.
+            unsafe {
+                let _ = nodes[target].el.SetFocus();
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            // SAFETY: as above.
+            let focused = unsafe { ua.GetFocusedElement() }.ok().is_some_and(|f| parts.iter().any(|&i| unsafe { ua.CompareElements(&f, &nodes[i].el) }.is_ok_and(|b| b.as_bool())));
+            if !focused {
+                return Err(format!("Couldn't put the cursor in {account}'s Character box: stopped before pressing anything."));
+            }
+            for _ in 0..k {
+                if !keys::down(hwnd) {
+                    return Err("The launcher lost the front: stopped.".into());
+                }
+                std::thread::sleep(Duration::from_millis(450));
+            }
+            if !keys::enter(hwnd) {
+                return Err("The launcher lost the front: stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(1800));
+            if shown(&scan(ua, root)) {
+                log::info!("launcher: {group}: {account} / {character} (list item {k})");
+                return Ok(());
+            }
+        }
+        Err(format!("Couldn't pick {character} on {account}'s row: stopped."))
     }
 
     /// Open a group (its ⌄) and wait until its rows are there and stop changing (up to 6 s).
@@ -1197,13 +1283,13 @@ mod imp {
         let (start, end) = group_range(&nodes, group).ok_or("Lost the group.")?;
         let who = if character.is_empty() { format!("{account} (login screen)") } else { format!("{account} / {character}") };
         let r = row_index(&nodes, group, account, character).ok_or(format!("Couldn't find the row {who}."))?;
-        let users = boxes_in(&nodes, group, "User account");
-        let line = rect_of(&nodes[users[r]].el).ok_or("The row has no place on screen.")?;
+        let rows = row_nodes(&nodes, group);
+        let line = rect_of(&nodes[rows[r].0].el).ok_or("The row has no place on screen.")?;
         let mid = (line.1 + line.3) / 2;
         // dev.355: the ✕ inside the row's User account box (between it and the Character box):
         // the row has no remove button of its own (Tsa's screenshot).
-        let chars = boxes_in(&nodes, group, "Character");
-        let right_edge = chars.get(r).and_then(|&c| rect_of(&nodes[c].el)).map_or(i32::MAX, |c| c.0);
+        // The ✕ sits inside the account box: just right of its middle, left of its right edge + 4.
+        let right_edge = line.2 + 4;
         let pick = (start + 1..end)
             .filter(|&i| nodes[i].kind == UIA_ButtonControlTypeId.0 && pattern::<IUIAutomationExpandCollapsePattern>(&nodes[i].el, UIA_ExpandCollapsePatternId).is_none())
             .filter(|&i| {
@@ -1275,7 +1361,7 @@ mod imp {
             }
             let find = |nodes: &[Node]| -> Option<usize> {
                 let r = row_index(nodes, group, &w.0, &w.1)?;
-                boxes_in(nodes, group, "Client profile").get(r).copied()
+                row_nodes(nodes, group).get(r).and_then(|x| x.2)
             };
             if let Err(e) = type_pick(hwnd, &ua, &root, &find, &w.2, true) {
                 close_manage(hwnd, &ua, &root);
@@ -1287,13 +1373,6 @@ mod imp {
         for (account, character, profile) in wanted.iter().filter(|w| !have.iter().any(|h| same(w, h))) {
             let w = (account.clone(), character.clone(), profile.clone());
             let last_of = |label: &'static str| move |nodes: &[Node]| -> Option<usize> { boxes_in(nodes, group, label).last().copied() };
-            let row_box = |label: &'static str| {
-                move |nodes: &[Node]| -> Option<usize> {
-                    let users = boxes_in(nodes, group, "User account");
-                    let row = users.iter().rposition(|&i| same_group(&value(&nodes[i].el), account))?;
-                    boxes_in(nodes, group, label).get(row).copied()
-                }
-            };
             let before = boxes_in(&scan(&ua, &root), group, "User account").len();
             let result = type_pick(hwnd, &ua, &root, &last_of("User account"), account, true)
                 .and_then(|()| {
@@ -1306,8 +1385,15 @@ mod imp {
                     }
                     Ok(())
                 })
-                .and_then(|()| if character.is_empty() { Ok(()) } else { type_pick(hwnd, &ua, &root, &row_box("Character"), character, true) })
-                .and_then(|()| if profile.is_empty() { Ok(()) } else { type_pick(hwnd, &ua, &root, &row_box("Client profile"), profile, true) });
+                // Character first: picking one puts the row's profile back to Default.
+                .and_then(|()| if character.is_empty() { Ok(()) } else { pick_character(hwnd, &ua, &root, group, account, character) })
+                .and_then(|()| {
+                    if profile.is_empty() {
+                        return Ok(());
+                    }
+                    let profile_box = |nodes: &[Node]| -> Option<usize> { row_nodes(nodes, group).iter().rev().find(|(u, _, _)| same_group(&value(&nodes[*u].el), account)).and_then(|r| r.2) };
+                    type_pick(hwnd, &ua, &root, &profile_box, profile, true)
+                });
             if let Err(e) = result {
                 close_manage(hwnd, &ua, &root);
                 return Err(stop(format!("{}: {e}", label(&w)), &done));
