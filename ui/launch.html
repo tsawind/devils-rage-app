@@ -220,6 +220,8 @@
   let launcherNames = [];
   invoke("launcher_group_names").then(n => { launcherNames = n || []; render(); }).catch(() => {});
   let launcherProfiles = [];
+  // 1 Dec: a half-made "Own profile for" pick survives the page redrawing (every few seconds).
+  const ownPick = new Map();
   invoke("launcher_board").then(b => { launcherProfiles = (b && b.profiles) || []; render(); }).catch(() => {});
   const readList = (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; } };
   const writeList = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -346,10 +348,14 @@
           if (acct && acct.profile) which.append(new Option("Profile " + acct.profile + " (its own)", acct.profile));
           named.forEach(p => which.append(new Option(p, p)));
         };
-        who.addEventListener("change", fillWhich);
+        const pick = ownPick.get(g.id) || {};
+        if (pick.who && [...who.options].some(o => o.value === pick.who)) who.value = pick.who;
+        who.addEventListener("change", () => { ownPick.set(g.id, { who: who.value }); fillWhich(); });
         fillWhich();
+        if (pick.which && [...which.options].some(o => o.value === pick.which)) which.value = pick.which;
+        which.addEventListener("change", () => ownPick.set(g.id, { who: who.value, which: which.value }));
         const add = el("button", null, "Set");
-        add.addEventListener("click", () => { if (!who.value || !which.value) return; mp[who.value] = which.value; prefs.member_profiles = mp; save(); drawOwn(); });
+        add.addEventListener("click", () => { if (!who.value || !which.value) return; mp[who.value] = which.value; prefs.member_profiles = mp; ownPick.delete(g.id); save(); drawOwn(); });
         own.append(who, which, add);
       };
       drawOwn();
