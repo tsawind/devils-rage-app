@@ -426,7 +426,10 @@
         keep("Typing into the launcher… hands off for a minute.");
         try {
           const done = await invoke("launcher_group_update", { group: g.name });
-          keep(done + "\nChecking again…");
+          keep(done + "\nChecking again in a few seconds (the launcher saves slowly)…");
+          // 1 Dec (Tsa: the check right after an Update "fell apart"): let the launcher save and
+          // settle, then the same fresh look as the Check launcher button.
+          await new Promise(res => setTimeout(res, 5000));
           const r = await invoke("launcher_group_check", { group: g.name }).catch(e => ({ error: String(e) }));
           showCheck(r); keep(done + "\n" + said.textContent);
         } catch (e) { keep(String(e)); }

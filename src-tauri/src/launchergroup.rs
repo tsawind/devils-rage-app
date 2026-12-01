@@ -1292,7 +1292,17 @@ mod imp {
             return Ok(None);
         }
         open_group(&ua, &root, group)?;
-        let rows = settled_rows(&ua, &root, group);
+        let mut rows = settled_rows(&ua, &root, group);
+        // 1 Dec: an existing group read empty (right after an Update): close the screen, open it
+        // again and read once more, as pressing Check launcher by hand does.
+        if rows.is_empty() {
+            close_manage(hwnd, &ua, &root);
+            std::thread::sleep(Duration::from_secs(2));
+            if open_manage(&ua, &root) && group_range(&scan(&ua, &root), group).is_some() {
+                open_group(&ua, &root, group)?;
+                rows = settled_rows(&ua, &root, group);
+            }
+        }
         close_manage(hwnd, &ua, &root);
         log::info!("launcher: read \"{group}\" live: {} row(s)", rows.len());
         Ok(Some(rows))
