@@ -422,6 +422,23 @@ mod imp {
             true
         }
 
+        /// dev.355 (Tsa: the launch groups page is laggy): Ctrl+A, then the text letter by letter
+        /// `gap_ms` apart.
+        pub fn type_slow(hwnd: isize, text: &str, gap_ms: u64) -> bool {
+            const VK_A: VIRTUAL_KEY = 0x41;
+            if !send(hwnd, &[key(VK_CONTROL, 0, 0), key(VK_A, 0, 0), key(VK_A, 0, KEYEVENTF_KEYUP), key(VK_CONTROL, 0, KEYEVENTF_KEYUP)]) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            for unit in text.encode_utf16() {
+                if !send(hwnd, &[key(0, unit, KEYEVENTF_UNICODE), key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]) {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(gap_ms));
+            }
+            true
+        }
+
         /// Press and hold the left mouse button at (x, y) for `ms`, then let go and put the mouse
         /// back. Only while the launcher is in front and is the window at that spot.
         pub fn hold_at(hwnd: isize, x: i32, y: i32, ms: u64) -> Result<(), String> {
@@ -969,28 +986,73 @@ mod imp {
     /// Type `text` into a launcher box that suggests as you type (focus, type, Down + Enter) and
     /// read it back. `find` finds the box again after each step (the screen redraws).
     fn type_pick(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, find: &dyn Fn(&[Node]) -> Option<usize>, text: &str, pick: bool) -> Result<(), String> {
-        for attempt in 0..2 {
-            let nodes = scan(ua, root);
-            let i = find(&nodes).ok_or("Lost the box to type into.")?;
-            // SAFETY: as above.
-            unsafe {
-                let _ = nodes[i].el.SetFocus();
+        // dev.355 (Tsa: "that launch groups page is kind of laggy"; PI 1 got tsawind20 and a
+        // profile "I1Yo"): one box at a time, slowly. The keys only go in once that very box has
+        // the keyboard; the list's pick is tried in turn (Down + Enter, Enter, Down Down + Enter…)
+        // and each one is read back until it holds still: only the exact name counts.
+        let read = |nodes: &[Node]| find(nodes).map(|i| value(&nodes[i].el));
+        let settled = || -> String {
+            let mut last = read(&scan(ua, root)).unwrap_or_default();
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_millis(500));
+                let now = read(&scan(ua, root)).unwrap_or_default();
+                if now == last {
+                    return now;
+                }
+                last = now;
             }
-            std::thread::sleep(Duration::from_millis(if attempt == 0 { 350 } else { 250 }));
-            if !keys::select_all_and_type(hwnd, text) {
-                return Err("The launcher lost the front while typing: stopped.".into());
-            }
-            std::thread::sleep(Duration::from_millis(500));
-            if pick && !keys::down_enter(hwnd) {
+            last
+        };
+        if read(&scan(ua, root)).is_some_and(|v| same_group(&v, text)) {
+            return Ok(());
+        }
+        let tries: &[usize] = if pick { &[1, 0, 2, 3, 4, 5, 6] } else { &[0] };
+        let mut shown = String::new();
+        for &downs in tries {
+            if !keys::front(hwnd) {
                 return Err("The launcher lost the front: stopped.".into());
             }
-            std::thread::sleep(Duration::from_millis(900));
-            let now = scan(ua, root);
-            if find(&now).map(|i| value(&now[i].el)).is_some_and(|v| same_group(&v, text)) {
+            let mut focused = false;
+            for _ in 0..3 {
+                let nodes = scan(ua, root);
+                let i = find(&nodes).ok_or("Lost the box to type into.")?;
+                // SAFETY: as above.
+                unsafe {
+                    let _ = nodes[i].el.SetFocus();
+                }
+                std::thread::sleep(Duration::from_millis(600));
+                // SAFETY: as above.
+                focused = unsafe { ua.GetFocusedElement() }.ok().is_some_and(|f| unsafe { ua.CompareElements(&f, &nodes[i].el) }.is_ok_and(|b| b.as_bool()));
+                if focused {
+                    break;
+                }
+            }
+            if !focused {
+                return Err(format!("Couldn't put the cursor in the box for \"{text}\" (the launcher is busy?): stopped before typing."));
+            }
+            if !keys::type_slow(hwnd, text, 70) {
+                return Err("The launcher lost the front while typing: stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(1300));
+            if pick {
+                for _ in 0..downs {
+                    if !keys::down(hwnd) {
+                        return Err("The launcher lost the front: stopped.".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+                if !keys::enter(hwnd) {
+                    return Err("The launcher lost the front: stopped.".into());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1200));
+            shown = settled();
+            if same_group(&shown, text) {
                 return Ok(());
             }
+            log::info!("launcher: box shows \"{shown}\" after typing \"{text}\" and {downs} Down; trying the next");
         }
-        Err(format!("The launcher didn't take \"{text}\"."))
+        Err(format!("The launcher shows \"{shown}\" instead of \"{text}\": stopped."))
     }
 
     pub fn add_group_rows(group: &str, create: bool, rows: &[(String, String, String)]) -> Result<String, String> {
@@ -1138,6 +1200,10 @@ mod imp {
         let users = boxes_in(&nodes, group, "User account");
         let line = rect_of(&nodes[users[r]].el).ok_or("The row has no place on screen.")?;
         let mid = (line.1 + line.3) / 2;
+        // dev.355: the ✕ inside the row's User account box (between it and the Character box):
+        // the row has no remove button of its own (Tsa's screenshot).
+        let chars = boxes_in(&nodes, group, "Character");
+        let right_edge = chars.get(r).and_then(|&c| rect_of(&nodes[c].el)).map_or(i32::MAX, |c| c.0);
         let pick = (start + 1..end)
             .filter(|&i| nodes[i].kind == UIA_ButtonControlTypeId.0 && pattern::<IUIAutomationExpandCollapsePattern>(&nodes[i].el, UIA_ExpandCollapsePatternId).is_none())
             .filter(|&i| {
@@ -1145,7 +1211,7 @@ mod imp {
                 !name.contains("account") && !name.contains("launch") && !name.contains("create") && !name.contains("play")
             })
             .filter_map(|i| rect_of(&nodes[i].el).map(|r| (i, r)))
-            .filter(|(_, r)| r.0 > line.0 && ((r.1 + r.3) / 2 - mid).abs() < 20)
+            .filter(|(_, r)| r.0 > line.0 && r.2 <= right_edge && ((r.1 + r.3) / 2 - mid).abs() < 20)
             .max_by_key(|(_, r)| r.0);
         let Some((i, _)) = pick else {
             for i in start + 1..end {
@@ -1228,7 +1294,18 @@ mod imp {
                     boxes_in(nodes, group, label).get(row).copied()
                 }
             };
+            let before = boxes_in(&scan(&ua, &root), group, "User account").len();
             let result = type_pick(hwnd, &ua, &root, &last_of("User account"), account, true)
+                .and_then(|()| {
+                    // The launcher adds a fresh empty row once one is filled: wait for it (laggy page).
+                    for _ in 0..12 {
+                        if boxes_in(&scan(&ua, &root), group, "User account").len() > before {
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    Ok(())
+                })
                 .and_then(|()| if character.is_empty() { Ok(()) } else { type_pick(hwnd, &ua, &root, &row_box("Character"), character, true) })
                 .and_then(|()| if profile.is_empty() { Ok(()) } else { type_pick(hwnd, &ua, &root, &row_box("Client profile"), profile, true) });
             if let Err(e) = result {
@@ -1237,6 +1314,7 @@ mod imp {
             }
             log::info!("launcher: {group} + {} / {profile}", label(&w));
             done.push(format!("added {}", label(&w)));
+            std::thread::sleep(Duration::from_millis(1500));
         }
         std::thread::sleep(Duration::from_millis(600));
         let after = rows_now(&scan(&ua, &root), group);
