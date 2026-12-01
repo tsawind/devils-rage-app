@@ -200,6 +200,9 @@
   }
 
   const openChecks = new Set();
+  // 30 Nov: a group's last Check / Update result, kept while the page redraws (a check refreshes
+  // the launcher snapshot, which redraws every card).
+  const checkState = new Map();
   // 30 Nov (Tsa): a red Launch on each group the EVE launcher has (same name), a ☆ to put it on
   // the Home page, and ▲▼ to order the groups (this PC).
   let launcherNames = [];
@@ -358,20 +361,24 @@
         const ok = !parts.length;
         said.textContent = (ok ? "✓ Matches the launcher" : parts.join("\n")) + (r.source === "live" ? (ok ? " (looked just now)." : "") : "\n(" + r.source + ")");
         fix.hidden = !(r.missing.length || r.extra.length || r.profile.length || !r.in_launcher);
+        checkState.set(g.name, { text: said.textContent, fix: !fix.hidden });
+        if (!said.isConnected) render();
       };
+      const keep = (text) => { said.textContent = text; const st = checkState.get(g.name) || {}; checkState.set(g.name, { ...st, text }); if (!said.isConnected) render(); };
+      if (checkState.has(g.name)) { const st = checkState.get(g.name); said.textContent = st.text || ""; fix.hidden = !st.fix; }
       checkBtn.addEventListener("click", async () => {
-        said.textContent = "Looking in the launcher (Manage launch groups)…";
+        keep("Looking in the launcher (Manage launch groups)…");
         showCheck(await invoke("launcher_group_check", { group: g.name }).catch(e => ({ error: String(e) })));
       });
       fix.addEventListener("click", async () => {
         if (!confirm("Change “" + g.name + "” in the EVE launcher to match?\n\n" + said.textContent + "\n\nHands off the launcher while it types.")) return;
-        said.textContent = "Typing into the launcher… hands off for a minute.";
+        keep("Typing into the launcher… hands off for a minute.");
         try {
           const done = await invoke("launcher_group_update", { group: g.name });
-          said.textContent = done + "\nChecking again…";
+          keep(done + "\nChecking again…");
           const r = await invoke("launcher_group_check", { group: g.name }).catch(e => ({ error: String(e) }));
-          showCheck(r); said.textContent = done + "\n" + said.textContent;
-        } catch (e) { said.textContent = String(e); }
+          showCheck(r); keep(done + "\n" + said.textContent);
+        } catch (e) { keep(String(e)); }
       });
       row.append(open, checkBtn, fix);
       card.append(top, members, opts, cyc, lcyc, prof, stackRow(prefs, "seat-" + g.id, () => { save(); render(); }), row, said, check);
