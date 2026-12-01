@@ -72,6 +72,18 @@ pub fn add_group_rows(group: &str, create: bool, rows: &[(String, String, String
     imp::add_group_rows(group, create, rows)
 }
 
+/// 30 Nov: read one launch group live from the launcher's Manage screen (opened and closed
+/// again; nothing changed). None: the launcher has no group of that name.
+pub fn read_group(group: &str) -> Result<Option<Vec<(String, String, String)>>, String> {
+    imp::read_group(group)
+}
+
+/// 30 Nov: make the launcher's group these rows: create it, remove rows not wanted, set wrong
+/// profiles, add missing rows. Returns what was done and the group's rows after.
+pub fn sync_group(group: &str, wanted: &[(String, String, String)]) -> Result<(String, Vec<(String, String, String)>), String> {
+    imp::sync_group(group, wanted)
+}
+
 /// For the PI page's Log in tab (lib.rs): the same, from a thread of the caller's.
 pub fn play_character_now(account: &str, character: &str) -> Result<String, String> {
     imp::play_character(account.trim(), character.trim())
@@ -1033,6 +1045,190 @@ mod imp {
         Ok(format!("Added {added} row(s) to \"{group}\" in the launcher.{}", if create { " (made the group first)" } else { "" }))
     }
 
+    type Row = (String, String, String);
+
+    /// A launch group on the Manage screen: its ⌄ button and where the next group's starts.
+    fn group_range(nodes: &[Node], group: &str) -> Option<(usize, usize)> {
+        let is_group = |n: &Node| n.kind == UIA_ButtonControlTypeId.0 && pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId).is_some();
+        let start = nodes.iter().position(|n| is_group(n) && same_group(&n.name, group))?;
+        let end = nodes[start + 1..].iter().position(|n| is_group(n) && !n.name.trim().is_empty()).map_or(nodes.len(), |i| start + 1 + i);
+        Some((start, end))
+    }
+
+    /// The group's boxes with this label ("User account", "Character", "Client profile"), in order
+    /// (the empty add row's last).
+    fn boxes_in(nodes: &[Node], group: &str, label: &str) -> Vec<usize> {
+        let Some((start, end)) = group_range(nodes, group) else { return Vec::new() };
+        (start + 1..end).filter(|&i| nodes[i].kind == UIA_EditControlTypeId.0 && nodes[i].name.trim().eq_ignore_ascii_case(label)).collect()
+    }
+
+    fn rows_now(nodes: &[Node], group: &str) -> Vec<Row> {
+        let Some((start, end)) = group_range(nodes, group) else { return Vec::new() };
+        super::group_rows(&nodes[start + 1..end].iter().filter(|n| n.kind == UIA_EditControlTypeId.0).map(|n| (n.name.trim().to_string(), value(&n.el))).collect::<Vec<_>>())
+    }
+
+    /// Which of the group's rows is this account + character ("" at the login screen).
+    fn row_index(nodes: &[Node], group: &str, account: &str, character: &str) -> Option<usize> {
+        let users = boxes_in(nodes, group, "User account");
+        let chars = boxes_in(nodes, group, "Character");
+        users.iter().enumerate().position(|(r, &u)| same_group(&value(&nodes[u].el), account) && chars.get(r).map(|&c| value(&nodes[c].el)).unwrap_or_default().trim().eq_ignore_ascii_case(character.trim()))
+    }
+
+    /// Open a group (its ⌄) and wait until its rows are there and stop changing (up to 6 s).
+    fn open_group(ua: &IUIAutomation, root: &IUIAutomationElement, group: &str) -> Result<(), String> {
+        let nodes = scan(ua, root);
+        let (start, _) = group_range(&nodes, group).ok_or(format!("The launcher has no group \"{group}\"."))?;
+        if let Some(ec) = pattern::<IUIAutomationExpandCollapsePattern>(&nodes[start].el, UIA_ExpandCollapsePatternId) {
+            // SAFETY: as above.
+            if unsafe { ec.CurrentExpandCollapseState() }.is_ok_and(|s| s.0 == 0) {
+                let _ = unsafe { ec.Expand() };
+            }
+        }
+        let mut last = usize::MAX;
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(500));
+            let n = boxes_in(&scan(ua, root), group, "User account").len();
+            if n > 0 && n == last {
+                break;
+            }
+            last = n;
+        }
+        Ok(())
+    }
+
+    pub fn read_group(group: &str) -> Result<Option<Vec<Row>>, String> {
+        let (hwnd, ua, root) = connect()?;
+        if !open_manage(&ua, &root) {
+            return Err("couldn't open the launcher's Manage launch groups screen".into());
+        }
+        if group_range(&scan(&ua, &root), group).is_none() {
+            close_manage(hwnd, &ua, &root);
+            return Ok(None);
+        }
+        open_group(&ua, &root, group)?;
+        let rows = rows_now(&scan(&ua, &root), group);
+        close_manage(hwnd, &ua, &root);
+        log::info!("launcher: read \"{group}\" live: {} row(s)", rows.len());
+        Ok(Some(rows))
+    }
+
+    /// Remove one row: the button on the row's own line, furthest right (its ✕), never one named
+    /// for an account, a launch or CREATE. Checked after: the row must be gone, else stop.
+    fn remove_row(ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, account: &str, character: &str) -> Result<(), String> {
+        let nodes = scan(ua, root);
+        let (start, end) = group_range(&nodes, group).ok_or("Lost the group.")?;
+        let who = if character.is_empty() { format!("{account} (login screen)") } else { format!("{account} / {character}") };
+        let r = row_index(&nodes, group, account, character).ok_or(format!("Couldn't find the row {who}."))?;
+        let users = boxes_in(&nodes, group, "User account");
+        let line = rect_of(&nodes[users[r]].el).ok_or("The row has no place on screen.")?;
+        let mid = (line.1 + line.3) / 2;
+        let pick = (start + 1..end)
+            .filter(|&i| nodes[i].kind == UIA_ButtonControlTypeId.0 && pattern::<IUIAutomationExpandCollapsePattern>(&nodes[i].el, UIA_ExpandCollapsePatternId).is_none())
+            .filter(|&i| {
+                let name = nodes[i].name.to_lowercase();
+                !name.contains("account") && !name.contains("launch") && !name.contains("create") && !name.contains("play")
+            })
+            .filter_map(|i| rect_of(&nodes[i].el).map(|r| (i, r)))
+            .filter(|(_, r)| r.0 > line.0 && ((r.1 + r.3) / 2 - mid).abs() < 20)
+            .max_by_key(|(_, r)| r.0);
+        let Some((i, _)) = pick else {
+            for i in start + 1..end {
+                log::info!("launcher row learn: kind {} {:?} {:?}", nodes[i].kind, nodes[i].name, rect_of(&nodes[i].el));
+            }
+            return Err(format!("Couldn't find the remove button on {who}'s row (written to the log): remove it in the launcher by hand."));
+        };
+        log::info!("launcher: {group} - {who}: pressing {:?}", nodes[i].name);
+        if !press(&nodes[i].el) {
+            return Err(format!("The remove button on {who}'s row didn't press."));
+        }
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(400));
+            if row_index(&scan(ua, root), group, account, character).is_none() {
+                return Ok(());
+            }
+        }
+        Err(format!("Pressed the button on {who}'s row but the row stayed: stopped."))
+    }
+
+    pub fn sync_group(group: &str, wanted: &[Row]) -> Result<(String, Vec<Row>), String> {
+        let (hwnd, ua, root) = connect()?;
+        if !open_manage(&ua, &root) {
+            return Err("Couldn't open the launcher's Manage launch groups screen (open an account's row in the launcher first).".into());
+        }
+        if !keys::front(hwnd) {
+            return Err("The launcher didn't come to the front, so nothing was typed.".into());
+        }
+        let same = |a: &Row, b: &Row| same_group(&a.0, &b.0) && a.1.trim().eq_ignore_ascii_case(b.1.trim());
+        let mut done: Vec<String> = Vec::new();
+        let stop = |e: String, done: &[String]| -> String { if done.is_empty() { e } else { format!("{e}\nDone before that: {}", done.join("; ")) } };
+        if group_range(&scan(&ua, &root), group).is_none() {
+            let add_box = |nodes: &[Node]| nodes.iter().position(|n| n.kind == UIA_EditControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("add launch group"));
+            type_pick(hwnd, &ua, &root, &add_box, group, false)?;
+            let nodes = scan(&ua, &root);
+            let create_button = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == "CREATE").ok_or("No CREATE button.")?;
+            let _ = press(&create_button.el);
+            std::thread::sleep(Duration::from_millis(1500));
+            if group_range(&scan(&ua, &root), group).is_none() {
+                return Err(format!("Pressed CREATE but \"{group}\" didn't appear."));
+            }
+            log::info!("launcher: made launch group \"{group}\"");
+            done.push("made the group".into());
+        }
+        open_group(&ua, &root, group)?;
+        let have = rows_now(&scan(&ua, &root), group);
+        let label = |r: &Row| if r.1.is_empty() { format!("{} (login screen)", r.0) } else { format!("{} / {}", r.0, r.1) };
+        // 1. Rows the group shouldn't have.
+        for row in have.iter().filter(|h| !wanted.iter().any(|w| same(w, h))) {
+            if let Err(e) = remove_row(&ua, &root, group, &row.0, &row.1) {
+                close_manage(hwnd, &ua, &root);
+                return Err(stop(e, &done));
+            }
+            log::info!("launcher: {group} - {}", label(row));
+            done.push(format!("removed {}", label(row)));
+        }
+        // 2. Rows on the wrong client profile.
+        for w in wanted.iter().filter(|w| !w.2.is_empty() && have.iter().any(|h| same(w, h) && !h.2.trim().eq_ignore_ascii_case(w.2.trim()))) {
+            if !keys::front(hwnd) {
+                return Err(stop("The launcher lost the front: stopped.".into(), &done));
+            }
+            let find = |nodes: &[Node]| -> Option<usize> {
+                let r = row_index(nodes, group, &w.0, &w.1)?;
+                boxes_in(nodes, group, "Client profile").get(r).copied()
+            };
+            if let Err(e) = type_pick(hwnd, &ua, &root, &find, &w.2, true) {
+                close_manage(hwnd, &ua, &root);
+                return Err(stop(format!("{} profile {}: {e}", label(w), w.2), &done));
+            }
+            done.push(format!("{} on profile {}", label(w), w.2));
+        }
+        // 3. Rows it lacks, typed into its empty last row.
+        for (account, character, profile) in wanted.iter().filter(|w| !have.iter().any(|h| same(w, h))) {
+            let w = (account.clone(), character.clone(), profile.clone());
+            let last_of = |label: &'static str| move |nodes: &[Node]| -> Option<usize> { boxes_in(nodes, group, label).last().copied() };
+            let row_box = |label: &'static str| {
+                move |nodes: &[Node]| -> Option<usize> {
+                    let users = boxes_in(nodes, group, "User account");
+                    let row = users.iter().rposition(|&i| same_group(&value(&nodes[i].el), account))?;
+                    boxes_in(nodes, group, label).get(row).copied()
+                }
+            };
+            let result = type_pick(hwnd, &ua, &root, &last_of("User account"), account, true)
+                .and_then(|()| if character.is_empty() { Ok(()) } else { type_pick(hwnd, &ua, &root, &row_box("Character"), character, true) })
+                .and_then(|()| if profile.is_empty() { Ok(()) } else { type_pick(hwnd, &ua, &root, &row_box("Client profile"), profile, true) });
+            if let Err(e) = result {
+                close_manage(hwnd, &ua, &root);
+                return Err(stop(format!("{}: {e}", label(&w)), &done));
+            }
+            log::info!("launcher: {group} + {} / {profile}", label(&w));
+            done.push(format!("added {}", label(&w)));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let after = rows_now(&scan(&ua, &root), group);
+        close_manage(hwnd, &ua, &root);
+        let said = if done.is_empty() { format!("\"{group}\" already matched the launcher.") } else { format!("\"{group}\" in the launcher: {}.", done.join("; ")) };
+        Ok((said, after))
+    }
+
     /// 30 Nov: press one of the right panel's tabs ("EVE Online", "Account Settings"…).
     fn press_tab(ua: &IUIAutomation, root: &IUIAutomationElement, tab: &str) -> bool {
         let nodes = scan(ua, root);
@@ -1203,6 +1399,12 @@ mod imp {
         Err("Only on Windows.".into())
     }
     pub fn learn_dropdown() -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn read_group(_group: &str) -> Result<Option<Vec<(String, String, String)>>, String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn sync_group(_group: &str, _wanted: &[(String, String, String)]) -> Result<(String, Vec<(String, String, String)>), String> {
         Err("Only on Windows.".into())
     }
     pub fn play_character(_account: &str, _character: &str) -> Result<String, String> {

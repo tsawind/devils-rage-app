@@ -38,6 +38,12 @@ pub struct Group {
     /// on its preview. Shown again from the Launch groups page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
+    /// 30 Nov (Tsa): keys that cycle just this group's login screens. They may be the same keys
+    /// as another group's pedal: the key then goes with whatever client is in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_forward_hotkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_backward_hotkey: Option<String>,
 }
 
 /// Members in this PC's dragged order: listed ones first, in that order, then the rest as they were.
@@ -94,6 +100,8 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
             color: clean_color(g.color),
             remember_windows: g.remember_windows,
             hidden,
+            login_forward_hotkey: g.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
+            login_backward_hotkey: g.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
             }
         })
         .collect();
@@ -230,6 +238,15 @@ pub struct GroupPrefs {
     /// characters not listed keep Your accounts' order after the listed ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<String>,
+    /// 30 Nov: keys for just this group's login screens (see Group).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_forward_hotkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_backward_hotkey: Option<String>,
+    /// 30 Nov: the client profile this group's rows use in the EVE launcher ("DailyLogin");
+    /// none: each account's own numbered profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_profile: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -319,64 +336,127 @@ fn launcher_account_of(app: &AppHandle, seat: &SeatData, survey: &serde_json::Va
     Some((login, number.map(|n| n.to_string())))
 }
 
-/// 30 Nov (Tsa: "a red update/check so the app goes into the launcher, makes sure it's all proper
-/// compared to this launch groups area"): one group of Your accounts against the launcher's
-/// group of the same name (from the last Read every account). Rows are (launcher account,
-/// character or "" at the login screen, client profile).
-#[tauri::command]
-pub fn launcher_group_check(app: AppHandle, group: String) -> serde_json::Value {
-    let seat = load_seat(&app);
-    let survey = read_survey(&app);
-    let Some(g) = seat.groups.iter().find(|g| g.name.eq_ignore_ascii_case(group.trim())) else {
-        return serde_json::json!({ "error": "No such group in Your accounts." });
-    };
-    let mut wanted: Vec<(String, String, String)> = Vec::new();
+/// A launch group row: (launcher account, character or "" at the login screen, client profile).
+pub type LauncherRow = (String, String, String);
+
+/// What one group of Your accounts should be in the launcher, by this PC's switches: members
+/// switched off or hidden aren't wanted (Tsa: "remove Darkness Holder"). Profiles: the group's
+/// launcher profile if it has one, else each account's own. Also who has no known account.
+fn wanted_rows(app: &AppHandle, group: &str) -> Result<(Vec<LauncherRow>, Vec<String>), String> {
+    let seat = load_seat(app);
+    let survey = read_survey(app);
+    let g = seat.groups.iter().find(|g| g.name.eq_ignore_ascii_case(group.trim())).ok_or("No such group in Your accounts.")?;
+    let prefs = load_prefs(app).groups.get(&g.id.to_string()).cloned().unwrap_or_default();
+    let profile_for = |own: Option<String>| prefs.launcher_profile.clone().filter(|p| !p.is_empty()).or(own).unwrap_or_default();
+    let labels = login_labels(&seat);
+    let mut wanted: Vec<LauncherRow> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
-    for m in &g.members {
-        match launcher_account_of(&app, &seat, &survey, &m.account) {
-            Some((login, profile)) => wanted.push((login, m.name.clone(), profile.unwrap_or_default())),
+    for m in g.members.iter().filter(|m| !prefs.skipped.contains(&m.name) && !prefs.hidden.contains(&m.name)) {
+        match launcher_account_of(app, &seat, &survey, &m.account) {
+            Some((login, own)) => wanted.push((login, m.name.clone(), profile_for(own))),
             None => unknown.push(m.name.clone()),
         }
     }
-    for l in &g.logins {
-        match launcher_account_of(&app, &seat, &survey, &l.account) {
-            Some((login, profile)) => wanted.push((login, String::new(), profile.unwrap_or_default())),
+    let logins_off = prefs.skipped.iter().any(|s| s == crate::cycle::LOGIN_SCREENS);
+    for l in g.logins.iter().filter(|l| !logins_off && !labels.get(&l.account).is_some_and(|n| prefs.skipped.contains(n) || prefs.hidden.contains(n))) {
+        match launcher_account_of(app, &seat, &survey, &l.account) {
+            Some((login, own)) => wanted.push((login, String::new(), profile_for(own))),
             None => unknown.push(l.account.clone()),
         }
     }
-    let launcher = survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(group.trim())));
-    let have: Vec<(String, String, String)> = launcher
-        .and_then(|x| x["members"].as_array())
-        .into_iter()
-        .flatten()
-        .map(|m| (m["account"].as_str().unwrap_or_default().to_string(), m["character"].as_str().unwrap_or_default().to_string(), m["profile"].as_str().unwrap_or_default().to_string()))
-        .collect();
-    let same = |a: &(String, String, String), b: &(String, String, String)| a.0.eq_ignore_ascii_case(&b.0) && a.1.eq_ignore_ascii_case(&b.1);
-    let missing: Vec<_> = wanted.iter().filter(|w| !have.iter().any(|h| same(w, h))).map(|w| serde_json::json!({ "account": w.0, "character": w.1, "profile": w.2 })).collect();
-    let extra: Vec<_> = have.iter().filter(|h| !wanted.iter().any(|w| same(w, h))).map(|h| serde_json::json!({ "account": h.0, "character": h.1, "profile": h.2 })).collect();
-    serde_json::json!({ "in_launcher": launcher.is_some(), "missing": missing, "extra": extra, "unknown": unknown })
+    Ok((wanted, unknown))
 }
 
-/// Add what the launcher's group lacks (and make the group if it has none). Rows are only
-/// added, never removed: extra rows are listed for you to remove in the launcher.
+fn same_row(a: &LauncherRow, b: &LauncherRow) -> bool {
+    a.0.eq_ignore_ascii_case(&b.0) && a.1.trim().eq_ignore_ascii_case(b.1.trim())
+}
+
+/// `have` (the launcher's rows, None: no such group) against `wanted`.
+fn compare_rows(wanted: &[LauncherRow], have: Option<&[LauncherRow]>) -> serde_json::Value {
+    let row = |r: &LauncherRow| serde_json::json!({ "account": r.0, "character": r.1, "profile": r.2 });
+    let have = have.unwrap_or_default();
+    let missing: Vec<_> = wanted.iter().filter(|w| !have.iter().any(|h| same_row(w, h))).map(row).collect();
+    let extra: Vec<_> = have.iter().filter(|h| !wanted.iter().any(|w| same_row(w, h))).map(row).collect();
+    let profile: Vec<_> = wanted
+        .iter()
+        .filter_map(|w| have.iter().find(|h| same_row(w, h)).filter(|h| !w.2.is_empty() && !h.2.trim().eq_ignore_ascii_case(w.2.trim())).map(|h| serde_json::json!({ "account": w.0, "character": w.1, "has": h.2, "wants": w.2 })))
+        .collect();
+    serde_json::json!({ "missing": missing, "extra": extra, "profile": profile })
+}
+
+/// Keep the survey's copy of one launcher group up to date after a live look (None: it's gone).
+fn remember_launcher_group(app: &AppHandle, group: &str, rows: Option<&[LauncherRow]>) {
+    let Some(path) = crate::shared::app_config(app, "launcher-survey.json") else { return };
+    let mut survey = read_survey(app);
+    if !survey["manage_launch_groups"]["groups"].is_array() {
+        survey["manage_launch_groups"]["groups"] = serde_json::json!([]);
+    }
+    if let Some(list) = survey["manage_launch_groups"]["groups"].as_array_mut() {
+        let at = list.iter().position(|g| g["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(group.trim())));
+        let entry = rows.map(|rows| serde_json::json!({ "name": group.trim(), "members": rows.iter().map(|r| serde_json::json!({ "account": r.0, "character": r.1, "profile": r.2 })).collect::<Vec<_>>() }));
+        match (at, entry) {
+            (Some(i), Some(e)) => list[i] = e,
+            (Some(i), None) => {
+                list.remove(i);
+            }
+            (None, Some(e)) => list.push(e),
+            (None, None) => {}
+        }
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&survey) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// 30 Nov (Tsa: "how does this know it matches the launcher? Doesn't it need to go into the
+/// manage details?"): one group of Your accounts against the launcher's group of the same name,
+/// looked at live (Manage launch groups opened, the group read, closed again; nothing changed).
+/// With the launcher shut, from the last Read every account. Lists missing rows, rows only in
+/// the launcher and rows on the wrong client profile.
+#[tauri::command]
+pub async fn launcher_group_check(app: AppHandle, group: String) -> serde_json::Value {
+    let (wanted, unknown) = match wanted_rows(&app, &group) {
+        Ok(x) => x,
+        Err(e) => return serde_json::json!({ "error": e }),
+    };
+    let name = group.trim().to_string();
+    let live = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::read_group(&name)).await.map_err(|e| e.to_string()).and_then(|r| r);
+    let (have, source): (Option<Vec<LauncherRow>>, String) = match live {
+        Ok(rows) => {
+            remember_launcher_group(&app, &group, rows.as_deref());
+            (rows, "live".into())
+        }
+        Err(e) => {
+            let survey = read_survey(&app);
+            let launcher = survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(group.trim())));
+            let rows = launcher.map(|x| {
+                x["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|m| (m["account"].as_str().unwrap_or_default().to_string(), m["character"].as_str().unwrap_or_default().to_string(), m["profile"].as_str().unwrap_or_default().to_string()))
+                    .collect()
+            });
+            (rows, format!("from the last Read every account (couldn't look live: {e})"))
+        }
+    };
+    let mut out = compare_rows(&wanted, have.as_deref());
+    out["in_launcher"] = serde_json::json!(have.is_some());
+    out["unknown"] = serde_json::json!(unknown);
+    out["source"] = serde_json::json!(source);
+    out
+}
+
+/// Make the launcher's group match: create it if it has none, remove rows it shouldn't have,
+/// set rows on the wrong profile, add the missing rows. Typed in through the Manage screen with
+/// the launcher in front; it stops at the first thing that doesn't go as expected.
 #[tauri::command]
 pub async fn launcher_group_update(app: AppHandle, group: String) -> Result<String, String> {
-    let check = launcher_group_check(app.clone(), group.clone());
-    if let Some(e) = check["error"].as_str() {
-        return Err(e.to_string());
-    }
-    let rows: Vec<(String, String, String)> = check["missing"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|m| (m["account"].as_str().unwrap_or_default().to_string(), m["character"].as_str().unwrap_or_default().to_string(), m["profile"].as_str().unwrap_or_default().to_string()))
-        .collect();
-    let create = !check["in_launcher"].as_bool().unwrap_or(false);
-    if rows.is_empty() && !create {
-        return Ok(format!("\"{group}\" already matches the launcher."));
-    }
+    let (wanted, _) = wanted_rows(&app, &group)?;
     let name = group.trim().to_string();
-    tauri::async_runtime::spawn_blocking(move || crate::launchergroup::add_group_rows(&name, create, &rows)).await.map_err(|e| e.to_string())?
+    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted)).await.map_err(|e| e.to_string())??;
+    remember_launcher_group(&app, &group, Some(&rows));
+    Ok(said)
 }
 
 /// 30 Nov (Home's launch row): every launcher account in its order with its own profile number and
@@ -783,7 +863,7 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
             } else if p.login_screens {
                 members.push(crate::cycle::LOGIN_SCREENS.to_string());
             }
-            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden }
+            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey }
         })
         .collect();
     out.extend(load(app).groups);
@@ -1107,6 +1187,9 @@ pub fn save_seat_group_prefs(app: AppHandle, id: u64, prefs: GroupPrefs) -> Resu
         remember_windows: prefs.remember_windows,
         hidden: prefs.hidden.into_iter().take(150).collect(),
         order: prefs.order.into_iter().take(150).collect(),
+        login_forward_hotkey: prefs.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
+        login_backward_hotkey: prefs.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
+        launcher_profile: prefs.launcher_profile.map(|p| p.trim().chars().take(40).collect::<String>()).filter(|p| !p.is_empty()),
     };
     crate::cycle::forget(&format!("seat-{id}"));
     all.groups.insert(id.to_string(), clean);
@@ -1118,7 +1201,7 @@ pub fn save_seat_group_prefs(app: AppHandle, id: u64, prefs: GroupPrefs) -> Resu
 }
 
 fn has_hotkey(group: &Group) -> bool {
-    [&group.forward_hotkey, &group.backward_hotkey].iter().any(|h| h.as_deref().is_some_and(|h| !h.trim().is_empty()))
+    [&group.forward_hotkey, &group.backward_hotkey, &group.login_forward_hotkey, &group.login_backward_hotkey].iter().any(|h| h.as_deref().is_some_and(|h| !h.trim().is_empty()))
 }
 
 /// Colors for stacks that haven't picked one: orange, green, blue, purple, cyan, pink.
@@ -1304,75 +1387,130 @@ mod hotkeys {
     use tauri::AppHandle;
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
-    /// Each registered shortcut -> (group id, forward?).
+    /// Each registered shortcut -> (binding, forward?). A binding is a group id, "logins:<group id>"
+    /// (its login screens) or "client:<name>". 30 Nov: one key may drive several groups.
     static BOUND: Mutex<Vec<(Shortcut, String, bool)>> = Mutex::new(Vec::new());
+    /// The binding a shared key went to last (it keeps going there while you're on its clients).
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
 
     pub fn register(app: &AppHandle) {
         let gs = app.global_shortcut();
         let _ = gs.unregister_all();
         let mut bound = BOUND.lock().unwrap();
         bound.clear();
-        let mut taken: HashSet<String> = HashSet::new();
-        for group in all_groups(app) {
-            for (hotkey, forward) in [(group.forward_hotkey.as_deref(), true), (group.backward_hotkey.as_deref(), false)] {
-                let Some(hotkey) = hotkey.filter(|h| !h.trim().is_empty()) else { continue };
-                // One key drives one group: the first one listed (SeAT's, then this PC's) keeps it.
-                if !taken.insert(hotkey.to_ascii_uppercase()) {
-                    log::warn!("cycle hotkey {hotkey} is already used by another group; {} skipped", group.name);
-                    continue;
+        let mut registered: Vec<(String, Shortcut)> = Vec::new();
+        let mut get = |hotkey: &str| -> Option<Shortcut> {
+            let upper = hotkey.to_ascii_uppercase();
+            if let Some((_, s)) = registered.iter().find(|(k, _)| *k == upper) {
+                return Some(*s);
+            }
+            match Shortcut::from_str(hotkey) {
+                Ok(shortcut) if gs.register(shortcut).is_ok() => {
+                    registered.push((upper, shortcut));
+                    Some(shortcut)
                 }
-                match Shortcut::from_str(hotkey) {
-                    Ok(shortcut) => {
-                        if gs.register(shortcut).is_ok() {
-                            bound.push((shortcut, group.id.clone(), forward));
-                        } else {
-                            log::warn!("couldn't register cycle hotkey {hotkey} (in use by another app?)");
-                        }
-                    }
-                    Err(_) => log::warn!("cycle hotkey {hotkey} isn't a key we understand"),
+                Ok(_) => {
+                    log::warn!("couldn't register cycle hotkey {hotkey} (in use by another app?)");
+                    None
+                }
+                Err(_) => {
+                    log::warn!("cycle hotkey {hotkey} isn't a key we understand");
+                    None
+                }
+            }
+        };
+        let mut group_keys: HashSet<String> = HashSet::new();
+        for group in all_groups(app) {
+            let keys = [
+                (group.forward_hotkey.as_deref(), group.id.clone(), true),
+                (group.backward_hotkey.as_deref(), group.id.clone(), false),
+                (group.login_forward_hotkey.as_deref(), format!("logins:{}", group.id), true),
+                (group.login_backward_hotkey.as_deref(), format!("logins:{}", group.id), false),
+            ];
+            for (hotkey, binding, forward) in keys {
+                let Some(hotkey) = hotkey.filter(|h| !h.trim().is_empty()) else { continue };
+                if let Some(shortcut) = get(hotkey) {
+                    group_keys.insert(hotkey.to_ascii_uppercase());
+                    bound.push((shortcut, binding, forward));
                 }
             }
         }
-        // 30 Nov: a key per client (Stream Deck / F13–F24): bound as "client:<name>".
+        // 30 Nov: a key per client (Stream Deck / F13–F24): bound as "client:<name>"; a key a
+        // group already uses stays the group's.
+        let mut client_keys: HashSet<String> = HashSet::new();
         for ck in crate::clientkeys::load(app) {
-            if !taken.insert(ck.key.to_ascii_uppercase()) {
+            let upper = ck.key.to_ascii_uppercase();
+            if group_keys.contains(&upper) || !client_keys.insert(upper) {
                 log::warn!("client key {} is already used by a group or another client; {} skipped", ck.key, ck.client);
                 continue;
             }
-            match Shortcut::from_str(&ck.key) {
-                Ok(shortcut) if gs.register(shortcut).is_ok() => bound.push((shortcut, format!("client:{}", ck.client), true)),
-                Ok(_) => log::warn!("couldn't register client key {} (in use by another app?)", ck.key),
-                Err(_) => log::warn!("client key {} isn't a key we understand", ck.key),
+            if let Some(shortcut) = get(&ck.key) {
+                bound.push((shortcut, format!("client:{}", ck.client), true));
             }
         }
-        log::info!("cycle hotkeys registered: {}", bound.len());
+        log::info!("cycle hotkeys registered: {} binding(s) on {} key(s)", bound.len(), registered.len());
+    }
+
+    /// A binding's cycle order: the group's members in use, its login screens only (a
+    /// "logins:" binding), or its characters only when it has login keys of its own.
+    fn order_of(group: &Group, logins_only: bool, logins: &[isize]) -> Vec<String> {
+        let is_login = |m: &String| m == crate::cycle::LOGIN_SCREENS || super::login_number(m).is_some();
+        let mut active: Vec<String> = group.members.iter().filter(|m| !group.skipped.contains(m) && !group.hidden.contains(m)).cloned().collect();
+        let has_login_keys = [&group.login_forward_hotkey, &group.login_backward_hotkey].iter().any(|h| h.as_deref().is_some_and(|h| !h.trim().is_empty()));
+        if logins_only {
+            active.retain(is_login);
+            if active.is_empty() {
+                active.push(crate::cycle::LOGIN_SCREENS.to_string());
+            }
+        } else if has_login_keys && active.iter().any(|m| !is_login(m)) {
+            active.retain(|m| !is_login(m));
+        }
+        crate::cycle::expand_login(&active, logins)
     }
 
     /// A registered cycle shortcut fired: advance that group and bring the next client forward.
+    /// 30 Nov: with a key on several groups (or a group's login screens and another's pedal on
+    /// one key), it goes to the one whose clients include the one in front: the one it went to
+    /// last if that still does, else the first. Nothing of any of them in front: the last one.
     pub fn fired(app: &AppHandle, shortcut: &Shortcut) {
-        let hit = BOUND.lock().unwrap().iter().find(|(s, _, _)| s == shortcut).map(|(_, id, fwd)| (id.clone(), *fwd));
-        let Some((group_id, forward)) = hit else { return };
-        if let Some(client) = group_id.strip_prefix("client:") {
+        let hits: Vec<(String, bool)> = BOUND.lock().unwrap().iter().filter(|(s, _, _)| s == shortcut).map(|(_, id, fwd)| (id.clone(), *fwd)).collect();
+        let Some((first, _)) = hits.first() else { return };
+        if let Some(client) = first.strip_prefix("client:") {
             crate::clientkeys::bring(app, client);
             return;
         }
-        let group: Option<Group> = all_groups(app).into_iter().find(|g| g.id == group_id);
-        let Some(group) = group else { return };
+        let groups = all_groups(app);
         // Every open client by name, login screens as "Login N" too (28 Nov).
         let clients = crate::clipboard::open_clients();
         let number_of = |h: isize| clients.iter().find(|(_, c)| *c == h).and_then(|(n, _)| super::login_number(n)).unwrap_or(u32::MAX);
         let mut logins = crate::clipboard::open_login_windows();
         // 28 Nov: "Login screens" go Login 1, 2, 3… (they went by window age).
         logins.sort_by_key(|h| number_of(*h));
-        let active: Vec<String> = group.members.iter().filter(|m| !group.skipped.contains(m) && !group.hidden.contains(m)).cloned().collect();
-        let order = crate::cycle::expand_login(&active, &logins);
+        let front = crate::clipboard::foreground_handle();
+        let front_names: Vec<String> = [clients.iter().find(|(_, h)| *h == front).map(|(n, _)| n.clone()), logins.contains(&front).then(|| format!("login:{front}")), crate::clipboard::foreground_client()].into_iter().flatten().collect();
+        let candidates: Vec<(String, bool, Group, Vec<String>)> = hits
+            .iter()
+            .filter_map(|(binding, forward)| {
+                let (id, logins_only) = binding.strip_prefix("logins:").map_or((binding.as_str(), false), |g| (g, true));
+                let group = groups.iter().find(|g| g.id == id)?.clone();
+                let order = order_of(&group, logins_only, &logins);
+                Some((binding.clone(), *forward, group, order))
+            })
+            .collect();
+        let last = LAST.lock().unwrap().clone();
+        let holds_front = |order: &[String]| front_names.iter().any(|n| order.contains(n));
+        let chosen = candidates
+            .iter()
+            .find(|c| Some(&c.0) == last.as_ref() && holds_front(&c.3))
+            .or_else(|| candidates.iter().find(|c| holds_front(&c.3)))
+            .or_else(|| candidates.iter().find(|c| Some(&c.0) == last.as_ref()))
+            .or(candidates.first());
+        let Some((group_id, forward, group, order)) = chosen.cloned() else { return };
+        *LAST.lock().unwrap() = Some(group_id.clone());
         let mut open: HashSet<String> = clients.iter().map(|(name, _)| name.clone()).collect();
         open.extend(logins.iter().map(|h| format!("login:{h}")));
-        // Step from the client in front now (a login window counts by its handle).
-        let front = crate::clipboard::foreground_handle();
         // 28 Nov: a group of its own login screens lists them as "Login N": the one in front is
-        // found by that name (it was looked for as "login:<handle>", never matched, and the
-        // pedal went back to Login 1 every time).
+        // found by that name.
         let front_name = clients.iter().find(|(_, h)| *h == front).map(|(n, _)| n.clone()).filter(|n| order.contains(n));
         let focused = if front_name.is_some() {
             front_name
@@ -1445,6 +1583,25 @@ pub fn cycle_shortcut_fired(app: &AppHandle, shortcut: &tauri_plugin_global_shor
 
 #[cfg(test)]
 mod survey_tests {
+    fn r(a: &str, c: &str, p: &str) -> super::LauncherRow {
+        (a.into(), c.into(), p.into())
+    }
+
+    #[test]
+    fn launcher_rows_compare_with_profiles() {
+        let wanted = vec![r("tsawind3", "DeltaMechanicZz", "3"), r("tsawind5", "Feelyx", "5"), r("tsawind9", "", "DailyLogin")];
+        let have = vec![r("Tsawind3", "deltamechaniczz", "3"), r("tsawind5", "Feelyx", "1"), r("tsawind2", "Darkness Holder", "2")];
+        let out = super::compare_rows(&wanted, Some(&have));
+        assert_eq!(out["missing"].as_array().unwrap().len(), 1);
+        assert_eq!(out["missing"][0]["account"], "tsawind9");
+        assert_eq!(out["extra"][0]["character"], "Darkness Holder");
+        assert_eq!(out["profile"].as_array().unwrap().len(), 1);
+        assert_eq!(out["profile"][0]["has"], "1");
+        assert_eq!(out["profile"][0]["wants"], "5");
+        let none = super::compare_rows(&wanted, None);
+        assert_eq!(none["missing"].as_array().unwrap().len(), 3);
+    }
+
     #[test]
     fn omega_dates_and_plex_from_the_survey() {
         let survey = serde_json::json!({ "accounts": [
