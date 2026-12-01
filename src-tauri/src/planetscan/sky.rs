@@ -1291,8 +1291,10 @@ pub struct Follow {
 /// last turn). None when it isn't clearly right there (then `follow`).
 pub fn follow_fast(view: &View, sky: &mut Sky, predicted: (f64, f64), rings: Option<(Rings, f64)>) -> Option<Follow> {
     let mut fine = match_points(view, FINE);
-    if fine.len() > 4000 {
-        let keep = fine.len() / 4000 + 1;
+    // dev.350 (Tsa's timing: the facing was 15-21 ms of every picture): 2000 points pin the
+    // facing as well as 4000 do between pictures a frame apart, at half the cost.
+    if fine.len() > 2000 {
+        let keep = fine.len() / 2000 + 1;
         fine = fine.into_iter().step_by(keep).collect();
     }
     let r = align(&fine, sky, FINE, predicted, 0.25 * DEG, 0.125 * DEG, 0.5, rings)?;

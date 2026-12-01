@@ -450,7 +450,7 @@ impl Map {
                 // on a planet without lava, a spot the unmixing can't fit (the planet map's colour
                 // there is off) stayed empty for good. Still empty and seen face-on: EVE's colour as
                 // it reads, without the planet's colour taken out.
-                if c[3].is_nan() && !self.glows && f >= BLIND_FACING && !self.known(cell) {
+                if c[3].is_nan() && !self.glows && !self.reads_bright && f >= BLIND_FACING && !self.known(cell) {
                     c[3] = heat(c[0].clamp(0.0, 255.0) as u8, c[1].clamp(0.0, 255.0) as u8, c[2].clamp(0.0, 255.0) as u8);
                 }
                 if c[3].is_nan() {
@@ -1076,9 +1076,14 @@ mod tests {
                 m.paint(&pic, &disc, &back, false, 1, Some(bare));
             }
             m.paint(&pic, &disc, &front, false, 1, Some(bare));
-            assert!(!m.known(middle), "gas {gas}: still to see");
             assert_eq!(m.blind_share(), 0.0);
-            assert!(m.coverage() < 0.5, "{}", m.coverage());
+            if gas {
+                assert!(!m.known(middle), "gas {gas}: still to see");
+                assert!(m.coverage() < 0.5, "{}", m.coverage());
+            } else {
+                // dev.350: a planet without lava reads a still-empty face-on spot by EVE's colour.
+                assert!(m.seen[middle], "no lava: read by EVE's colour");
+            }
         }
     }
 
