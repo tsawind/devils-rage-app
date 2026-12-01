@@ -119,6 +119,7 @@
   <span class="logo">DR</span>
   <h1>PI planet scan</h1><em>BETA</em>
   <span class="rates" id="rates"></span>
+  <span class="rates" id="mapSettings" style="color:#ffb347"></span>
   <span class="grow"></span>
   <button class="back" id="home">← Home</button>
 </header>
@@ -716,6 +717,17 @@
     const cap = s.capture || {}, proc = s.proc || {};
     setHtml($("rates"), s.client ? `EVE <b>${Math.round(cap.fps || 0)}</b> fps · app <b>${Math.round(proc.fps || 0)}</b> fps · ${Math.round(proc.ms || 0)} ms · page <b>${pageTiming.fps}</b> fps · ${s.size ? s.size.join("×") : ""} · ${esc(cap.method || "starting")}` : "");
     // dev.348: where each picture's time goes (hover the line).
+    // 1 Dec: maps recorded on other settings than the client has now (they track badly).
+    {
+      const ms = s.map_settings, out = [];
+      for (const [kind, word] of [["sky", "sky map"], ["bare", "planet map"]]) {
+        const m = ms && ms.maps && ms.maps[kind];
+        if (m && m.differs && m.differs.length) out.push(`⚠ ${word} made on other settings (${m.differs.join("; ")})`);
+        else if (m && m.mixed) out.push(`⚠ ${word} was recorded across different settings`);
+      }
+      $("mapSettings").textContent = out.join(" · ");
+      $("mapSettings").title = ms && ms.now ? "Now: profile " + (ms.now.profile || "?") + " · " + (ms.now.size || []).join("×") + " · " + Object.entries(ms.now.graphics || {}).map(([k, v]) => k + " " + v).join(", ") : "";
+    }
     { const pt = (proc && proc.parts) || {}; $("rates").title = s.client ? "Per picture (ms): " + Object.entries(pt).map(([k, v]) => k + " " + (Math.round(v * 10) / 10)).join(" · ") + (proc && proc.cores ? " · " + proc.cores + " cores" : "") : ""; }
     const pose = s.pose, own = s.sky && s.sky.own, bor = s.sky && s.sky.borrowed, base = s.base_map || {};
     // 1, 2

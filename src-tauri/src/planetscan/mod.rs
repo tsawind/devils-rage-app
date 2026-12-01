@@ -16,6 +16,7 @@
 //! status (one call) and sends commands. Nothing clicks or types in EVE.
 
 pub mod base;
+pub mod catalog;
 pub mod geom;
 pub mod rings;
 pub mod scan;
@@ -637,6 +638,13 @@ impl Session {
     }
     fn map_path(&self, planet: u64, kind: &str) -> Option<PathBuf> {
         Some(self.dir.as_ref()?.join(local_name(planet, kind)))
+    }
+
+    /// 1 Dec: note what this map was recorded with (catalog.rs).
+    fn note_settings(&self, planet: u64, kind: &str) {
+        if let (Some(dir), Some(client)) = (self.dir.as_ref(), self.client.as_deref()) {
+            catalog::record(dir, planet, kind, client, self.size);
+        }
     }
 
     /// A new picture size (or client): the edge scales along, the windows mask and the list spot
@@ -1289,6 +1297,7 @@ impl Session {
         if let (Some(pid), true) = (self.planet_id(), self.base_dirty.0 && self.base_dirty.3.elapsed() > Duration::from_secs(20)) {
             if let (Some(path), Some(base)) = (self.map_path(pid, "bare"), self.base.as_ref()) {
                 jobs.push(Job::WriteFile { path, bytes: base.to_bytes() });
+                self.note_settings(pid, "bare");
             }
             // To the corp at 99 %, on Save now, or when switching planets: not every few minutes (6 MB).
             self.base_dirty = (false, self.base_dirty.1, self.base_dirty.2, Instant::now());
@@ -1378,6 +1387,7 @@ impl Session {
                 if d.0 && d.3.elapsed() > Duration::from_secs(20) {
                     if let Some(path) = self.map_path(pid, "sky") {
                         jobs.push(Job::WriteFile { path, bytes: sky.to_bytes() });
+                        self.note_settings(pid, "sky");
                     }
                     let cov = self.sky_cov.0.iter().cloned().fold(1.0, f64::min);
                     let send = self.autosave && d.1 && [0.9, 0.99, 0.999].iter().any(|&m| d.2 < m && cov >= m);
@@ -1410,6 +1420,7 @@ impl Session {
         let cov = base.coverage();
         if let Some(path) = self.map_path(pid, "bare") {
             jobs.push(Job::WriteFile { path, bytes: bytes.clone() });
+            self.note_settings(pid, "bare");
         }
         if corp {
             jobs.push(Job::SaveMap { planet: pid, kind: "bare", bytes, coverage: cov, meta: String::new(), character_id: self.character_id });
@@ -1562,6 +1573,10 @@ impl Session {
         json!({
             "client": self.client,
             "size": [self.size.0, self.size.1],
+            "map_settings": match (self.dir.as_ref(), self.planet_id(), self.client.as_deref()) {
+                (Some(dir), Some(pid), Some(client)) => catalog::check(dir, pid, client, self.size),
+                _ => serde_json::Value::Null,
+            },
             "capture": { "fps": engine.cap_fps.load(Ordering::Relaxed) as f64 / 100.0, "method": self.method, "trouble": self.trouble },
             "page": engine.page_timing.lock().unwrap().clone(),
             "proc": { "fps": self.proc.per_second, "ms": self.step_ms, "cores": sky::paint_cores(),

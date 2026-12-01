@@ -154,6 +154,18 @@
     color.title = "This stack's color: its square on every preview, and the frame when a client is taken out";
     color.addEventListener("change", () => { g.color = color.value; onChange(); });
     const cl = el("label"); cl.append(color, document.createTextNode("Stack color"));
+    // 1 Dec (colour groups): whole settings profiles and accounts join this group too.
+    const rules = el("div", "rules");
+    if (!id.startsWith("seat-")) {
+      const listBox = (key, label, hint, tip) => {
+        const input = el("input"); input.value = (g[key] || []).join(", "); input.placeholder = hint; input.title = tip; input.style.width = "180px";
+        input.addEventListener("change", () => { g[key] = input.value.split(",").map(x => x.trim()).filter(Boolean); onChange(); });
+        const l = el("label"); l.append(document.createTextNode(label + " "), input); return l;
+      };
+      rules.append(
+        listBox("profiles", "Also every client on profiles", "2, 4, PI1", "Any open EVE client using one of these settings profiles is in this group (switch one off on its preview's square)"),
+        listBox("accounts", "and every character on accounts", (seat.accounts[0] || {}).nickname || "Tsawind2", "Your accounts names, comma separated: " + seat.accounts.map(a => a.nickname).join(", ")));
+    }
     const box = el("input"); box.type = "checkbox"; box.checked = !!g.remember_windows;
     box.addEventListener("change", () => { g.remember_windows = box.checked; onChange(); });
     const rl = el("label");
@@ -174,7 +186,7 @@
     up.addEventListener("click", () => move(-1));
     down.addEventListener("click", () => move(1));
     order.append(document.createTextNode(`Stack ${at + 1} of ${stacks.length} `), up, down);
-    row.append(order, cl, rl);
+    row.append(order, cl, rl, rules);
     return row;
   }
 

@@ -44,6 +44,13 @@ pub struct Group {
     pub login_forward_hotkey: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_backward_hotkey: Option<String>,
+    /// 1 Dec (Tsa's colour groups: "add any account, character, or entire launch profile"):
+    /// every open client using one of these settings profiles ("2", "PI1") is in the group…
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<String>,
+    /// …and every character on these accounts (Your accounts' names). This PC's groups only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<String>,
 }
 
 /// Members in this PC's dragged order: listed ones first, in that order, then the rest as they were.
@@ -88,8 +95,15 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
         .take(50)
         .map(|g| {
             let members: Vec<String> = g.members.into_iter().take(150).collect();
-            let skipped = g.skipped.into_iter().filter(|name| members.contains(name)).collect();
-            let hidden = g.hidden.into_iter().filter(|name| members.contains(name)).collect();
+            // 1 Dec: kept even when not listed: profile / account rules bring members in.
+            let skipped = g.skipped.into_iter().take(150).collect();
+            let hidden = g.hidden.into_iter().take(150).collect();
+            let rules = |list: Vec<String>| -> Vec<String> {
+                let mut out: Vec<String> = list.into_iter().map(|p| p.trim().chars().take(40).collect::<String>()).filter(|p| !p.is_empty()).collect();
+                out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+                out.truncate(30);
+                out
+            };
             Group {
             id: g.id,
             name: g.name.chars().take(60).collect(),
@@ -102,6 +116,8 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
             hidden,
             login_forward_hotkey: g.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
             login_backward_hotkey: g.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
+            profiles: rules(g.profiles),
+            accounts: rules(g.accounts),
             }
         })
         .collect();
@@ -858,6 +874,7 @@ pub fn retire_local(app: &AppHandle) -> Result<(), String> {
 pub fn all_groups(app: &AppHandle) -> Vec<Group> {
     let prefs = load_prefs(app).groups;
     let seat = load_seat(app);
+    let accounts = seat.accounts.clone();
     let labels = login_labels(&seat);
     let mut out: Vec<Group> = seat
         .groups
@@ -875,11 +892,40 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
             } else if p.login_screens {
                 members.push(crate::cycle::LOGIN_SCREENS.to_string());
             }
-            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey }
+            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
         })
         .collect();
-    out.extend(load(app).groups);
+    let mut local = load(app).groups;
+    if local.iter().any(|g| !g.profiles.is_empty() || !g.accounts.is_empty()) {
+        let open = crate::clipboard::open_eve_windows();
+        let profile_of: Vec<(String, Option<String>)> = open.iter().map(|(n, h)| (n.clone(), crate::startline::settings_folder_of_window(*h))).collect();
+        for g in &mut local {
+            g.members.extend(rule_members(g, &accounts, &profile_of));
+        }
+    }
+    out.extend(local);
     out
+}
+
+/// 1 Dec: who a group's profile / account rules bring in that isn't listed already, in account
+/// order: characters on its accounts, and open clients on its settings profiles.
+fn rule_members(g: &Group, accounts: &[SeatAccount], open: &[(String, Option<String>)]) -> Vec<String> {
+    let mut ordered: Vec<&SeatAccount> = accounts.iter().collect();
+    ordered.sort_by_key(|a| nickname_key(&a.nickname));
+    let place = |name: &str| ordered.iter().position(|a| a.characters.iter().any(|c| c.name == name)).unwrap_or(usize::MAX);
+    let mut add: Vec<String> = Vec::new();
+    for a in ordered.iter().filter(|a| g.accounts.iter().any(|w| w.trim().eq_ignore_ascii_case(a.nickname.trim()))) {
+        add.extend(a.characters.iter().map(|c| c.name.clone()));
+    }
+    for (name, profile) in open {
+        if profile.as_ref().is_some_and(|p| g.profiles.iter().any(|w| w.trim().eq_ignore_ascii_case(p.trim()))) {
+            add.push(name.clone());
+        }
+    }
+    add.retain(|n| !g.members.contains(n));
+    add.sort_by_key(|n| place(n));
+    add.dedup();
+    add
 }
 
 /// Patch 66b: the app asks SeAT itself, signed in as you (the SeAT page's own cookies), instead
@@ -1300,7 +1346,8 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
     } else {
         let mut groups = load(app).groups;
         let g = groups.iter_mut().find(|g| g.id == group_id).ok_or("That stack is gone")?;
-        if g.members.iter().any(|m| m == name) {
+        // 1 Dec: brought in by a profile / account rule: switched off / on like a listed one.
+        if g.members.iter().any(|m| m == name) || group.members.iter().any(|m| m == name) {
             toggle(&mut g.skipped);
         } else if on {
             g.members.push(name.to_string());
@@ -1597,6 +1644,15 @@ pub fn cycle_shortcut_fired(app: &AppHandle, shortcut: &tauri_plugin_global_shor
 mod survey_tests {
     fn r(a: &str, c: &str, p: &str) -> super::LauncherRow {
         (a.into(), c.into(), p.into())
+    }
+
+    #[test]
+    fn colour_groups_take_profiles_and_accounts() {
+        let acct = |nick: &str, chars: &[&str]| super::SeatAccount { nickname: nick.into(), characters: chars.iter().map(|c| super::SeatCharacter { name: (*c).into(), ..Default::default() }).collect(), ..Default::default() };
+        let accounts = vec![acct("Tsawind4", &["DeltaMechanic"]), acct("Tsawind2", &["WickedWrench", "Darkness Holder"]), acct("Tsawind", &["Tsawind Gallente"])];
+        let g = super::Group { profiles: vec!["pi1".into(), "2".into()], accounts: vec!["tsawind4".into()], members: vec!["Listed".into()], ..Default::default() };
+        let open = vec![("WickedWrench".to_string(), Some("PI1".to_string())), ("Tsawind Gallente".to_string(), Some("1".to_string())), ("Listed".to_string(), Some("2".to_string())), ("Nobody".to_string(), None)];
+        assert_eq!(super::rule_members(&g, &accounts, &open), vec!["WickedWrench", "DeltaMechanic"]);
     }
 
     #[test]
