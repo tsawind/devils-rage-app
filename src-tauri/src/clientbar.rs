@@ -1183,6 +1183,14 @@ pub async fn clientbar_login_account(name: String) -> Option<u64> {
 }
 
 /// Put a login screen where one of its account's characters is remembered (first one found).
+/// A profile's window-mode spot (WindowedSettings left / top in its core_public__.yaml).
+fn windowed_spot(profile: &str) -> Option<(i32, i32)> {
+    let text = std::fs::read_to_string(crate::profiles::root().ok()?.join(format!("settings_{profile}")).join("core_public__.yaml")).ok()?;
+    let block: String = text.split("WindowedSettings:").nth(1)?.split('}').next()?.to_string();
+    let num = |key: &str| -> Option<i32> { block.split(&format!("{key}: ")).nth(1)?.split(|c: char| c == ',' || c.is_whitespace()).next()?.parse().ok() };
+    Some((num("left")?, num("top")?))
+}
+
 // 28 Nov (dev.296): async, and never for a client started in a launch group's own profile (New
 // launch group): it opens where that group's window says. dev.291 stopped the other move only;
 // this one still sent each DailyLogin login screen to its own spot or a character's, which
@@ -1190,7 +1198,19 @@ pub async fn clientbar_login_account(name: String) -> Option<u64> {
 #[tauri::command]
 pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String>) -> bool {
     let Some(handle) = handle_of(&name) else { return false };
-    if crate::startline::profile_of_window(handle).is_some_and(|p| crate::groupsetup::is_group_profile(&p)) {
+    if let Some(profile) = crate::startline::profile_of_window(handle).filter(|p| crate::groupsetup::is_group_profile(p)) {
+        // 1 Dec (Tsa: a PI1 client switched to Fixed Window opened top left): EVE keeps no spot
+        // for a Fixed Window, so it goes where the profile's window-mode window was, inside our
+        // title bar and edge: the same footprint (1920×1056 from -7,1056 → client at 1,1087).
+        if !win::captioned(handle) {
+            if let (Some((left, top)), Some(frame)) = (windowed_spot(&profile), win::frame(handle)) {
+                let scale = app.get_webview_window(crate::MAIN_WINDOW).and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
+                let (title, side) = chrome(scale);
+                let to = Spot { x: left + (7.0 * scale).round() as i32 + side, y: top + title, w: frame.w, h: frame.h };
+                log::info!("{name}: Fixed Window in {profile}: to its profile's spot ({}, {})", to.x, to.y);
+                return crate::clientwindows::place_window(handle, to);
+            }
+        }
         log::info!("{name}: left where its launch group's profile opens it");
         return false;
     }
