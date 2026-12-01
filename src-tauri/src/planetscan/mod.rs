@@ -1223,7 +1223,10 @@ impl Session {
                     // Every pixel on a 0.5° grid when there are cores for it (every other on few
                     // cores, or a bigger picture); the old 1° grid every other.
                     let fine_grid = run.map.w > scan::GRID_W;
-                    let per = if fine_grid && sky::paint_cores() >= 5 { 292.0 } else { 146.0 };
+                    // dev.349 (Tsa: "this should all run at 60fps"): every other pixel. A 0.5° cell
+                    // is about 2.5 px across mid-disc on a zoomed-out planet, so it's still read
+                    // from several pixels a picture, at a quarter of the work (the slow part).
+                    let per = if fine_grid && sky::paint_cores() >= 5 { 146.0 } else { 97.0 };
                     let every = (disc.r / per).round().max(1.0) as usize;
                     run.map.paint(&pic, &disc, &q, pose.mirrored, every, if run.resource.is_empty() { None } else { bare });
                     run.painted_frames += 1;
