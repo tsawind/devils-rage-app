@@ -442,8 +442,7 @@ impl Map {
         for part in &looks {
             for &(cell, c, f) in part {
                 let cell = cell as usize;
-                let s = &mut self.scratch[cell];
-                if s[3] == 0.0 && self.failed[cell] == 0.0 {
+                if self.scratch[cell][3] == 0.0 && self.failed[cell] == 0.0 {
                     touched.push(cell);
                 }
                 let mut c = c;
@@ -458,6 +457,7 @@ impl Map {
                     self.failed[cell] = self.failed[cell].max(f).max(1e-6);
                     continue;
                 }
+                let s = &mut self.scratch[cell];
                 s[0] += c[0];
                 s[1] += c[1];
                 s[2] += c[2];
