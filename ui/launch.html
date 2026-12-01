@@ -315,7 +315,9 @@
       prof.append(el("span", "note", "Launcher profile:"));
       const psel = el("select");
       psel.append(new Option("Each account's own", ""));
-      const known = [...new Set([...(launcherProfiles || []), ...(prefs.launcher_profile ? [prefs.launcher_profile] : [])])];
+      // 1 Dec (Tsa): numbered profiles belong to their own account: only shared, named ones here.
+      const named = (launcherProfiles || []).filter(p => !/^\d+$/.test(p) && p.toLowerCase() !== "default");
+      const known = [...new Set([...named, ...(prefs.launcher_profile ? [prefs.launcher_profile] : [])])];
       known.forEach(p => psel.append(new Option(/^\d+$/.test(p) ? "Profile " + p : p, p)));
       psel.value = prefs.launcher_profile || "";
       psel.title = "The client profile this group's rows get in the EVE launcher (Check / Update launcher use it)";
@@ -336,7 +338,16 @@
         const who = el("select"); who.append(new Option("character…", ""));
         g.members.filter(m => !(prefs.hidden || []).includes(m.name) && !mp[m.name]).forEach(m => who.append(new Option(m.name, m.name)));
         const which = el("select");
-        [...new Set(launcherProfiles || [])].forEach(p => which.append(new Option(/^\d+$/.test(p) ? "Profile " + p : p, p)));
+        // Shared, named profiles, plus the picked character's own account profile.
+        const fillWhich = () => {
+          which.innerHTML = "";
+          const m = g.members.find(x => x.name === who.value);
+          const acct = m && (seat.accounts || []).find(a => a.nickname === m.account);
+          if (acct && acct.profile) which.append(new Option("Profile " + acct.profile + " (its own)", acct.profile));
+          named.forEach(p => which.append(new Option(p, p)));
+        };
+        who.addEventListener("change", fillWhich);
+        fillWhich();
         const add = el("button", null, "Set");
         add.addEventListener("click", () => { if (!who.value || !which.value) return; mp[who.value] = which.value; prefs.member_profiles = mp; save(); drawOwn(); });
         own.append(who, which, add);

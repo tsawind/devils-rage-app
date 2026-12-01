@@ -522,6 +522,17 @@ pub fn launcher_board(app: AppHandle) -> serde_json::Value {
             }
         }
     }
+    // 1 Dec: and every profile folder on this PC (Scan wasn't in any launcher group yet).
+    if let Ok(root) = crate::profiles::root() {
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if let Some(p) = name.strip_prefix("settings_").filter(|p| !p.is_empty() && entry.path().is_dir()) {
+                if !profiles.iter().any(|x| x.eq_ignore_ascii_case(p)) {
+                    profiles.push(p.to_string());
+                }
+            }
+        }
+    }
     profiles.sort_by_key(|p| (p.parse::<u32>().is_err(), p.parse::<u32>().unwrap_or(0), p.to_lowercase()));
     serde_json::json!({ "accounts": accounts, "profiles": profiles })
 }
