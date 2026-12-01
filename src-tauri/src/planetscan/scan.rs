@@ -446,6 +446,14 @@ impl Map {
                 if s[3] == 0.0 && self.failed[cell] == 0.0 {
                     touched.push(cell);
                 }
+                let mut c = c;
+                // dev.350 (Tsa: "I go to the green spots but it doesn't keep raising the 96.9 %"):
+                // on a planet without lava, a spot the unmixing can't fit (the planet map's colour
+                // there is off) stayed empty for good. Still empty and seen face-on: EVE's colour as
+                // it reads, without the planet's colour taken out.
+                if c[3].is_nan() && !self.glows && f >= BLIND_FACING && !self.known(cell) {
+                    c[3] = heat(c[0].clamp(0.0, 255.0) as u8, c[1].clamp(0.0, 255.0) as u8, c[2].clamp(0.0, 255.0) as u8);
+                }
                 if c[3].is_nan() {
                     self.failed[cell] = self.failed[cell].max(f).max(1e-6);
                     continue;
