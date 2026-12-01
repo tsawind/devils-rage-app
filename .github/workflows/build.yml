@@ -186,9 +186,9 @@ jobs:
   channel:
     # Stable waits for the draft to be published (publish.yml).
     needs: [version, build]
-    # Still publish if one platform failed (e.g. GitHub had no free Mac runner):
-    # latest.json then lists only the platforms that built.
-    if: ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.channel != 'stable' }}
+    # 1 Dec: only when every platform built. A failed Windows build had published a feed with
+    # Linux alone, and the Windows app's updater then errored ("None of the fallback platforms").
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' && needs.version.outputs.channel != 'stable' }}
     runs-on: ubuntu-latest
     concurrency: update-manifests
     env:
