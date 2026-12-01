@@ -55,6 +55,10 @@ pub struct BarSettings {
     /// client started with that launch group's profile (Tsa: the default setup is locked).
     #[serde(default)]
     pub locked: BTreeSet<String>,
+    /// 1 Dec: launch-group profiles ("profile:PI1") switched back to Windows' frame on purpose.
+    /// Every other launch-group profile opens with our title bar, login screens included.
+    #[serde(default)]
+    pub framed: BTreeSet<String>,
     /// "right" (default), "center" or "left" (past EVE's Neocom).
     #[serde(default = "default_corner")]
     pub corner: String,
@@ -89,7 +93,7 @@ pub fn bar_width(buttons: &[String]) -> f64 {
 
 impl Default for BarSettings {
     fn default() -> Self {
-        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), corner: default_corner(), buttons: default_buttons(), version: 1 }
+        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), framed: BTreeSet::new(), corner: default_corner(), buttons: default_buttons(), version: 1 }
     }
 }
 
@@ -2129,6 +2133,7 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
                     s.bare.insert(name.clone());
                 }
                 if let Some(key) = profile_key.clone().filter(|_| !now.starts_with("eve-")) {
+                    s.framed.remove(&key);
                     s.bare.insert(key.clone());
                     if floating {
                         s.floating.insert(key);
@@ -2160,6 +2165,7 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
                 if let Some(key) = &profile_key {
                     s.bare.remove(key);
                     s.floating.remove(key);
+                    s.framed.insert(key.clone());
                 }
             });
             if now == "windows" {
@@ -2322,16 +2328,22 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
             AUTO_DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert((handle, name.clone()));
             continue;
         }
-        let profile_key = crate::startline::known_profile_of_window(handle).flatten().map(|p| format!("profile:{p}"));
-        let by_profile = profile_key.as_ref().is_some_and(|k| wanted.bare.contains(k));
-        if !wanted.bare.contains(name) && !by_profile {
-            continue;
-        }
         let old_enough = FIRST_SEEN.lock().unwrap().as_ref().and_then(|m| m.get(&handle)).is_some_and(|t| t.elapsed() > Duration::from_millis(2500));
         // Only while it's just opened: a client switched to Window mode later (EVE's own menu)
         // keeps Windows' frame.
         let launching = FIRST_SEEN.lock().unwrap().as_ref().and_then(|m| m.get(&handle)).is_some_and(|t| t.elapsed() < Duration::from_secs(30));
         if !old_enough || !launching {
+            continue;
+        }
+        // 1 Dec (Tsa: "all login screens should get the full bar now"): a launch group's own
+        // profile opens with our title bar unless it was switched back to Windows' frame.
+        let profile = crate::startline::known_profile_of_window(handle).flatten();
+        let profile_key = profile.as_ref().map(|p| format!("profile:{p}"));
+        let by_profile = match (&profile, &profile_key) {
+            (Some(p), Some(k)) => wanted.bare.contains(k) || (!wanted.framed.contains(k) && crate::groupsetup::is_group_profile(p)),
+            _ => false,
+        };
+        if !wanted.bare.contains(name) && !by_profile {
             continue;
         }
         let first = {

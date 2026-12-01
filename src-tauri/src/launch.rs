@@ -1630,8 +1630,17 @@ mod hotkeys {
         // 28 Nov: a group of its own login screens lists them as "Login N": the one in front is
         // found by that name.
         let front_name = clients.iter().find(|(_, h)| *h == front).map(|(n, _)| n.clone()).filter(|n| order.contains(n));
+        // 1 Dec (Tsa: "if anyone in a colored group isn't selected, it should always default back
+        // to the top of the list"): another EVE client in front (Tsawind Gallente, not in this
+        // stack) starts the stack over from the top; this app or a browser in front carries on.
+        let other_client_in_front = front_name.is_none() && !logins.contains(&front) && clients.iter().any(|(n, h)| *h == front && !order.contains(n) && !n.starts_with("Login "));
+        if other_client_in_front {
+            crate::cycle::forget(&group_id);
+        }
         let focused = if front_name.is_some() {
             front_name
+        } else if other_client_in_front {
+            None
         } else if logins.contains(&front) {
             Some(format!("login:{front}"))
         } else {
