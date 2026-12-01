@@ -1292,10 +1292,26 @@ mod imp {
             return Ok(None);
         }
         open_group(&ua, &root, group)?;
-        let rows = rows_now(&scan(&ua, &root), group);
+        let rows = settled_rows(&ua, &root, group);
         close_manage(hwnd, &ua, &root);
         log::info!("launcher: read \"{group}\" live: {} row(s)", rows.len());
         Ok(Some(rows))
+    }
+
+    /// dev.359 (PI 3 read "0 rows" right after an Update): the laggy page fills a group's rows
+    /// in after opening it. Read until two reads a second apart agree, and give an empty group
+    /// up to 6 s to show rows.
+    fn settled_rows(ua: &IUIAutomation, root: &IUIAutomationElement, group: &str) -> Vec<Row> {
+        let mut last = rows_now(&scan(ua, root), group);
+        for i in 0..12 {
+            std::thread::sleep(Duration::from_millis(700));
+            let now = rows_now(&scan(ua, root), group);
+            if now == last && (!now.is_empty() || i >= 8) {
+                return now;
+            }
+            last = now;
+        }
+        last
     }
 
     /// dev.357: the element with the keyboard right now.
@@ -1410,6 +1426,8 @@ mod imp {
     /// Down, Enter. Each step is read back; anything unexpected stops it.
     fn kb_add_row(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, w: &Row) -> Result<(), String> {
         let (account, character, profile) = w;
+        // The previous row's new empty row can take a moment to appear (laggy page).
+        wait_for(ua, root, 8, |n| row_nodes(n, group).len() == r + 1);
         let nodes = scan(ua, root);
         let rows = row_nodes(&nodes, group);
         if rows.len() != r + 1 {
@@ -1499,9 +1517,10 @@ mod imp {
             done.push("made the group".into());
         }
         open_group(&ua, &root, group)?;
-        let have = rows_now(&scan(&ua, &root), group);
+        let have = settled_rows(&ua, &root, group);
         let label = |r: &Row| if r.1.is_empty() { format!("{} (login screen)", r.0) } else { format!("{} / {}", r.0, r.1) };
         let fail = |e: String, done: &[String]| -> String {
+            log::warn!("launcher: {group}: stopped: {e}");
             let _ = keys::escape(hwnd);
             close_manage(hwnd, &ua, &root);
             stop(e, done)
