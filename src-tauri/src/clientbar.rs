@@ -678,7 +678,51 @@ mod win {
     }
 }
 
+/// 6 Dec (Tsa: the bars stopped working after restarting the app a few times): a bar whose page
+/// never loads (WebView2 "not in the correct state" while the last copy was still closing) is
+/// closed and made again. Label -> (when it was made, tries so far); labels whose page checked in.
+static BUILT: Mutex<Option<HashMap<String, (std::time::Instant, u32)>>> = Mutex::new(None);
+static CHECKED_IN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn checked_in(name: &str) {
+    CHECKED_IN.lock().unwrap().get_or_insert_with(HashSet::new).insert(label_for(name));
+}
+
+/// Bars made over 10 s ago whose page never checked in: closed here, so the next look makes them
+/// again (at most 5 tries each).
+fn retry_dead_bars(app: &AppHandle) {
+    let dead: Vec<(String, u32)> = {
+        let alive = CHECKED_IN.lock().unwrap().clone().unwrap_or_default();
+        let mut built = BUILT.lock().unwrap();
+        let built = built.get_or_insert_with(HashMap::new);
+        let dead: Vec<(String, u32)> = built
+            .iter()
+            .filter(|(label, (at, tries))| !alive.contains(*label) && *tries < 5 && at.elapsed() > Duration::from_secs(10))
+            .map(|(label, (_, tries))| (label.clone(), *tries))
+            .collect();
+        for (label, _) in &dead {
+            built.remove(label);
+        }
+        dead
+    };
+    for (label, tries) in dead {
+        log::warn!("client bar {label}: its page never loaded; making it again (try {})", tries + 1);
+        RETRIES.lock().unwrap().get_or_insert_with(HashMap::new).insert(label.clone(), tries + 1);
+        let _ = crate::mainthread::run(move |app| {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.destroy();
+            }
+        });
+    }
+    let _ = app;
+}
+static RETRIES: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+
 fn build_bar(app: &AppHandle, name: &str) -> Option<tauri::WebviewWindow> {
+    let label = label_for(name);
+    CHECKED_IN.lock().unwrap().get_or_insert_with(HashSet::new).remove(&label);
+    let tries = RETRIES.lock().unwrap().get_or_insert_with(HashMap::new).remove(&label).unwrap_or(0);
+    BUILT.lock().unwrap().get_or_insert_with(HashMap::new).insert(label, (std::time::Instant::now(), tries));
     let init = format!("window.__CLIENT_NAME__ = {}; window.__CLIENT_TOOLS__ = {};", serde_json::Value::String(name.to_string()), crate::clienttools::on());
     WebviewWindowBuilder::new(app, label_for(name), WebviewUrl::App("clientbar.html".into()))
         .initialization_script(init)
@@ -868,6 +912,7 @@ pub fn start(app: AppHandle) {
                 for name in missing.unwrap_or_default() {
                     build_bar(&app, &name);
                 }
+                retry_dead_bars(&app);
             }
         })
         .ok();
@@ -1192,6 +1237,8 @@ pub fn clientbar_move_bar(app: AppHandle, window: tauri::WebviewWindow, name: St
 // second or more the first time; a fresh Peepshow froze while every bar asked at once.
 #[tauri::command]
 pub async fn clientbar_login_profile(name: String) -> Option<String> {
+    // Every bar page asks this as soon as it loads: that's its check-in (retry_dead_bars).
+    checked_in(&name);
     handle_of(&name).and_then(crate::startline::profile_of_window)
 }
 
@@ -1388,6 +1435,7 @@ pub fn clientbar_resize_live(name: String, width: i32, height: i32) -> Result<St
 /// This client's details for the bar's ⚙.
 #[tauri::command]
 pub fn clientbar_info(app: AppHandle, name: String) -> serde_json::Value {
+    checked_in(&name);
     load_locked(&app);
     let handle = handle_of(&name);
     let floating = settings(&app).floating.contains(&name);
