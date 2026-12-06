@@ -1416,6 +1416,20 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
         .map(|g| g.id)
         .collect();
     crate::clientwindows::stack_changed(app, name, group_id, on, group.remember_windows, &still_on);
+    // 6 Dec (Tsa: "should only be able to be in one stack at the same time"): switching a client
+    // on in one stack switches it off in every other stack it's cycled in.
+    if on {
+        let others: Vec<String> = stack_groups(app)
+            .into_iter()
+            .filter(|g| g.id != group_id && g.members.iter().any(|m| m == name) && !g.skipped.iter().any(|s| s == name) && !g.hidden.iter().any(|s| s == name))
+            .map(|g| g.id)
+            .collect();
+        for other in others {
+            if let Err(err) = set_stack_member(app, &other, name, false) {
+                log::warn!("stacks: couldn't take {name} out of {other}: {err}");
+            }
+        }
+    }
     Ok(())
 }
 

@@ -80,6 +80,8 @@
   body.edit #groups { right: 28px; }
   #groups .sq { width: 14px; height: 14px; cursor: pointer; border: 2px solid var(--c); border-radius: 3px; background: #0009; }
   #groups .sq.on { background: var(--c); box-shadow: inset 0 0 0 2px #000; }
+  /* 6 Dec: stacks it isn't in show faint; click one to move the client into it. */
+  #groups .sq.out { opacity: .35; background: transparent; }
   #groups .sq:hover { opacity: 1 !important; filter: brightness(1.3); }
   #close:hover { background: #a8181f; color: #fff; }
 </style>
@@ -203,18 +205,19 @@
   function drawStacks(stacks) {
     mode.stacks = stacks;
     groupsBox.innerHTML = "";
-    // Patch 118: only the stacks this character is in (join or leave one on the Launch groups page).
-    for (const st of stacks.filter(x => x.state !== "out")) {
+    // 6 Dec (Tsa: only 2 squares showed): every stack, faint where it isn't in; a client is lit in one
+    // stack at a time (lighting one switches it off in the others).
+    for (const st of stacks) {
       const sq = document.createElement("div");
       sq.className = "sq " + st.state;
       sq.style.setProperty("--c", st.color);
-      sq.title = st.name + (st.state === "on" ? ": on its pedal. Click to take this client out." : st.state === "off" ? ": taken out. Click to put it back in." : "")
+      sq.title = st.name + (st.state === "on" ? ": on its pedal. Click to take this client out." : st.state === "off" ? ": taken out. Click to move it back here (out of its other stack)." : ": not in it. Click to move this client here (out of its other stack).")
         + (st.remember ? " (its EVE window moves with it)" : "");
       sq.addEventListener("mousedown", (e) => e.stopPropagation());
       sq.addEventListener("click", (e) => {
         e.stopPropagation();
         const on = st.state !== "on", was = mode.stacks;
-        drawStacks(was.map(x => x.id === st.id ? { ...x, state: on ? "on" : "off" } : x));
+        drawStacks(was.map(x => x.id === st.id ? { ...x, state: on ? "on" : "off" } : on && x.state === "on" ? { ...x, state: "off" } : x));
         invoke("set_preview_group", { name, group: st.id, on }).catch((err) => {
           drawStacks(was);
           msg.textContent = String(err || "Couldn't change the stack"); msg.hidden = false;
