@@ -159,6 +159,9 @@ pub struct SeatCharacter {
     pub docked: Option<bool>,
     #[serde(default)]
     pub system: Option<String>,
+    /// 6 Dec: when it last logged in (ESI, unix seconds), from any PC.
+    #[serde(default)]
+    pub last_login: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

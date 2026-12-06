@@ -68,8 +68,48 @@ pub fn start() {
 }
 
 /// For a login screen's preview: the character Enter logs into there, if known.
+///
+/// 6 Dec (Tsa: Login 1 said Tsawind, but Enter logged in Girl Shady): this PC only sees logins
+/// made while the app runs, so SeAT's last login per character (ESI, from any PC) is checked too
+/// and the newest of the two wins.
 #[tauri::command]
-pub fn enter_character(name: String) -> Option<String> {
+pub fn enter_character(app: tauri::AppHandle, name: String) -> Option<String> {
     let handle = crate::clipboard::open_clients().into_iter().find(|(n, _)| *n == name).map(|(_, h)| h)?;
-    enter_pick(crate::startline::known_account_of_window(handle)?)
+    let account = crate::startline::known_account_of_window(handle)?;
+    let here = with(|map| map.get(&account).cloned());
+    let seat = crate::launch::load_seat(&app);
+    let from_seat = seat
+        .accounts
+        .iter()
+        .filter(|a| a.launcher_user_id == Some(account))
+        .flat_map(|a| a.characters.iter())
+        .filter_map(|c| c.last_login.map(|at| (c.name.clone(), at.max(0) as u64)))
+        .max_by_key(|(_, at)| *at);
+    newest(here, from_seat)
+}
+
+/// The newer of this PC's last login and SeAT's.
+fn newest(here: Option<(String, u64)>, seat: Option<(String, u64)>) -> Option<String> {
+    match (here, seat) {
+        (Some(h), Some(s)) => Some(if s.1 > h.1 { s.0 } else { h.0 }),
+        (Some(h), None) => Some(h.0),
+        (None, Some(s)) => Some(s.0),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newest;
+
+    #[test]
+    fn the_newer_login_wins() {
+        let here = Some(("Tsawind".to_string(), 100));
+        let seat = Some(("Girl Shady".to_string(), 200));
+        assert_eq!(newest(here.clone(), seat.clone()).as_deref(), Some("Girl Shady"));
+        assert_eq!(newest(Some(("Tsawind".to_string(), 300)), seat.clone()).as_deref(), Some("Tsawind"));
+        assert_eq!(newest(None, seat).as_deref(), Some("Girl Shady"));
+        assert_eq!(newest(here, None).as_deref(), Some("Tsawind"));
+        assert_eq!(newest(None, None), None);
+    }
 }
