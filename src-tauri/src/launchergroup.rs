@@ -104,6 +104,12 @@ pub fn delete_group(group: &str) -> Result<String, String> {
     imp::delete_group(group)
 }
 
+/// 7 Dec: rename a launch group in the launcher (keyboard on its pencil, Enter, the new name,
+/// Enter).
+pub fn rename_group(from: &str, to: &str) -> Result<String, String> {
+    imp::rename_group(from, to)
+}
+
 /// For the PI page's Log in tab (lib.rs): the same, from a thread of the caller's.
 pub fn play_character_now(account: &str, character: &str) -> Result<String, String> {
     imp::play_character(account.trim(), character.trim())
@@ -1522,9 +1528,16 @@ mod imp {
     /// (checked), CONFIRM, and wait until it's gone.
     fn remove_group(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str) -> Result<(), String> {
         let nodes = scan(ua, root);
-        let (_, trash) = header_buttons(&nodes, group).ok_or(format!("couldn't find \"{group}\"'s delete button"))?;
+        let (pencil, trash) = header_buttons(&nodes, group).ok_or(format!("couldn't find \"{group}\"'s delete button"))?;
         if !press(&nodes[trash].el) {
-            return Err(format!("couldn't press \"{group}\"'s delete button"));
+            // 7 Dec (Tsa: "tab over to the trash can, hit enter, hit enter"): the keyboard on its
+            // pencil, Tab, Enter.
+            if !focus_on(ua, &nodes[pencil].el) {
+                return Err(format!("couldn't press \"{group}\"'s delete button"));
+            }
+            key_ok(keys::tab(hwnd, false))?;
+            std::thread::sleep(Duration::from_millis(400));
+            key_ok(keys::enter(hwnd))?;
         }
         if !wait_for(ua, root, 6, |n| confirm_remove(n, group).is_some()) {
             let _ = keys::escape(hwnd);
@@ -1542,6 +1555,56 @@ mod imp {
         log::info!("launcher: deleted launch group \"{group}\"");
         std::thread::sleep(Duration::from_millis(800));
         Ok(())
+    }
+
+    /// 7 Dec (Tsa: "tab to the pencil, enter, type the change, hit enter"): rename a group on
+    /// the open Manage screen and wait until the new name is listed.
+    fn rename_in_place(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, from: &str, to: &str) -> Result<(), String> {
+        let nodes = scan(ua, root);
+        let (pencil, _) = header_buttons(&nodes, from).ok_or(format!("couldn't find \"{from}\"'s rename button"))?;
+        if !focus_on(ua, &nodes[pencil].el) {
+            return Err("couldn't put the keyboard on its rename button: nothing typed".into());
+        }
+        key_ok(keys::enter(hwnd))?;
+        std::thread::sleep(Duration::from_millis(600));
+        // The name is a text box now, with the keyboard in it.
+        let in_box = focused(ua).is_some_and(|f| value(&f).trim().eq_ignore_ascii_case(from.trim()));
+        if !in_box {
+            let _ = keys::escape(hwnd);
+            return Err("the name didn't turn into a text box: nothing typed".into());
+        }
+        key_ok(keys::select_all_and_type(hwnd, to))?;
+        std::thread::sleep(Duration::from_millis(400));
+        key_ok(keys::enter(hwnd))?;
+        if !wait_for(ua, root, 8, |n| group_range(n, to).is_some() && group_range(n, from).is_none()) {
+            return Err(format!("typed \"{to}\" but the launcher doesn't list it"));
+        }
+        log::info!("launcher: renamed launch group \"{from}\" to \"{to}\"");
+        Ok(())
+    }
+
+    pub fn rename_group(from: &str, to: &str) -> Result<String, String> {
+        let (hwnd, ua, root) = connect()?;
+        if !open_manage(&ua, &root) {
+            return Err("Couldn't open the launcher's Manage launch groups screen.".into());
+        }
+        let nodes = scan(&ua, &root);
+        if group_range(&nodes, from).is_none() {
+            close_manage(hwnd, &ua, &root);
+            return Ok(format!("The launcher has no group \"{from}\" to rename."));
+        }
+        if group_range(&nodes, to).is_some() {
+            close_manage(hwnd, &ua, &root);
+            return Err(format!("The launcher already has a group \"{to}\": nothing renamed."));
+        }
+        if !keys::front(hwnd) {
+            return Err("The launcher didn't come to the front, so nothing was typed.".into());
+        }
+        let hold = lockout::hold(Duration::from_secs(60));
+        let done = rename_in_place(hwnd, &ua, &root, from, to);
+        drop(hold);
+        close_manage(hwnd, &ua, &root);
+        done.map(|()| format!("Renamed \"{from}\" to \"{to}\" in the launcher."))
     }
 
     pub fn delete_group(group: &str) -> Result<String, String> {
@@ -2053,6 +2116,9 @@ mod imp {
         Err("Only on Windows.".into())
     }
     pub fn delete_group(_group: &str) -> Result<String, String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn rename_group(_from: &str, _to: &str) -> Result<String, String> {
         Err("Only on Windows.".into())
     }
     pub fn play_character(_account: &str, _character: &str) -> Result<String, String> {

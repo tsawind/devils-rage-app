@@ -700,7 +700,13 @@
         try {
           status(await invoke("seat_group_edit", { id: g.id, action: "rename", name: to }));
           const o = readList("groupOrder").map(n => n === g.name ? to : n); writeList("groupOrder", o); invoke("save_group_order", { names: o }).catch(() => {});
-          clearPending(g.name); markPending(to);
+          clearPending(g.name);
+          // 7 Dec: the EVE launcher's copy gets the new name too (hands off a few seconds).
+          if (inL && launcherNames.some(n => n.toLowerCase() === g.name.toLowerCase())) {
+            status("Renamed in Your accounts. Renaming it in the EVE launcher… hands off (Esc stops).");
+            try { status(await invoke("launcher_group_rename", { from: g.name, to })); launcherNames = launcherNames.map(n => n.toLowerCase() === g.name.toLowerCase() ? to : n); }
+            catch (e) { status("Renamed in Your accounts; the launcher still has the old name: " + e); markPending(to); }
+          } else if (inL) markPending(to);
         } catch (e) { status("Couldn't rename: " + e); }
         seat = await invoke("seat_launch_groups").catch(() => seat); render();
       };

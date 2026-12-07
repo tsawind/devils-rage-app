@@ -586,6 +586,27 @@ pub async fn launcher_group_delete(app: AppHandle, group: String) -> Result<Stri
     Ok(said)
 }
 
+/// 7 Dec: rename a group in the EVE launcher too, after it was renamed here.
+#[tauri::command]
+pub async fn launcher_group_rename(app: AppHandle, from: String, to: String) -> Result<String, String> {
+    let (from, to) = (from.trim().to_string(), to.trim().to_string());
+    if from.is_empty() || to.is_empty() || from == to {
+        return Err("Nothing to rename.".into());
+    }
+    let (f, t) = (from.clone(), to.clone());
+    let said = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::rename_group(&f, &t)).await.map_err(|e| e.to_string())?.inspect_err(|e| log::warn!("launcher rename of {from}: {e}"))?;
+    let rows = read_survey(&app)["manage_launch_groups"]["groups"]
+        .as_array()
+        .and_then(|list| list.iter().find(|g| g["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&from))))
+        .and_then(|g| g["members"].as_array().cloned());
+    if let Some(members) = rows {
+        let rows: Vec<LauncherRow> = members.iter().filter_map(|m| Some((m["account"].as_str()?.to_string(), m["character"].as_str()?.to_string(), m["profile"].as_str().unwrap_or("").to_string()))).collect();
+        remember_launcher_group(&app, &from, None);
+        remember_launcher_group(&app, &to, Some(&rows));
+    }
+    Ok(said)
+}
+
 /// 7 Dec: whether this PC keeps a SeAT group in the EVE launcher (its switch; else own groups
 /// yes, corp groups no). Groups SeAT doesn't have: yes.
 fn in_launcher(app: &AppHandle, group: &str) -> bool {
