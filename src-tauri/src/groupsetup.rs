@@ -314,12 +314,13 @@ pub async fn seat_group_edit(app: AppHandle, id: u64, action: String, name: Opti
         "delete" => ("app-delete", serde_json::json!({})),
         _ => return Err("unknown change".into()),
     };
-    let (cookies, xsrf) = crate::launch::seat_session(&app)?;
+    // A fresh session (SeAT's save token expires: "CSRF token mismatch").
+    let (cookies, xsrf) = crate::launch::seat_write_session(&app).await?;
     let response = crate::http_client()
         .post(format!("{}/devilsrage/launch-groups/{id}/{path}", crate::SEAT_URL))
         .header("Accept", "application/json")
         .header("Cookie", cookies)
-        .header("X-XSRF-TOKEN", xsrf.unwrap_or_default())
+        .header("X-XSRF-TOKEN", xsrf)
         .header("X-Requested-With", "XMLHttpRequest")
         .json(&body)
         .timeout(std::time::Duration::from_secs(20))
