@@ -1694,7 +1694,21 @@ mod imp {
     fn kb_profile(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, profile: &str) -> Result<(), String> {
         let shows = |nodes: &[Node]| row_text(nodes, group, r).map(|t| t.2).unwrap_or_default();
         let exact = |s: &str| s.trim().eq_ignore_ascii_case(profile.trim());
+        // The list's options under the box that hold the typed text (Tsa: "18, 28, 8", then
+        // "Start typing to create a profile", which must never be picked).
+        let options = |nodes: &[Node], b: (i32, i32, i32, i32)| -> usize {
+            nodes
+                .iter()
+                .filter(|n| n.kind == UIA_ListItemControlTypeId.0 && n.name.to_lowercase().contains(&profile.trim().to_lowercase()) && !n.name.to_lowercase().contains("create"))
+                .filter_map(|n| rect_of(&n.el))
+                .filter(|r| r.1 >= b.3 - 4 && r.1 < b.3 + 700 && r.0 < b.2 && r.2 > b.0)
+                .count()
+        };
+        let mut most = 12;
         for k in 1..=12 {
+            if k > most {
+                break;
+            }
             let nodes = scan(ua, root);
             let p = row_nodes(&nodes, group).get(r).and_then(|x| x.2).ok_or("no Client profile box on the row")?;
             if !is_focused(ua, &nodes[p].el) && !focus_on(ua, &nodes[p].el) {
@@ -1704,6 +1718,16 @@ mod imp {
             std::thread::sleep(Duration::from_millis(300));
             key_ok(keys::type_slow(hwnd, profile, 70))?;
             std::thread::sleep(Duration::from_millis(1500));
+            if let Some(b) = rect_of(&nodes[p].el) {
+                let n = options(&scan(ua, root), b);
+                if n > 0 {
+                    most = n;
+                }
+            }
+            if k > most {
+                let _ = keys::escape(hwnd);
+                break;
+            }
             for _ in 0..k {
                 key_ok(keys::down(hwnd))?;
                 std::thread::sleep(Duration::from_millis(350));
@@ -1712,7 +1736,12 @@ mod imp {
             std::thread::sleep(Duration::from_millis(600));
             let _ = keys::escape(hwnd);
             std::thread::sleep(Duration::from_millis(900));
-            if exact(&shows(&scan(ua, root))) {
+            let now = shows(&scan(ua, root));
+            // Past the profiles that hold the text (a wrap, or the "create" line): stop.
+            if !now.is_empty() && !now.to_lowercase().contains(&profile.trim().to_lowercase()) && k > 1 {
+                return Err(format!("the list's options ran out before \"{profile}\" (the box shows \"{now}\"): stopped"));
+            }
+            if exact(&now) {
                 // Read once more a moment later: it has to stay.
                 std::thread::sleep(Duration::from_millis(600));
                 if exact(&shows(&scan(ua, root))) {
