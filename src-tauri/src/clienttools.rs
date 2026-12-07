@@ -303,6 +303,20 @@ pub fn app_message(_app: &AppHandle, message: serde_json::Value) {
                 });
             });
         }
+        "seat-group-edit" => {
+            let id = message.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let action = text("action");
+            let name = message.get("name").and_then(serde_json::Value::as_str).map(str::to_string);
+            crate::mainthread::run(move |app| {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    match crate::groupsetup::seat_group_edit(app, id, action, name).await {
+                        Ok(said) => log::info!("from Peepshow: {said}"),
+                        Err(err) => log::warn!("group change from Peepshow: {err}"),
+                    }
+                });
+            });
+        }
         "seat-refresh" => {
             crate::mainthread::run(|app| {
                 let app = app.clone();

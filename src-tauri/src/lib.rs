@@ -596,6 +596,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::square_hide_get,
             launch::square_hide_save,
             groupsetup::seat_group_set_members,
+            groupsetup::seat_group_edit,
             launch::save_stack_order,
             launch::seat_assets,
             launch::seat_asset_mode,

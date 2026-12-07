@@ -594,7 +594,27 @@
       });
       const openL = el("button", "btn small", "▶ Open launcher");
       openL.addEventListener("click", async () => { try { await invoke("open_launcher"); status("Launcher opened."); } catch (e) { status(String(e)); document.getElementById("pathWarn").hidden = false; } });
-      row.append(checkBtn, fix, openL);
+      // 7 Dec: rename or delete the group (in Your accounts; the EVE launcher follows by Check / the list on top).
+      const ren = el("button", "btn small", "✎ Rename");
+      ren.addEventListener("click", async () => {
+        const to = (prompt("New name for “" + g.name + "”:", g.name) || "").trim();
+        if (!to || to === g.name) return;
+        try {
+          status(await invoke("seat_group_edit", { id: g.id, action: "rename", name: to }));
+          const o = readList("groupOrder").map(n => n === g.name ? to : n); writeList("groupOrder", o); invoke("save_group_order", { names: o }).catch(() => {});
+          clearPending(g.name); markPending(to);
+        } catch (e) { status("Couldn't rename: " + e); }
+        seat = await invoke("seat_launch_groups").catch(() => seat); render();
+      });
+      const delG = el("button", "btn small", "🗑 Delete");
+      delG.addEventListener("click", async () => {
+        if (!confirm("Delete the launch group “" + g.name + "” from Your accounts?\n\nIts characters and accounts stay as they are. The EVE launcher keeps its copy until you delete it there (it shows in the list at the top).")) return;
+        try { status(await invoke("seat_group_edit", { id: g.id, action: "delete" })); clearPending(g.name); }
+        catch (e) { status("Couldn't delete: " + e); }
+        seat = await invoke("seat_launch_groups").catch(() => seat); render();
+      });
+      if (g.kind === "corp-slot") { ren.disabled = delG.disabled = true; ren.title = delG.title = "A built-in corp slot: kept as it is."; }
+      row.append(checkBtn, fix, openL, ren, delG);
 
       body.append(members, add, st2, prof, row, said);
       card.append(body);

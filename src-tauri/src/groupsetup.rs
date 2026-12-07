@@ -298,6 +298,42 @@ pub async fn seat_group_set_members(app: AppHandle, name: String, character_ids:
     Ok(format!("{name}: {} character(s), {} login screen(s) saved in Your accounts.", character_ids.len(), login_account_ids.len()))
 }
 
+/// 7 Dec (Tsa: "how can I delete or rename a launch group?"): rename ("rename" + new name) or
+/// delete ("delete") a launch group in Your accounts. In Peepshow it goes through the app.
+#[tauri::command]
+pub async fn seat_group_edit(app: AppHandle, id: u64, action: String, name: Option<String>) -> Result<String, String> {
+    if crate::clienttools::on() {
+        if !crate::clienttools::held(crate::clienttools::APP_LOCK) {
+            return Err("changing Your accounts goes through the Devils app: open it, then try again".into());
+        }
+        crate::mailbox::send(crate::mailbox::To::App, serde_json::json!({ "do": "seat-group-edit", "id": id, "action": action, "name": name }));
+        return Ok("Sent to the Devils app (the list updates in a few seconds).".into());
+    }
+    let (path, body) = match action.as_str() {
+        "rename" => ("app-rename", serde_json::json!({ "name": name.clone().unwrap_or_default() })),
+        "delete" => ("app-delete", serde_json::json!({})),
+        _ => return Err("unknown change".into()),
+    };
+    let (cookies, xsrf) = crate::launch::seat_session(&app)?;
+    let response = crate::http_client()
+        .post(format!("{}/devilsrage/launch-groups/{id}/{path}", crate::SEAT_URL))
+        .header("Accept", "application/json")
+        .header("Cookie", cookies)
+        .header("X-XSRF-TOKEN", xsrf.unwrap_or_default())
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        let said: serde_json::Value = response.json().await.unwrap_or_default();
+        return Err(said["message"].as_str().unwrap_or("Your accounts said no (only your own groups, or corp groups for directors)").to_string());
+    }
+    let _ = crate::launch::seat_refresh(app.clone()).await;
+    Ok(if action == "rename" { format!("Renamed to “{}” in Your accounts. The EVE launcher still has the old name: Check launcher.", name.unwrap_or_default()) } else { "Deleted in Your accounts. The EVE launcher still has it: see the list at the top.".to_string() })
+}
+
 async fn save_seat_group(app: &AppHandle, name: &str, ids: &[u64], logins: &[u64]) -> Result<u64, String> {
     // 28 Nov: a fresh session (SeAT's save token expires; the remembered login renews it).
     let (cookies, xsrf) = crate::launch::seat_write_session(app).await?;
