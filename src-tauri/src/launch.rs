@@ -1760,7 +1760,7 @@ mod hotkeys {
         let mut group_keys: HashSet<String> = HashSet::new();
         // 6 Dec: pedal keys belong to the stacks; launch groups keep their login-screen keys.
         let groups = all_groups(app);
-        let stacks = stack_groups_from(app, &groups);
+        let stacks = super::stack_groups_from(app, &groups);
         let pedal = stacks.iter().flat_map(|g| [(g.forward_hotkey.clone(), g.id.clone(), true), (g.backward_hotkey.clone(), g.id.clone(), false)]);
         let login = groups.iter().flat_map(|g| [(g.login_forward_hotkey.clone(), format!("logins:{}", g.id), true), (g.login_backward_hotkey.clone(), format!("logins:{}", g.id), false)]);
         for keys in [pedal.collect::<Vec<_>>(), login.collect::<Vec<_>>()] {
@@ -1819,7 +1819,7 @@ mod hotkeys {
         }
         // 6 Dec: the stacks (pedal keys) and the launch groups (login-screen keys).
         let mut groups = all_groups(app);
-        let stacks = stack_groups_from(app, &groups);
+        let stacks = super::stack_groups_from(app, &groups);
         groups.extend(stacks);
         // Every open client by name, login screens as "Login N" too (28 Nov).
         let clients = crate::clipboard::open_clients();
