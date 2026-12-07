@@ -1401,8 +1401,18 @@ fn migrate_stacks(app: &AppHandle, groups: &[Group]) -> Vec<StackDef> {
     let mut old: Vec<&Group> = groups.iter().filter(|g| [&g.forward_hotkey, &g.backward_hotkey].iter().any(|h| h.as_deref().is_some_and(|h| !h.trim().is_empty()))).collect();
     old.sort_by_key(|g| order.iter().position(|id| *id == g.id).unwrap_or(usize::MAX));
     let stacks: Vec<StackDef> = old.iter().map(|g| stack_from_group(g)).collect();
-    for g in &old {
-        crate::clientwindows::rename_stack(app, &g.id, &format!("stack-{}", g.id));
+    // 6 Dec: done on the side: the caller may hold the hotkey or window locks (Peepshow hung at
+    // start-up when this ran inside the hotkey setup).
+    {
+        let app = app.clone();
+        let ids: Vec<String> = old.iter().map(|g| g.id.clone()).collect();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            for id in ids {
+                crate::clientwindows::rename_stack(&app, &id, &format!("stack-{id}"));
+            }
+            register_cycle_hotkeys(&app);
+        });
     }
     for name in ["launch-groups.json", "seat-group-prefs.json"] {
         if let Some(from) = config_file(app, name) {
@@ -1421,7 +1431,11 @@ fn migrate_stacks(app: &AppHandle, groups: &[Group]) -> Vec<StackDef> {
         g.backward_hotkey = None;
     }
     if local.len() != before || old.iter().any(|o| !o.id.starts_with("seat-")) {
-        let _ = save_launch_groups(app.clone(), local);
+        // Written straight (save_launch_groups re-registers the hotkeys, which may be what's
+        // asking for the stacks right now).
+        if let Some(path) = store_path(app) {
+            let _ = write_json(path, &Groups { groups: local });
+        }
     }
     log::info!("stacks: made {} stack(s) from the old pedal-key groups", stacks.len());
     stacks
