@@ -94,8 +94,10 @@ pub fn read_group(group: &str) -> Result<Option<Vec<(String, String, String)>>, 
 /// 7 Dec (Tsa: "it might be easier to just delete an entire group and rebuild from scratch"):
 /// `rebuild` deletes a group that differs and makes it again, rows in order; `ignore_order`
 /// leaves rows that are only out of order where they are.
-pub fn sync_group(group: &str, wanted: &[(String, String, String)], rebuild: bool, ignore_order: bool) -> Result<(String, Vec<(String, String, String)>), String> {
-    imp::sync_group(group, wanted, rebuild, ignore_order)
+/// `force`: rebuild it even when it matches (to put the launcher's groups in the page's order:
+/// a new group always goes to the top of the launcher's list).
+pub fn sync_group(group: &str, wanted: &[(String, String, String)], rebuild: bool, ignore_order: bool, force: bool) -> Result<(String, Vec<(String, String, String)>), String> {
+    imp::sync_group(group, wanted, rebuild, ignore_order, force)
 }
 
 /// 7 Dec: delete a launch group in the launcher (its trash button, then the launcher's own
@@ -1765,7 +1767,7 @@ mod imp {
         Ok(())
     }
 
-    pub fn sync_group(group: &str, wanted: &[Row], rebuild: bool, ignore_order: bool) -> Result<(String, Vec<Row>), String> {
+    pub fn sync_group(group: &str, wanted: &[Row], rebuild: bool, ignore_order: bool, force: bool) -> Result<(String, Vec<Row>), String> {
         let (hwnd, ua, root) = connect()?;
         if !open_manage(&ua, &root) {
             return Err("Couldn't open the launcher's Manage launch groups screen (open an account's row in the launcher first).".into());
@@ -1796,7 +1798,7 @@ mod imp {
                 let any_order = h.len() == wanted.len() && wanted.iter().all(|w| h.iter().any(|h| same(w, h) && (w.2.is_empty() || h.2.trim().eq_ignore_ascii_case(w.2.trim()))));
                 in_order || (ignore_order && any_order)
             };
-            if matches(&have) {
+            if !force && matches(&have) {
                 let after = have.clone();
                 close_manage(hwnd, &ua, &root);
                 return Ok((format!("\"{group}\" already matched the launcher."), after));
@@ -2112,7 +2114,7 @@ mod imp {
     pub fn read_group(_group: &str) -> Result<Option<Vec<(String, String, String)>>, String> {
         Err("Only on Windows.".into())
     }
-    pub fn sync_group(_group: &str, _wanted: &[(String, String, String)], _rebuild: bool, _ignore_order: bool) -> Result<(String, Vec<(String, String, String)>), String> {
+    pub fn sync_group(_group: &str, _wanted: &[(String, String, String)], _rebuild: bool, _ignore_order: bool, _force: bool) -> Result<(String, Vec<(String, String, String)>), String> {
         Err("Only on Windows.".into())
     }
     pub fn delete_group(_group: &str) -> Result<String, String> {

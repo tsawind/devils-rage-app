@@ -560,14 +560,14 @@ pub async fn launcher_group_check(app: AppHandle, group: String) -> serde_json::
 /// set rows on the wrong profile, add the missing rows. Typed in through the Manage screen with
 /// the launcher in front; it stops at the first thing that doesn't go as expected.
 #[tauri::command]
-pub async fn launcher_group_update(app: AppHandle, group: String, rebuild: Option<bool>, ignore_order: Option<bool>) -> Result<String, String> {
+pub async fn launcher_group_update(app: AppHandle, group: String, rebuild: Option<bool>, ignore_order: Option<bool>, force: Option<bool>) -> Result<String, String> {
     if !in_launcher(&app, &group) {
         return Err(format!("“{group}” is set to stay out of the EVE launcher on this PC (switch it on on the Launch groups page first)."));
     }
     let (wanted, _) = wanted_rows(&app, &group)?;
     let name = group.trim().to_string();
-    let (rebuild, ignore_order) = (rebuild.unwrap_or(false), ignore_order.unwrap_or(false));
-    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted, rebuild, ignore_order)).await.map_err(|e| e.to_string())?.inspect_err(|e| log::warn!("launcher update of {group}: {e}"))?;
+    let (rebuild, ignore_order, force) = (rebuild.unwrap_or(false), ignore_order.unwrap_or(false), force.unwrap_or(false));
+    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted, rebuild || force, ignore_order, force)).await.map_err(|e| e.to_string())?.inspect_err(|e| log::warn!("launcher update of {group}: {e}"))?;
     remember_launcher_group(&app, &group, Some(&rows));
     Ok(said)
 }

@@ -114,6 +114,7 @@
   <div class="toolbar">
     <button class="btn red" id="checkAll">🔍 Check launcher (all groups)</button>
     <button class="btn red" id="updateAll" hidden>⟳ Update launcher (all that differ)</button>
+    <button class="btn" id="rebuildAll" title="Deletes and makes again every group kept in the launcher, the bottom one on this page first: the launcher puts new groups at the top, so its list ends up in this page's order. Old groups you didn't delete end up below them.">⇅ Rebuild all in page order</button>
     <button class="btn" id="refreshSeat">↻ Refresh from Your accounts</button>
     <button class="btn" id="editSeat">Edit in Your accounts</button>
     <span class="muted" id="seatWhen" style="font-size:12px;color:var(--muted)"></span>
@@ -388,8 +389,8 @@
     if (st.text.startsWith("✓")) clearPending(name);
     return st;
   }
-  async function updateGroup(name) {
-    const done = await invoke("launcher_group_update", { group: name, rebuild: updMode.value === "rebuild", ignoreOrder: ignoreOrderBox.checked }).catch(e => "✗ " + e);
+  async function updateGroup(name, force) {
+    const done = await invoke("launcher_group_update", { group: name, rebuild: updMode.value === "rebuild", ignoreOrder: ignoreOrderBox.checked, force: !!force }).catch(e => "✗ " + e);
     await new Promise(res => setTimeout(res, 5000));
     const st = await checkGroup(name);
     st.text = done + "\n" + st.text; checkState.set(name, st);
@@ -835,6 +836,31 @@
     }
     allResult.textContent = lines.join("\n");
     document.getElementById("updateAll").hidden = !launcherGroups().some(n => (checkState.get(n) || {}).fix);
+    render();
+  });
+
+  // 7 Dec (Tsa: "it would have to delete everything to get these in the matching order"): the
+  // launcher can't move groups and puts a new one at the top, so rebuild all, bottom first.
+  document.getElementById("rebuildAll").addEventListener("click", async () => {
+    const btn = document.getElementById("rebuildAll");
+    const names = launcherGroups().slice().reverse();
+    if (!names.length) return;
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = "1"; btn.textContent = "Click again: rebuild " + names.length + " groups, hands off for a while";
+      setTimeout(() => { delete btn.dataset.armed; btn.textContent = "⇅ Rebuild all in page order"; }, 5000);
+      return;
+    }
+    delete btn.dataset.armed; btn.textContent = "⇅ Rebuild all in page order";
+    const lines = [];
+    for (const n of names) {
+      allResult.textContent = lines.join("\n") + (lines.length ? "\n" : "") + "Rebuilding " + n + "… hands off (Esc stops).";
+      const st = await updateGroup(n, true);
+      const ok = st.text.includes("✓ Matches");
+      lines.push((ok ? "✓ " : "⚠ ") + n + (ok ? "" : ": " + st.text.split("\n")[0]));
+      if (st.text.includes("you pressed Esc")) { lines.push("Stopped (Esc): the rest weren't touched."); break; }
+      if (!ok) { lines.push("Stopped: the next groups would go above a group that isn't right."); break; }
+    }
+    allResult.textContent = lines.join("\n");
     render();
   });
 
