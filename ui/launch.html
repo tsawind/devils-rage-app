@@ -221,38 +221,9 @@
         joined.append(t);
       });
 
-      const members = el("div", "members");
-      if (!d.now.length) members.append(el("span", "chip off", "Nobody yet: let a launch group join, or add a character below"));
-      d.now.forEach(m => {
-        const skipped = d.skipped.includes(m), hidden = d.hidden.includes(m);
-        const chip = chipFor(m, skipped, () => { d.skipped = toggleIn(d.skipped, m); saveStacks(); }, hidden, () => { d.hidden = toggleIn(d.hidden, m); saveStacks(); });
-        if (d.members.includes(m)) {
-          const x = el("button", "x", "✕"); x.title = "Take this character out of the stack (added here straight)";
-          x.addEventListener("click", () => { d.members = d.members.filter(v => v !== m); saveStacks(); });
-          chip.append(x);
-        }
-        chip.draggable = true;
-        chip.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", m); chip.classList.add("dragging"); });
-        chip.addEventListener("dragend", () => chip.classList.remove("dragging"));
-        chip.addEventListener("dragover", (e) => { e.preventDefault(); chip.classList.add("over"); });
-        chip.addEventListener("dragleave", () => chip.classList.remove("over"));
-        chip.addEventListener("drop", (e) => {
-          e.preventDefault();
-          const moved = e.dataTransfer.getData("text/plain");
-          if (!moved || moved === m) return;
-          const rest = d.now.filter(v => v !== moved);
-          const at = rest.indexOf(m), before = e.offsetX < chip.offsetWidth / 2;
-          rest.splice(before ? at : at + 1, 0, moved);
-          d.order = rest; saveStacks();
-        });
-        members.append(chip);
-      });
-      const add = el("div", "add");
-      const pick = el("select"); pick.append(new Option("+ Add a character…", ""));
-      allCharacters().filter(n => !d.now.includes(n)).forEach(n => pick.append(new Option(openClients.includes(n) ? n + " (open)" : n, n)));
-      pick.addEventListener("change", () => { if (pick.value) { d.members.push(pick.value); d.hidden = d.hidden.filter(v => v !== pick.value); saveStacks(); } });
-      add.append(pick, el("span", "lbl", "Drag to change the cycle order · switch = in the cycle · ◉ = take out of this stack"));
-      card.append(top, opts, joined, members, add);
+      const who = el("div", "add");
+      who.append(el("span", "lbl", d.now.length ? `${d.now.length} character${d.now.length === 1 ? "" : "s"} from its launch groups` + (d.skipped.length ? ` · ${d.skipped.filter(n => d.now.includes(n)).length} switched off on their previews` : "") : "No characters yet: let a launch group join it."));
+      card.append(top, opts, joined, who);
       host.append(card);
     });
   }
@@ -371,9 +342,17 @@
       if (!g.members.length && !(g.logins || []).length) members.append(el("span", "chip off", "Nobody in it yet"));
       const charIds = () => g.members.map(m => m.character_id).filter(Boolean);
       const loginIds = () => (g.logins || []).map(l => l.account_id).filter(Boolean);
+      prefs.stack_out = prefs.stack_out || [];
+      const myStacks = stacks.filter(x => (x.groups || []).includes(id));
       g.members.forEach(m => {
         const hidden = prefs.hidden.includes(m.name);
-        const chip = chipFor(m.name, false, null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, m.name); save(); render(); });
+        const out = prefs.stack_out.includes(m.name);
+        // 7 Dec (Tsa): each character can opt out of this group's stacks.
+        const chip = chipFor(m.name, out, myStacks.length ? () => { prefs.stack_out = toggleIn(prefs.stack_out, m.name); save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); } : null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, m.name); save(); render(); });
+        if (myStacks.length) {
+          const sw = chip.querySelector(".sw");
+          if (sw) sw.title = out ? "Not in this group's stacks (" + myStacks.map(x => x.name).join(", ") + "). Click to put it in." : "In this group's stacks (" + myStacks.map(x => x.name).join(", ") + "). Click to keep it out of them.";
+        }
         chip.title = m.account + (hidden ? " · hidden: not launched or cycled from this group" : "");
         if (own) {
           const x = el("button", "x", "✕"); x.title = "Remove from this group (in Your accounts)";

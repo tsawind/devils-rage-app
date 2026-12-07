@@ -38,6 +38,9 @@ pub struct Group {
     /// on its preview. Shown again from the Launch groups page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
+    /// 7 Dec (Tsa): this group's characters that don't join its stacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_out: Vec<String>,
     /// 30 Nov (Tsa): keys that cycle just this group's login screens. They may be the same keys
     /// as another group's pedal: the key then goes with whatever client is in front.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -254,6 +257,9 @@ pub struct GroupPrefs {
     /// on its preview. Shown again from the Launch groups page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
+    /// 7 Dec (Tsa): this group's characters that don't join its stacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_out: Vec<String>,
     /// Patch 153: this PC's cycle order for a SeAT group (dragged on the Launch groups page);
     /// characters not listed keep Your accounts' order after the listed ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -928,7 +934,7 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
             } else if p.login_screens {
                 members.push(crate::cycle::LOGIN_SCREENS.to_string());
             }
-            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
+            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_out: p.stack_out, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
         })
         .collect();
     let mut local = load(app).groups;
@@ -1307,6 +1313,7 @@ pub fn save_seat_group_prefs(app: AppHandle, id: u64, prefs: GroupPrefs) -> Resu
         color: clean_color(prefs.color),
         remember_windows: prefs.remember_windows,
         hidden: prefs.hidden.into_iter().take(150).collect(),
+        stack_out: prefs.stack_out.into_iter().take(150).collect(),
         order: prefs.order.into_iter().take(150).collect(),
         login_forward_hotkey: prefs.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
         login_backward_hotkey: prefs.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
@@ -1461,10 +1468,12 @@ fn stack_from_group(g: &Group) -> StackDef {
 
 /// A stack as the cycling code's `Group`: its own members, then its launch groups' members.
 fn stack_as_group(d: &StackDef, index: usize, groups: &[Group]) -> Group {
-    let mut members: Vec<String> = d.members.clone();
+    // 7 Dec (Tsa: "get rid of all the characters in the Stacks"): a stack's characters come from
+    // its launch groups only, less the ones a group opted out.
+    let mut members: Vec<String> = Vec::new();
     for gid in &d.groups {
         if let Some(g) = groups.iter().find(|g| g.id == *gid) {
-            for m in g.members.iter().filter(|m| !g.hidden.contains(m)) {
+            for m in g.members.iter().filter(|m| !g.hidden.contains(m) && !g.stack_out.contains(m)) {
                 if !members.contains(m) {
                     members.push(m.clone());
                 }
@@ -1624,10 +1633,22 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
     let d = stacks.iter_mut().find(|d| d.id == group_id).ok_or("That stack is gone")?;
     d.skipped.retain(|s| s != name);
     if on {
-        // 6 Dec: any client can join any stack from its preview (added straight to it).
         d.hidden.retain(|s| s != name);
-        if !group.members.iter().any(|m| m == name) && !d.members.iter().any(|m| m == name) {
-            d.members.push(name.to_string());
+        if !group.members.iter().any(|m| m == name) {
+            // 7 Dec: not in it: back in through a launch group of the stack that opted it out.
+            let in_groups: Vec<String> = d.groups.clone();
+            let mut back = false;
+            for gid in in_groups.iter().filter_map(|g| g.strip_prefix("seat-")).filter_map(|g| g.parse::<u64>().ok()) {
+                let mut prefs = seat_group_prefs(app, gid);
+                if prefs.stack_out.iter().any(|m| m == name) {
+                    prefs.stack_out.retain(|m| m != name);
+                    save_seat_group_prefs(app.clone(), gid, prefs)?;
+                    back = true;
+                }
+            }
+            if !back {
+                return Err(format!("{name} isn't in a launch group of {}: add one of its groups to the stack on the Launch groups page", group.name));
+            }
         }
     } else {
         d.skipped.push(name.to_string());
@@ -2092,14 +2113,15 @@ mod tests {
     }
 
     #[test]
-    fn a_stack_takes_its_groups_members_after_its_own() {
+    fn a_stack_takes_its_groups_members_less_the_opted_out() {
         let groups = vec![
-            Group { id: "seat-2".into(), name: "PI 2".into(), members: vec!["Darkness Holder".into(), "Alt A".into(), "Alt B".into()], hidden: vec!["Alt B".into()], ..Default::default() },
+            Group { id: "seat-2".into(), name: "PI 2".into(), members: vec!["Darkness Holder".into(), "Alt A".into(), "Alt B".into(), "Alt D".into()], hidden: vec!["Alt B".into()], stack_out: vec!["Alt D".into()], ..Default::default() },
             Group { id: "seat-3".into(), name: "PI 3".into(), members: vec!["Alt C".into()], ..Default::default() },
         ];
         let d = super::StackDef { id: "stack-x".into(), name: "Green".into(), groups: vec!["seat-2".into()], members: vec!["Tsawind".into(), "Alt A".into()], skipped: vec!["Alt A".into()], forward_hotkey: Some("F13".into()), ..Default::default() };
         let g = super::stack_as_group(&d, 1, &groups);
-        assert_eq!(g.members, vec!["Tsawind", "Alt A", "Darkness Holder"]);
+        // Characters added straight to a stack no longer count (7 Dec): only its groups' members.
+        assert_eq!(g.members, vec!["Darkness Holder", "Alt A"]);
         assert_eq!(g.skipped, vec!["Alt A"]);
         assert_eq!(g.forward_hotkey.as_deref(), Some("F13"));
         assert!(g.color.is_some());
