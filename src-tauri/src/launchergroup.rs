@@ -1742,6 +1742,12 @@ mod imp {
                 return Err("couldn't put the keyboard in the Client profile box: nothing picked".into());
             }
             std::thread::sleep(Duration::from_millis(900));
+            if attempt == 0 {
+                // 7 Dec (Tsa: "can't it read the dropdown list too?"): what the open list shows
+                // to the app, to learn whether it can read the options.
+                let seen: Vec<String> = scan(ua, root).iter().filter(|n| n.kind == UIA_ListItemControlTypeId.0 && !n.name.trim().is_empty()).map(|n| n.name.trim().chars().take(24).collect()).take(40).collect();
+                log::info!("launcher: the open profile list shows {} item(s): {}", seen.len(), seen.join(" | "));
+            }
             for _ in 0..moves.unsigned_abs() {
                 key_ok(if moves > 0 { keys::down(hwnd) } else { keys::up(hwnd) })?;
                 std::thread::sleep(Duration::from_millis(220));
