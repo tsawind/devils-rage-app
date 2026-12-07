@@ -117,6 +117,7 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
             color: clean_color(g.color),
             remember_windows: g.remember_windows,
             hidden,
+            stack_out: g.stack_out.into_iter().take(150).collect(),
             login_forward_hotkey: g.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
             login_backward_hotkey: g.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
             profiles: rules(g.profiles),
