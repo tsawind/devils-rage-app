@@ -106,7 +106,8 @@
   <p class="note"><b>Stacks</b> are your pedal cycles: a colour, pedal keys and a window spot. <b>Launch groups</b> are who you launch
      together, with which settings profile; they live in Your accounts and match the EVE launcher's groups. A group can join
      several stacks; the little squares on each character pick which one it cycles in. A client is in one stack at a time:
-     how it was launched (its group's profile) decides, then the group higher on the page.</p>
+     how it was launched (its group's profile) decides, then the group higher on the page. Two stacks on one key: the higher
+     stack with a client open gets it. Drag a group's Stacks pills to set its characters' squares (as on the previews).</p>
   <div class="warn" id="pathWarn" hidden>
     Can't find your EVE launcher yet. <span class="link" id="setPath">Set its path in Settings</span> (point to <code>eve-online.exe</code>).
   </div>
@@ -185,11 +186,19 @@
   const allCharacters = () => [...new Set([...seat.accounts.flatMap(a => a.characters.map(c => c.name)), ...openClients])].sort((a, b) => a.localeCompare(b));
 
   // ---- Changes the EVE launcher doesn't have yet (7 Dec) -----------------------------------------
-  function markPending(name) { const p = readList("launcherPending"); if (!p.includes(name)) writeList("launcherPending", [...p, name]); }
+  // 7 Dec (Tsa: "a way to hide an entire group from the EVE launcher"): your own groups are in
+  // it unless switched off; corp groups are out unless switched on.
+  const inLauncher = (x) => x.prefs.in_launcher ?? (x.group.kind === "own");
+  const launcherGroups = () => seat.groups.filter(inLauncher).map(x => x.group.name);
+  function markPending(name) {
+    const x = seat.groups.find(y => y.group.name === name);
+    if (x && !inLauncher(x)) return;
+    const p = readList("launcherPending"); if (!p.includes(name)) writeList("launcherPending", [...p, name]);
+  }
   function clearPending(name) { writeList("launcherPending", readList("launcherPending").filter(n => n !== name)); }
   function renderPending() {
     const names = seat.groups.map(x => x.group.name);
-    const pending = readList("launcherPending").filter(n => names.includes(n));
+    const pending = readList("launcherPending").filter(n => launcherGroups().includes(n));
     const box = document.getElementById("pendingBox");
     box.hidden = !pending.length;
     box.innerHTML = "";
@@ -203,7 +212,12 @@
     const ex = document.getElementById("extraBox");
     ex.hidden = !extra.length;
     ex.innerHTML = "";
+    // And ones here that are kept out of the launcher but still in it.
+    const out = seat.groups.filter(x => !inLauncher(x) && launcherNames.some(n => n.toLowerCase() === x.group.name.toLowerCase())).map(x => x.group.name);
+    ex.hidden = !extra.length && !out.length;
     if (extra.length) ex.append("In the EVE launcher but not here: " + extra.join(", ") + ". Delete them in the launcher (Manage launch groups → the group → Delete), or add them here in Your accounts.");
+    if (extra.length && out.length) ex.append(el("br"));
+    if (out.length) ex.append("Kept out of the EVE launcher here but still in it: " + out.join(", ") + ". Delete them in the launcher, or switch them back on (the group → “Not in the EVE launcher”).");
   }
 
   // ---- Stacks --------------------------------------------------------------------------------
@@ -363,8 +377,11 @@
     const host = document.getElementById("seatGroups");
     host.innerHTML = "";
     const order = readList("groupOrder");
-    const rank = (x) => { const i = order.indexOf(x.group.name); return i < 0 ? 1000 : i; };
+    // 7 Dec (Tsa): groups not placed yet: your own ones above the corp ones.
+    const rank = (x) => { const i = order.indexOf(x.group.name); return i < 0 ? (x.group.kind === "own" ? 500 : 1000) : i; };
     seat.groups.sort((a, b) => rank(a) - rank(b));
+    const allNames = seat.groups.map(x => x.group.name);
+    if (allNames.some(n => !order.includes(n))) { writeList("groupOrder", allNames); invoke("save_group_order", { names: allNames }).catch(() => {}); }
     document.getElementById("seatEmpty").hidden = seat.groups.length > 0;
     document.getElementById("seatWhen").textContent = seat.syncedAt ? "Your accounts: updated " + new Date(seat.syncedAt * 1000).toLocaleString() : "";
     seat.groups.forEach(({ group: g, prefs }) => {
@@ -380,6 +397,8 @@
       const sum = el("summary");
       sum.append(el("span", "sum-name", g.name));
       sum.append(el("span", "kind", own ? "yours" : g.kind === "corp-slot" ? "corp slot" : "★ corp group"));
+      const inL = inLauncher({ group: g, prefs });
+      if (!inL) { const k = el("span", "kind", "not in EVE launcher"); k.title = "This PC leaves this group out of the EVE launcher: no checks, updates or Launch."; sum.append(k); }
       const open = g.members.filter(m => openClients.includes(m.name)).length;
       sum.append(el("span", "sum-meta", `${g.members.length} character${g.members.length === 1 ? "" : "s"}` + ((g.logins || []).length ? ` · ${g.logins.length} login screen${g.logins.length === 1 ? "" : "s"}` : "") + (open ? ` · ${open} open` : "") + (prefs.launcher_profile ? " · " + (/^\d+$/.test(prefs.launcher_profile) ? "Profile " + prefs.launcher_profile : prefs.launcher_profile) : "")));
       stacks.filter(s => (s.groups || []).includes(id)).forEach(s => { const dot = el("span", "dot"); dot.style.background = s.color; dot.title = "In the stack " + s.name; sum.append(dot); });
@@ -394,7 +413,7 @@
       pin.title = "A Launch button for this group on the Home page";
       pin.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const p = readList("homeLaunch"); writeList("homeLaunch", p.includes(g.name) ? p.filter(x => x !== g.name) : [...p, g.name].slice(-4)); render(); });
       sum.append(upB, dnB, pin);
-      if (launcherNames.some(n => n.toLowerCase() === g.name.toLowerCase())) {
+      if (inL && launcherNames.some(n => n.toLowerCase() === g.name.toLowerCase())) {
         const go = el("button", "btn small red", "🚀 Launch");
         go.title = "Launch this group in the EVE launcher (open and signed in)";
         go.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); launchNamed(g.name); });
@@ -412,7 +431,10 @@
       prefs.stack_pick = prefs.stack_pick || {};
       prefs.member_profiles = prefs.member_profiles || {};
       prefs.order = prefs.order || [];
-      const myStacks = stacks.filter(x => (x.groups || []).includes(id));
+      prefs.stack_order = prefs.stack_order || [];
+      // 7 Dec: the group's own order of its stacks (its Stacks pills), else the stacks' order.
+      const gpos = (sid) => { const i = prefs.stack_order.indexOf(sid); return i < 0 ? 1000 + stacks.findIndex(x => x.id === sid) : i; };
+      const myStacks = stacks.filter(x => (x.groups || []).includes(id)).sort((a, b) => gpos(a.id) - gpos(b.id));
       const cyclesIn = (n) => stacks.find(x => (x.now || []).includes(n));
       const named = (launcherProfiles || []).filter(p => !/^\d+$/.test(p) && p.toLowerCase() !== "default");
       const changed = () => { markPending(g.name); save().then(loadSameAcct); render(); };
@@ -509,7 +531,7 @@
               box.append(none);
             }
             const mine = squareOrders[hk] || squareOrders[m.name + "|"] || [];
-            const pos = (sid) => { const i = mine.indexOf(sid); return i < 0 ? 1000 + stacks.findIndex(x => x.id === sid) : i; };
+            const pos = (sid) => { const i = mine.indexOf(sid); return i < 0 ? 2000 + gpos(sid) : i; };
             const sorted = myStacks.filter(x => !hiddenSq.includes(x.id)).sort((a, b) => pos(a.id) - pos(b.id));
             const saveOrder = (ids) => {
               const rest = stacks.map(x => x.id).filter(x => !ids.includes(x)).sort((a, b) => pos(a) - pos(b));
@@ -587,13 +609,37 @@
       const st2 = el("div", "add");
       st2.append(el("span", "lbl", "Stacks:"));
       if (!stacks.length) st2.append(el("span", "lbl", "none yet (+ New stack above)"));
-      stacks.forEach(s => {
-        const on = (s.groups || []).includes(id);
+      // 7 Dec (Tsa: "drag the Stacks pills to change their order, that would do all the
+      // characters' default preview"): joined ones shown as the squares are (first = furthest
+      // right, and where its characters start); drag to reorder. Characters' own orders win.
+      const pill = (s, on) => {
         const t = el("button", "tog" + (on ? " on" : ""), s.name); t.style.setProperty("--c", s.color);
-        t.title = on ? "This group's characters cycle in " + s.name + ". Click to leave." : "Click: this group's characters join " + s.name;
+        t.title = on ? "This group's characters cycle in " + s.name + ". Click to leave. Drag to change the squares' order." : "Click: this group's characters join " + s.name;
         t.addEventListener("click", () => { s.groups = toggleIn(s.groups || [], id); saveStacks(); });
-        st2.append(t);
-      });
+        if (on) {
+          t.draggable = true;
+          t.style.cursor = "grab";
+          t.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/stackpill", s.id); });
+          t.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("text/stackpill")) { e.preventDefault(); t.style.outline = "1px dashed var(--muted)"; } });
+          t.addEventListener("dragleave", () => { t.style.outline = ""; });
+          t.addEventListener("drop", (e) => {
+            t.style.outline = "";
+            const moved = e.dataTransfer.getData("text/stackpill");
+            if (!moved) return;
+            e.preventDefault();
+            if (moved === s.id) return;
+            const shown = [...myStacks].reverse().map(x => x.id).filter(x => x !== moved);
+            const at = shown.indexOf(s.id), before = e.offsetX < t.offsetWidth / 2;
+            shown.splice(before ? at : at + 1, 0, moved);
+            prefs.stack_order = shown.reverse();
+            save().then(() => invoke("stacks_get")).then(x => { stacks = x; render(); }).catch(() => render());
+          });
+        }
+        return t;
+      };
+      [...myStacks].reverse().forEach(s => st2.append(pill(s, true)));
+      if (myStacks.length > 1) { const h = el("span", "lbl", "← right-most first"); h.style.fontSize = "11px"; st2.append(h); }
+      stacks.filter(s => !myStacks.includes(s)).forEach(s => st2.append(pill(s, false)));
 
       // The settings profile its rows use in the EVE launcher, and characters on their own.
       const prof = el("div", "add");
@@ -649,7 +695,17 @@
         seat = await invoke("seat_launch_groups").catch(() => seat); render();
       });
       if (g.kind === "corp-slot") { ren.disabled = delG.disabled = true; ren.title = delG.title = "A built-in corp slot: kept as it is."; }
-      row.append(checkBtn, fix, openL, ren, delG);
+      // 7 Dec: keep this group in the EVE launcher or leave it out (corp layouts start out).
+      const lsw = el("button", "btn small", inL ? "✓ In the EVE launcher" : "✗ Not in the EVE launcher");
+      lsw.title = inL ? "Click: leave this group out of the EVE launcher on this PC (no checks, updates or Launch; it still drives stacks and profiles)." : "Click: keep this group in the EVE launcher (then Check launcher sets it up there).";
+      lsw.addEventListener("click", () => {
+        prefs.in_launcher = !inL;
+        if (inL) clearPending(g.name);
+        save().then(() => { if (!inL) markPending(g.name); render(); });
+      });
+      checkBtn.hidden = !inL;
+      if (!inL) { fix.hidden = true; said.textContent = ""; }
+      row.append(lsw, checkBtn, fix, openL, ren, delG);
 
       body.append(members, add, st2, prof, row, said);
       card.append(body);
@@ -713,7 +769,7 @@
   // ---- All groups vs the EVE launcher -------------------------------------------------------
   const allResult = document.getElementById("allResult");
   document.getElementById("checkAll").addEventListener("click", async () => {
-    const names = seat.groups.map(x => x.group.name);
+    const names = launcherGroups();
     const lines = [];
     for (const n of names) {
       allResult.textContent = lines.join("\n") + (lines.length ? "\n" : "") + "Looking at " + n + "…";
@@ -725,7 +781,7 @@
     render();
   });
   document.getElementById("updateAll").addEventListener("click", async () => {
-    const names = seat.groups.map(x => x.group.name).filter(n => (checkState.get(n) || {}).fix);
+    const names = launcherGroups().filter(n => (checkState.get(n) || {}).fix);
     const btn = document.getElementById("updateAll");
     if (!names.length) return;
     if (!btn.dataset.armed) {
@@ -741,7 +797,7 @@
       lines.push((st.text.includes("✓ Matches") ? "✓ " : "⚠ ") + n);
     }
     allResult.textContent = lines.join("\n");
-    document.getElementById("updateAll").hidden = !seat.groups.some(x => (checkState.get(x.group.name) || {}).fix);
+    document.getElementById("updateAll").hidden = !launcherGroups().some(n => (checkState.get(n) || {}).fix);
     render();
   });
 

@@ -445,6 +445,8 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
             remember_windows: old.remember_windows,
             hidden: old.hidden,
             stack_pick: old.stack_pick,
+            stack_order: old.stack_order,
+            in_launcher: old.in_launcher,
             order: old.order,
             login_forward_hotkey: old.login_forward_hotkey,
             login_backward_hotkey: old.login_backward_hotkey,

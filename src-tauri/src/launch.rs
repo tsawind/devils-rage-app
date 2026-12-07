@@ -43,6 +43,11 @@ pub struct Group {
     /// listed goes to the group's first stack.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub stack_pick: std::collections::BTreeMap<String, String>,
+    /// 7 Dec (Tsa: "drag the Stacks: pills in each launch group"): this group's order of its
+    /// stacks: its characters' squares in that order (first = furthest right) unless a character
+    /// has its own, and the first one is where its characters cycle unless picked otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_order: Vec<String>,
     /// 30 Nov (Tsa): keys that cycle just this group's login screens. They may be the same keys
     /// as another group's pedal: the key then goes with whatever client is in front.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +125,7 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
             remember_windows: g.remember_windows,
             hidden,
             stack_pick: g.stack_pick.into_iter().take(150).collect(),
+            stack_order: g.stack_order.into_iter().take(30).collect(),
             login_forward_hotkey: g.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
             login_backward_hotkey: g.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
             profiles: rules(g.profiles),
@@ -264,6 +270,14 @@ pub struct GroupPrefs {
     /// listed goes to the group's first stack.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub stack_pick: std::collections::BTreeMap<String, String>,
+    /// 7 Dec: the group's order of its stacks (see Group).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_order: Vec<String>,
+    /// 7 Dec (Tsa: "a way to hide an entire group from the eve launcher"): whether this PC keeps
+    /// the group in the EVE launcher (checks, updates, Launch). None: your own groups yes, corp
+    /// groups no, so nobody's app writes every corp layout into their launcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_launcher: Option<bool>,
     /// Patch 153: this PC's cycle order for a SeAT group (dragged on the Launch groups page);
     /// characters not listed keep Your accounts' order after the listed ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -547,11 +561,21 @@ pub async fn launcher_group_check(app: AppHandle, group: String) -> serde_json::
 /// the launcher in front; it stops at the first thing that doesn't go as expected.
 #[tauri::command]
 pub async fn launcher_group_update(app: AppHandle, group: String) -> Result<String, String> {
+    if !in_launcher(&app, &group) {
+        return Err(format!("“{group}” is set to stay out of the EVE launcher on this PC (switch it on on the Launch groups page first)."));
+    }
     let (wanted, _) = wanted_rows(&app, &group)?;
     let name = group.trim().to_string();
     let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted)).await.map_err(|e| e.to_string())??;
     remember_launcher_group(&app, &group, Some(&rows));
     Ok(said)
+}
+
+/// 7 Dec: whether this PC keeps a SeAT group in the EVE launcher (its switch; else own groups
+/// yes, corp groups no). Groups SeAT doesn't have: yes.
+fn in_launcher(app: &AppHandle, group: &str) -> bool {
+    let Some(g) = load_seat(app).groups.into_iter().find(|g| g.name.eq_ignore_ascii_case(group.trim())) else { return true };
+    load_prefs(app).groups.get(&g.id.to_string()).and_then(|p| p.in_launcher).unwrap_or(g.kind == "own")
 }
 
 /// 30 Nov (Home's launch row): every launcher account in its order with its own profile number and
@@ -984,7 +1008,7 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
             } else if p.login_screens {
                 members.push(crate::cycle::LOGIN_SCREENS.to_string());
             }
-            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_pick: p.stack_pick, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
+            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_pick: p.stack_pick, stack_order: p.stack_order, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
         })
         .collect();
     let mut local = load(app).groups;
@@ -1364,6 +1388,8 @@ pub fn save_seat_group_prefs(app: AppHandle, id: u64, prefs: GroupPrefs) -> Resu
         remember_windows: prefs.remember_windows,
         hidden: prefs.hidden.into_iter().take(150).collect(),
         stack_pick: prefs.stack_pick.into_iter().take(150).collect(),
+        stack_order: prefs.stack_order.into_iter().take(30).collect(),
+        in_launcher: prefs.in_launcher,
         order: prefs.order.into_iter().take(150).collect(),
         login_forward_hotkey: prefs.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
         login_backward_hotkey: prefs.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
@@ -1412,7 +1438,9 @@ fn place_in_stacks(defs: &[StackDef], groups: &[Group], order: &[String]) -> Has
     in_stacks.sort_by_key(|g| order.iter().position(|o| *o == g.name || *o == g.id).unwrap_or(usize::MAX));
     let mut placed: HashMap<String, String> = HashMap::new();
     for g in in_stacks {
-        let mine: Vec<&str> = defs.iter().filter(|d| d.groups.contains(&g.id)).map(|d| d.id.as_str()).collect();
+        let mut mine: Vec<&str> = defs.iter().filter(|d| d.groups.contains(&g.id)).map(|d| d.id.as_str()).collect();
+        // 7 Dec: in the group's own order of its stacks (the first is its characters' default).
+        mine.sort_by_key(|id| g.stack_order.iter().position(|s| s == id).unwrap_or(usize::MAX));
         for m in g.members.iter().filter(|m| !g.hidden.contains(m)) {
             if placed.contains_key(m) {
                 continue;
@@ -1783,10 +1811,19 @@ pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
     let hidden_squares: Vec<String> = load_stacks(app).into_iter().filter(|d| d.off_previews).map(|d| d.id).collect();
     // 7 Dec (Tsa): this character's own order of the squares, for the profile it's running.
     let profile = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).and_then(|(_, h)| crate::startline::known_profile_of_window(h).flatten()).unwrap_or_default();
-    let mine = square_order_of(app, name, &profile);
+    let groups = all_groups(app);
+    let mut mine = square_order_of(app, name, &profile);
+    if mine.is_empty() {
+        // 7 Dec (Tsa): else the order of the Stacks pills in its launch group (the highest on the
+        // page that has it and an order).
+        let page = load_group_order(app);
+        let mut its: Vec<&Group> = groups.iter().filter(|g| !g.stack_order.is_empty() && g.members.iter().any(|m| m == name) && !g.hidden.iter().any(|h| h == name)).collect();
+        its.sort_by_key(|g| page.iter().position(|o| *o == g.name || *o == g.id).unwrap_or(usize::MAX));
+        mine = its.first().map(|g| g.stack_order.clone()).unwrap_or_default();
+    }
     let hides = square_hides(app);
     let hidden_here: Vec<String> = hides.get(&format!("{name}|{profile}")).cloned().unwrap_or_default();
-    let mut stacks: Vec<(usize, Group)> = stack_groups(app).into_iter().enumerate().collect();
+    let mut stacks: Vec<(usize, Group)> = stack_groups_from(app, &groups).into_iter().enumerate().collect();
     if !mine.is_empty() {
         stacks.sort_by_key(|(i, g)| (mine.iter().position(|id| *id == g.id).unwrap_or(usize::MAX), *i));
     }
@@ -2066,19 +2103,15 @@ mod hotkeys {
             })
             .collect();
         let last = LAST.lock().unwrap().clone();
-        let holds_front = |order: &[String]| front_names.iter().any(|n| order.contains(n));
-        // 1 Dec (Tsa: the pedal did nothing right after launching PI 2 until a client was clicked):
-        // with no client of the key's stacks in front (the launcher or the app is), the stack
-        // with open clients wins, the one used last first, then the one with the most open.
-        let open_in = |order: &[String]| order.iter().filter(|n| clients.iter().any(|(c, _)| c == *n)).count();
-        let chosen = candidates
-            .iter()
-            .find(|c| Some(&c.0) == last.as_ref() && holds_front(&c.3))
-            .or_else(|| candidates.iter().find(|c| holds_front(&c.3)))
-            .or_else(|| candidates.iter().find(|c| Some(&c.0) == last.as_ref() && open_in(&c.3) > 0))
-            .or_else(|| candidates.iter().filter(|c| open_in(&c.3) > 0).max_by_key(|c| open_in(&c.3)))
-            .or_else(|| candidates.iter().find(|c| Some(&c.0) == last.as_ref()))
-            .or(candidates.first());
+        // 7 Dec (Tsa: LOGI and HyDrA on F14, DPS F13 / F14 back: "as long as nobody is in LOGI or
+        // HyDrA, F14 works for DPS, if someone joins them, F14 takes over"): a key shared by
+        // several stacks goes to the highest one on the page with a client open (the login
+        // screens' keys first, as they sit above the stacks); nothing open: the one used last.
+        let open_in = |order: &[String]| order.iter().filter(|n| n.starts_with("login:") || clients.iter().any(|(c, _)| c == *n)).count();
+        let stack_ids: Vec<String> = super::load_stacks(app).into_iter().map(|d| d.id).collect();
+        let rank = |binding: &str| if binding.starts_with("logins:") { 0 } else { stack_ids.iter().position(|s| s == binding).map_or(usize::MAX, |i| i + 1) };
+        let ranked: Vec<(usize, usize, bool)> = candidates.iter().map(|c| (rank(&c.0), open_in(&c.3), Some(&c.0) == last.as_ref())).collect();
+        let chosen = super::shared_key_pick(&ranked).and_then(|i| candidates.get(i));
         let Some((group_id, forward, group, order)) = chosen.cloned() else { return };
         log::info!("pedal: {} {} ({} open in it; front: {})", group.name, if forward { "next" } else { "back" }, open_in(&order), front_names.first().map_or("not a client", String::as_str));
         *LAST.lock().unwrap() = Some(group_id.clone());
@@ -2119,6 +2152,14 @@ mod hotkeys {
             log::info!("cycle {}: brought {next} forward", group.name);
         }
     }
+}
+
+/// 7 Dec: which of the bindings on one key fires, from (rank on the page, clients open in it,
+/// used last): the highest ranked with a client open; none open: the one used last, else the first.
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn shared_key_pick(ranked: &[(usize, usize, bool)]) -> Option<usize> {
+    let open = ranked.iter().enumerate().filter(|(_, r)| r.1 > 0).min_by_key(|(i, r)| (r.0, *i)).map(|(i, _)| i);
+    open.or_else(|| ranked.iter().position(|r| r.2)).or_else(|| (!ranked.is_empty()).then_some(0))
 }
 
 #[cfg(desktop)]
@@ -2351,5 +2392,21 @@ mod tests {
         assert_eq!(placed["Tsawind"], "stack-dps");
         let g = super::stack_as_group(&defs[0], 0, &groups, &placed);
         assert!(g.members.is_empty());
+        // Main's Stacks pills dragged DPS first: its characters default to DPS.
+        let mut groups = groups;
+        groups[0].stack_order = vec!["stack-dps".into(), "stack-logi".into()];
+        let placed = super::place_in_stacks(&defs, &groups, &["Main".to_string(), "PI 1".to_string()]);
+        assert_eq!(placed["Tsawind"], "stack-dps");
+    }
+
+    #[test]
+    fn a_shared_key_goes_to_the_highest_stack_with_a_client_open() {
+        // (rank on the page, clients open, used last): LOGI 1, HyDrA 2, DPS 3 on F14.
+        assert_eq!(super::shared_key_pick(&[(1, 0, false), (2, 0, false), (3, 5, true)]), Some(2));
+        assert_eq!(super::shared_key_pick(&[(1, 1, false), (2, 0, false), (3, 5, true)]), Some(0));
+        assert_eq!(super::shared_key_pick(&[(3, 5, true), (2, 2, false)]), Some(1));
+        assert_eq!(super::shared_key_pick(&[(1, 0, false), (3, 0, true)]), Some(1));
+        assert_eq!(super::shared_key_pick(&[(1, 0, false), (3, 0, false)]), Some(0));
+        assert_eq!(super::shared_key_pick(&[]), None);
     }
 }
