@@ -498,7 +498,10 @@ pub fn on_new_clients(app: &AppHandle, names: &[String]) {
     let in_group = |name: &String| {
         let Some((_, handle)) = clients.iter().find(|(n, _)| n == name) else { return false };
         let Some(Some(profile)) = crate::startline::known_profile_of_window(*handle) else { return false };
-        crate::groupsetup::is_group_profile(&profile)
+        // 7 Dec (Tsa: a spot on another profile "should only affect that profile"): any named
+        // profile (PI1, Scan…) opens where EVE remembers it for that profile; only the accounts'
+        // own numbered profiles go to the character's own spot.
+        crate::groupsetup::is_group_profile(&profile) || !profile.chars().all(|c| c.is_ascii_digit())
     };
     let names: Vec<String> = names.iter().filter(|n| keeps_a_spot(n) && !in_group(n)).cloned().collect();
     if !names.is_empty() {
