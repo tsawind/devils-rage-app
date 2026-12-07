@@ -122,6 +122,7 @@
   <pre class="result" id="allResult"></pre>
 
   <h2 class="sec">Stacks <span class="muted">pedal cycles, on this PC</span><span class="grow"></span><button class="btn small" id="addStack">+ New stack</button></h2>
+  <div class="add" id="loginKeys" style="margin:0 0 10px"></div>
   <div id="stacks"></div>
   <div class="empty" id="stacksEmpty" hidden>No stacks yet. <b>+ New stack</b>, give it pedal keys, then let launch groups join it.</div>
 
@@ -149,6 +150,14 @@
   const openGroups = new Set();   // groups unfolded (kept while the page redraws)
   const checkState = new Map();   // group name -> { text, fix }
   const ownPick = new Map();
+  let sameAcct = {};   // group name -> pill keys not launched (another pill of the account comes first)
+  async function loadSameAcct() {
+    const next = {};
+    for (const { group: g } of seat.groups) next[g.name] = await invoke("group_same_account", { group: g.name }).catch(() => []);
+    if (JSON.stringify(next) !== JSON.stringify(sameAcct)) { sameAcct = next; render(); }
+  }
+  let loginKeys = {};
+  invoke("login_keys_get").then(k => { loginKeys = k || {}; render(); }).catch(() => {});
   const readList = (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; } };
   const writeList = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
   function status(t) { document.getElementById("status").textContent = t || ""; }
@@ -379,7 +388,7 @@
       const myStacks = stacks.filter(x => (x.groups || []).includes(id));
       const cyclesIn = (n) => stacks.find(x => (x.now || []).includes(n));
       const named = (launcherProfiles || []).filter(p => !/^\d+$/.test(p) && p.toLowerCase() !== "default");
-      const changed = () => { markPending(g.name); save(); render(); };
+      const changed = () => { markPending(g.name); save().then(loadSameAcct); render(); };
       // A profile picker for one pill: the group's profile, the account's own, or a named one.
       const profilePick = (key, acctName) => {
         const sel = el("select"); sel.style.cssText = "font-size:12px;padding:1px 4px;margin-left:6px;max-width:120px";
@@ -422,17 +431,27 @@
         const hidden = prefs.hidden.includes(key);
         const label = m ? m.name : l.account + " · login screen";
         const chip = chipFor(label, false, null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, key); changed(); });
-        chip.title = (m ? m.account : "At the login screen (Character: None in the launcher)") + (hidden ? " · hidden: not launched or cycled from this group" : "") + " · drag to reorder";
+        const sameAs = !hidden && (sameAcct[g.name] || []).includes(key);
+        if (sameAs) { chip.classList.add("hid"); chip.append(el("span", "n", "same account")); }
+        chip.title = (m ? m.account : "At the login screen (Character: None in the launcher)")
+          + (hidden ? " · hidden: not launched or cycled from this group" : "")
+          + (sameAs ? " · not launched: the launcher has one row per account, and another of this account comes first. Drag this one ahead to launch it instead." : "")
+          + " · drag to reorder";
         if (m && myStacks.length) {
           const pick = prefs.stack_pick[m.name] ?? myStacks[0].id;
           const now = cyclesIn(m.name);
           const box = el("span"); box.style.cssText = "display:inline-flex;gap:3px;margin-right:6px";
-          myStacks.forEach(st => {
+          // Like the previews: the first stack furthest right; "–" = no stack.
+          const none = el("button", null, "–"); none.style.cssText = `width:13px;height:13px;padding:0;line-height:10px;font-size:11px;border-radius:3px;border:1px solid var(--line);background:${pick === "" ? "#555" : "transparent"};color:var(--muted);cursor:pointer`;
+          none.title = pick === "" ? m.name + " joins none of this group's stacks." : "Click: " + m.name + " joins none of this group's stacks.";
+          none.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = ""; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
+          box.append(none);
+          [...myStacks].reverse().forEach(st => {
             const on = pick === st.id;
             const sq = el("button"); sq.style.cssText = `width:13px;height:13px;padding:0;border-radius:3px;border:1px solid ${st.color};background:${on ? st.color : "transparent"};cursor:pointer`;
-            sq.title = (on ? m.name + " starts in " + st.name + " when launched with this group. Click to keep it out of this group's stacks." : "Click: " + m.name + " starts in " + st.name + " instead.")
+            sq.title = (on ? m.name + " starts in " + st.name + " when launched with this group." : "Click: " + m.name + " starts in " + st.name + " instead.")
               + (now && now.id !== st.id && on ? "\n(Right now it's in " + now.name + ".)" : "");
-            sq.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = on ? "" : st.id; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
+            sq.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = st.id; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
             box.append(sq);
           });
           chip.prepend(box);
@@ -467,16 +486,6 @@
         st2.append(t);
       });
 
-      // Login screens: in the group, and their own keys.
-      const lsRow = el("div", "add");
-      const lsBox = el("input"); lsBox.type = "checkbox"; lsBox.checked = !!prefs.login_screens;
-      lsBox.addEventListener("change", () => { prefs.login_screens = lsBox.checked; save(); render(); });
-      const ls = el("label"); ls.className = "lbl"; ls.append(lsBox, document.createTextNode(" its login screens cycle too ·"));
-      lsRow.append(ls, el("span", "lbl", "Login screen keys:"),
-        keyButton("Next", prefs.login_forward_hotkey, (k) => { prefs.login_forward_hotkey = k; save(); }),
-        keyButton("Prev", prefs.login_backward_hotkey, (k) => { prefs.login_backward_hotkey = k; save(); }));
-      lsRow.title = "Cycle this group's login screens (character select). Can share a stack's pedal keys: a shared key goes with the client in front.";
-
       // The settings profile its rows use in the EVE launcher, and characters on their own.
       const prof = el("div", "add");
       prof.append(el("span", "lbl", "Launcher profile:"));
@@ -501,7 +510,7 @@
       openL.addEventListener("click", async () => { try { await invoke("open_launcher"); status("Launcher opened."); } catch (e) { status(String(e)); document.getElementById("pathWarn").hidden = false; } });
       row.append(checkBtn, fix, openL);
 
-      body.append(members, add, st2, lsRow, prof, row, said);
+      body.append(members, add, st2, prof, row, said);
       card.append(body);
       host.append(card);
     });
@@ -537,8 +546,16 @@
     });
   }
 
+  function renderLoginKeys() {
+    const host = document.getElementById("loginKeys");
+    host.innerHTML = "";
+    host.append(el("span", "lbl", "Login screens (every one, Login 1, 2, 3…):"),
+      keyButton("Next", loginKeys.forward, (k) => { loginKeys.forward = k; invoke("login_keys_save", { keys: loginKeys }).catch(e => status(String(e))); }),
+      keyButton("Prev", loginKeys.backward, (k) => { loginKeys.backward = k; invoke("login_keys_save", { keys: loginKeys }).catch(e => status(String(e))); }));
+  }
   function render() {
     renderPending();
+    renderLoginKeys();
     renderStacks();
     renderSeat();
     renderLocal();
@@ -621,7 +638,7 @@
   document.getElementById("home").addEventListener("click", () => { location.href = inPeepshow ? "peepshow.html" : "index.html#groups"; });
   document.getElementById("setPath").addEventListener("click", () => { location.href = "settings.html"; });
 
-  load().then(() => { refreshSeat(true); const o = readList("groupOrder"); if (o.length) invoke("save_group_order", { names: o }).catch(() => {}); });
+  load().then(() => { refreshSeat(true); loadSameAcct(); const o = readList("groupOrder"); if (o.length) invoke("save_group_order", { names: o }).catch(() => {}); });
 
   // Keep "open now" and "in front" live, and pick up changes from preview squares, without
   // redrawing while you type, record a key or drag.
@@ -637,7 +654,7 @@
       const freshStacks = await invoke("stacks_get").catch(() => null);
       if (freshStacks && JSON.stringify(freshStacks) !== JSON.stringify(stacks)) { stacks = freshStacks; changed = true; }
       const freshSeat = await invoke("seat_launch_groups").catch(() => null);
-      if (freshSeat && JSON.stringify(freshSeat.groups) !== JSON.stringify(seat.groups)) { seat = freshSeat; changed = true; }
+      if (freshSeat && JSON.stringify(freshSeat.groups) !== JSON.stringify(seat.groups)) { seat = freshSeat; changed = true; loadSameAcct(); }
     }
     if (changed && !busy()) render();
   }, 1500);

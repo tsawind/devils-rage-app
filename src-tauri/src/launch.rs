@@ -388,25 +388,58 @@ fn wanted_rows(app: &AppHandle, group: &str) -> Result<(Vec<LauncherRow>, Vec<St
     let mut unknown: Vec<String> = Vec::new();
     // 1 Dec (Tsa: Tsawind Gallente "launched, but not in the stack"): switched off only takes it
     // off the pedal; hidden ones aren't launched.
-    for m in g.members.iter().filter(|m| !prefs.hidden.contains(&m.name)) {
-        match launcher_account_of(app, &seat, &survey, &m.account) {
-            Some((login, own)) => wanted.push((login, m.name.clone(), profile_of(&m.name, own))),
-            None => unknown.push(m.name.clone()),
-        }
-    }
+    // 7 Dec (Tsa: account 1 had Tsawind, Tsawind Gallente, Girl Shady and its login screen): the
+    // launcher has one row per account, so the first of an account in this PC's order wins.
     let logins_off = prefs.skipped.iter().any(|s| s == crate::cycle::LOGIN_SCREENS);
-    // 7 Dec: a login screen pill can be hidden or given its own profile ("login:<account>").
-    let login_key = |account: &str| format!("login:{account}");
-    for l in g.logins.iter().filter(|l| !logins_off && !prefs.hidden.contains(&login_key(&l.account)) && !labels.get(&l.account).is_some_and(|n| prefs.skipped.contains(n) || prefs.hidden.contains(n))) {
-        match launcher_account_of(app, &seat, &survey, &l.account) {
-            Some((login, own)) => wanted.push((login, String::new(), profile_of(&login_key(&l.account), own))),
-            None => unknown.push(l.account.clone()),
+    let entries = group_entries(g, &prefs, &labels, logins_off);
+    let mut used: Vec<String> = Vec::new();
+    for (key, account, character) in entries {
+        if used.iter().any(|a| a.eq_ignore_ascii_case(&account)) {
+            continue;
+        }
+        used.push(account.clone());
+        match launcher_account_of(app, &seat, &survey, &account) {
+            Some((login, own)) => wanted.push((login, character.clone(), profile_of(&key, own))),
+            None => unknown.push(if character.is_empty() { account } else { character }),
         }
     }
     // dev.357 (Tsa: the launcher starts a group's rows top to bottom, "that is the launch order"):
     // rows in account order, tsawind2 before tsawind9 before tsawind11.
     wanted.sort_by_key(|r| account_order(&r.0));
     Ok((wanted, unknown))
+}
+
+/// A group's characters and login screens that launch, in this PC's order: (key, account,
+/// character or "" at the login screen). Hidden ones are left out. Keys: the character's name,
+/// or "login:<account>".
+fn group_entries(g: &SeatGroup, prefs: &GroupPrefs, labels: &HashMap<String, String>, logins_off: bool) -> Vec<(String, String, String)> {
+    let mut all: Vec<(String, String, String)> = g.members.iter().map(|m| (m.name.clone(), m.account.clone(), m.name.clone())).collect();
+    if !logins_off {
+        all.extend(g.logins.iter().filter(|l| !labels.get(&l.account).is_some_and(|n| prefs.skipped.contains(n) || prefs.hidden.contains(n))).map(|l| (format!("login:{}", l.account), l.account.clone(), String::new())));
+    }
+    all.retain(|(key, _, _)| !prefs.hidden.contains(key));
+    let rank = |k: &str| prefs.order.iter().position(|o| o == k).unwrap_or(usize::MAX);
+    all.sort_by_key(|(k, _, _)| rank(k));
+    all
+}
+
+/// 7 Dec: the pills a group can't launch because another of the same account comes first.
+#[tauri::command]
+pub fn group_same_account(app: AppHandle, group: String) -> Vec<String> {
+    let seat = load_seat(&app);
+    let Some(g) = seat.groups.iter().find(|g| g.name.eq_ignore_ascii_case(group.trim())) else { return Vec::new() };
+    let prefs = load_prefs(&app).groups.get(&g.id.to_string()).cloned().unwrap_or_default();
+    let logins_off = prefs.skipped.iter().any(|s| s == crate::cycle::LOGIN_SCREENS);
+    let mut used: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for (key, account, _) in group_entries(g, &prefs, &login_labels(&seat), logins_off) {
+        if used.iter().any(|a| a.eq_ignore_ascii_case(&account)) {
+            out.push(key);
+        } else {
+            used.push(account);
+        }
+    }
+    out
 }
 
 /// "Tsawind11" → ("tsawind", 11): letters, then the number at the end (none: 0).
@@ -1546,6 +1579,38 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
     }
 }
 
+/// 7 Dec (Tsa: "simplify the login windows to have one option for cycling next and previous"):
+/// one pair of keys for every login screen, on this PC.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LoginKeys {
+    #[serde(default)]
+    pub forward: Option<String>,
+    #[serde(default)]
+    pub backward: Option<String>,
+}
+
+/// The login keys; the first time, a launch group's login keys if one had them.
+pub fn login_keys(app: &AppHandle, groups: &[Group]) -> LoginKeys {
+    if let Some(keys) = config_file(app, "login-keys.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()) {
+        return keys;
+    }
+    let set = |h: &Option<String>| h.clone().filter(|h| !h.trim().is_empty());
+    groups.iter().find(|g| set(&g.login_forward_hotkey).is_some() || set(&g.login_backward_hotkey).is_some()).map(|g| LoginKeys { forward: set(&g.login_forward_hotkey), backward: set(&g.login_backward_hotkey) }).unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn login_keys_get(app: AppHandle) -> LoginKeys {
+    login_keys(&app, &all_groups(&app))
+}
+
+#[tauri::command]
+pub fn login_keys_save(app: AppHandle, keys: LoginKeys) -> Result<(), String> {
+    let clean = LoginKeys { forward: keys.forward.filter(|h| !h.trim().is_empty()), backward: keys.backward.filter(|h| !h.trim().is_empty()) };
+    write_json(config_file(&app, "login-keys.json").ok_or("no config folder")?, &clean)?;
+    register_cycle_hotkeys(&app);
+    Ok(())
+}
+
 /// The New launch group wizard's pedal keys: the group joins the stack on those keys, or a new
 /// stack named after it is made.
 pub fn join_stack_by_keys(app: &AppHandle, group_id: &str, name: &str, forward: Option<String>, backward: Option<String>) -> Result<(), String> {
@@ -1848,7 +1913,9 @@ mod hotkeys {
         let groups = all_groups(app);
         let stacks = super::stack_groups_from(app, &groups);
         let pedal = stacks.iter().flat_map(|g| [(g.forward_hotkey.clone(), g.id.clone(), true), (g.backward_hotkey.clone(), g.id.clone(), false)]);
-        let login = groups.iter().flat_map(|g| [(g.login_forward_hotkey.clone(), format!("logins:{}", g.id), true), (g.login_backward_hotkey.clone(), format!("logins:{}", g.id), false)]);
+        // 7 Dec (Tsa): one pair of keys cycles every login screen.
+        let keys = super::login_keys(app, &groups);
+        let login = [(keys.forward, "logins:all".to_string(), true), (keys.backward, "logins:all".to_string(), false)].into_iter();
         for keys in [pedal.collect::<Vec<_>>(), login.collect::<Vec<_>>()] {
             let keys: Vec<(Option<&str>, String, bool)> = keys.iter().map(|(h, b, f)| (h.as_deref(), b.clone(), *f)).collect();
             for (hotkey, binding, forward) in keys {
@@ -1907,6 +1974,8 @@ mod hotkeys {
         let mut groups = all_groups(app);
         let stacks = super::stack_groups_from(app, &groups);
         groups.extend(stacks);
+        // 7 Dec: every login screen, for the login keys.
+        groups.push(Group { id: "all".into(), name: "Login screens".into(), members: vec![crate::cycle::LOGIN_SCREENS.to_string()], ..Default::default() });
         // Every open client by name, login screens as "Login N" too (28 Nov).
         let clients = crate::clipboard::open_clients();
         let number_of = |h: isize| clients.iter().find(|(_, c)| *c == h).and_then(|(n, _)| super::login_number(n)).unwrap_or(u32::MAX);

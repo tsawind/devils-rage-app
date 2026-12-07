@@ -381,7 +381,16 @@ static BUILDING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::col
 
 pub(crate) fn build_preview(app: &AppHandle, name: &str) {
     let label = label_for(name);
-    let prefs = prefs_for(app, name);
+    // 7 Dec (Tsa): a login screen that was a character a moment ago (logged out) opens where that
+    // character's preview was; a fresh login screen opens in its own spot.
+    let was = crate::clipboard::is_login_label(name)
+        .then(|| crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).map(|(_, h)| h))
+        .flatten()
+        .and_then(crate::clipboard::character_before);
+    let prefs = match &was {
+        Some(character) => prefs_for(app, character),
+        None => prefs_for(app, name),
+    };
     let init = format!(
         "window.__PREVIEW_NAME__ = {};",
         serde_json::Value::String(name.to_string())

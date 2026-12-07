@@ -433,10 +433,33 @@ pub fn login_label(index: usize) -> String {
 /// character-select screen as "Login 1", "Login 2", … (in a steady order while they stay open).
 pub fn open_clients() -> Vec<(String, isize)> {
     let mut all = open_eve_windows();
+    // 7 Dec: which character each client window last had (a login screen after logging out).
+    {
+        let mut was = WAS_CHARACTER.lock().unwrap();
+        for (name, handle) in &all {
+            match was.iter_mut().find(|(h, _)| h == handle) {
+                Some(entry) => entry.1 = name.clone(),
+                None => was.push((*handle, name.clone())),
+            }
+        }
+        if was.len() > 200 {
+            let excess = was.len() - 200;
+            was.drain(..excess);
+        }
+    }
     let logins = open_login_windows();
     let numbers = login_numbers(&logins);
     all.extend(logins.into_iter().zip(numbers).filter_map(|(handle, n)| Some((login_label(n?), handle))));
     all
+}
+
+/// Client windows and the character each last showed.
+static WAS_CHARACTER: Mutex<Vec<(isize, String)>> = Mutex::new(Vec::new());
+
+/// 7 Dec (Tsa: after logging out, the login screen's preview should stay where the character's
+/// was): the character this login-screen window had, if it was logged in before.
+pub fn character_before(handle: isize) -> Option<String> {
+    WAS_CHARACTER.lock().unwrap().iter().find(|(h, _)| *h == handle).map(|(_, n)| n.clone())
 }
 
 /// Each login-screen window keeps its number while it's open (others logging in or closing
