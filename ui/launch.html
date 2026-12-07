@@ -77,6 +77,22 @@
   .stack .order button { border: 1px solid var(--line); background: #121216; color: var(--text); border-radius: 5px; padding: 0 7px; font-size: 12px; }
   .stack .order button:disabled { opacity: .3; cursor: default; }
   .empty { color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; padding: 22px; text-align: center; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; }
+  pre.result { white-space: pre-wrap; font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--muted); margin: 4px 0 10px; }
+  details.group { padding: 0; }
+  details.group > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 10px 14px; }
+  details.group > summary::-webkit-details-marker { display: none; }
+  details.group > summary::before { content: "▸"; color: var(--muted); width: 12px; }
+  details.group[open] > summary::before { content: "▾"; }
+  details.group > .body { padding: 0 14px 12px; border-top: 1px solid var(--line); }
+  .dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; border: 1px solid #0008; }
+  .sum-name { font-weight: 600; font-size: 15px; }
+  .sum-meta { color: var(--muted); font-size: 12px; }
+  .stackcard { border-left-width: 5px; }
+  .stackcard input.name { max-width: 220px; }
+  .tog { border: 1px solid var(--line); border-radius: 999px; background: #0d0d10; color: var(--muted); padding: 2px 10px; font-size: 13px; }
+  .tog.on { color: var(--text); border-color: var(--c, #adff2f); box-shadow: 0 0 0 1px var(--c, #adff2f) inset; }
+  .lbl { color: var(--muted); font-size: 13px; margin-right: 4px; }
 </style>
 </head>
 <body>
@@ -87,402 +103,134 @@
   <button class="back" id="home">← Home</button>
 </header>
 <main>
-  <p class="note">A group is a set of characters you run together, in order. <b>Open launcher</b> starts the official
-     EVE launcher so it can sign in and launch (the app never holds your passwords). Set a <b>pedal / hotkey</b>
-     and tapping it brings the next client in the group to the front — like EVE-O Preview. Add <b>Login screens</b> to a
-     group to cycle clients still sitting at character select.</p>
+  <p class="note"><b>Stacks</b> are your pedal cycles: a colour, pedal keys and a window spot. <b>Launch groups</b> are who you launch
+     together, with which settings profile; they live in Your accounts and match the EVE launcher's groups. A group can join
+     stacks, any character can be added to a stack straight, and a client is in one stack at a time (the group it was launched with).</p>
   <div class="warn" id="pathWarn" hidden>
     Can't find your EVE launcher yet. <span class="link" id="setPath">Set its path in Settings</span> (point to <code>eve-online.exe</code>).
   </div>
+  <div class="toolbar">
+    <button class="btn red" id="checkAll">🔍 Check launcher (all groups)</button>
+    <button class="btn red" id="updateAll" hidden>⟳ Update launcher (all that differ)</button>
+    <button class="btn" id="refreshSeat">↻ Refresh from Your accounts</button>
+    <button class="btn" id="editSeat">Edit in Your accounts</button>
+    <span class="muted" id="seatWhen" style="font-size:12px;color:var(--muted)"></span>
+  </div>
+  <pre class="result" id="allResult"></pre>
 
-  <p class="legend">Bright = open now · dim = not running · <i>green ring</i> = the client in front</p>
+  <h2 class="sec">Stacks <span class="muted">pedal cycles, on this PC</span><span class="grow"></span><button class="btn small" id="addStack">+ New stack</button></h2>
+  <div id="stacks"></div>
+  <div class="empty" id="stacksEmpty" hidden>No stacks yet. <b>+ New stack</b>, give it pedal keys, then let launch groups join it.</div>
 
-  <h2 class="sec">From Your accounts <span class="muted" id="seatWhen"></span><span class="grow"></span><button class="btn small" id="refreshSeat">↻ Refresh</button><button class="btn small" id="editSeat">Edit in Your accounts</button></h2>
-  <div class="empty" id="seatEmpty" hidden>Open <b>Your accounts</b> once (top bar) and the app picks up your accounts and launch groups.
-     Make groups there (tied to your accounts and characters); pedal keys and on/off switches stay on this PC.</div>
+  <h2 class="sec">Launch groups <span class="muted">from Your accounts</span><span class="grow"></span><button class="btn small" id="newGroup">+ New launch group</button></h2>
+  <div class="empty" id="seatEmpty" hidden>Open <b>Your accounts</b> once (top bar) and the app picks up your accounts and launch groups.</div>
   <div id="seatGroups"></div>
 
-  <h2 class="sec">Only on this PC <span class="muted">e.g. imported from EVE-O Preview</span><span class="grow"></span><button class="btn small" id="importSeat">Bring these into Your accounts</button></h2>
-  <div id="groups"></div>
-  <div class="empty" id="empty" hidden>No groups yet. Add one below.</div>
-
-  <div class="row">
-    <button class="btn" id="addGroup">+ New group</button>
+  <div id="localBox" hidden>
+    <h2 class="sec">Only on this PC <span class="muted">not in Your accounts</span><span class="grow"></span><button class="btn small" id="importSeat">Bring these into Your accounts</button></h2>
+    <div id="groups"></div>
   </div>
   <p class="status" id="status"></p>
 </main>
 
 <script>
   const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
-  const uid = () => Math.random().toString(36).slice(2, 9);
-  let groups = [];
-  let openClients = [];
-  let logins = 0, active = null;
-  const LOGIN = "Login screens";
-
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-
+  const uid = () => Math.random().toString(36).slice(2, 9);
+  const LOGIN = "Login screens";
   let seat = { accounts: [], groups: [], syncedAt: 0, seat: "" };
+  let groups = [];          // this PC's own groups
+  let stacks = [];          // stacks_get: saved fields + "now" (who's in it now)
+  let openClients = [], logins = 0, active = null;
+  let launcherNames = [], launcherProfiles = [];
+  const openGroups = new Set();   // groups unfolded (kept while the page redraws)
+  const checkState = new Map();   // group name -> { text, fix }
+  const ownPick = new Map();
+  const readList = (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; } };
+  const writeList = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+  function status(t) { document.getElementById("status").textContent = t || ""; }
+  const inPeepshow = (() => { try { return window.__TAURI_INTERNALS__.metadata.currentWindow.label === "peepshow"; } catch (e) { return false; } })();
 
   async function load() {
     seat = await invoke("seat_launch_groups").catch(() => seat);
     groups = await invoke("launch_groups").catch(() => []);
-    stacks = await invoke("stack_order").catch(() => []);
+    stacks = await invoke("stacks_get").catch(() => []);
     openClients = await invoke("launch_known_characters").catch(() => []);
     const ready = await invoke("launcher_ready").catch(() => false);
     document.getElementById("pathWarn").hidden = !!ready;
     render();
   }
-
-  async function save() {
-    try { await invoke("save_launch_groups", { groups }); }
-    catch (e) { status("Couldn't save: " + e); }
-  }
-
-  function status(t) { document.getElementById("status").textContent = t || ""; }
-
-  // Patch 116: a group with a pedal key is a stack: its color (squares on the previews) and
-  // whether its clients' EVE windows move in and out with it.
-  const STACK_COLORS = ["#ff8c1a", "#3ccf4e", "#3d8bff", "#b36bff", "#20c8d8", "#ff5fa2"];
-  const hasKey = (g) => !!((g.forward_hotkey || "").trim() || (g.backward_hotkey || "").trim());
-  let stacks = [];
-  function stackRow(g, id, onChange) {
-    const row = el("div", "stack");
-    const at = stacks.findIndex(x => x.id === id);
-    if (!hasKey(g) || at < 0) { row.append(el("span", null, "Set a pedal / hotkey to make this a stack (a square on each preview).")); return row; }
-    const color = el("input"); color.type = "color"; color.value = g.color || stacks[at].color;
-    color.title = "This stack's color: its square on every preview, and the frame when a client is taken out";
-    color.addEventListener("change", () => { g.color = color.value; onChange(); });
-    const cl = el("label"); cl.append(color, document.createTextNode("Stack color"));
-    // 1 Dec (colour groups): whole settings profiles and accounts join this group too.
-    const rules = el("div", "rules");
-    if (!id.startsWith("seat-")) {
-      const listBox = (key, label, hint, tip) => {
-        const input = el("input"); input.value = (g[key] || []).join(", "); input.placeholder = hint; input.title = tip; input.style.width = "180px";
-        input.addEventListener("change", () => { g[key] = input.value.split(",").map(x => x.trim()).filter(Boolean); onChange(); });
-        const l = el("label"); l.append(document.createTextNode(label + " "), input); return l;
-      };
-      rules.append(
-        listBox("profiles", "Also every client on profiles", "2, 4, PI1", "Any open EVE client using one of these settings profiles is in this group (switch one off on its preview's square)"),
-        listBox("accounts", "and every character on accounts", (seat.accounts[0] || {}).nickname || "Tsawind2", "Your accounts names, comma separated: " + seat.accounts.map(a => a.nickname).join(", ")));
-    }
-    const box = el("input"); box.type = "checkbox"; box.checked = !!g.remember_windows;
-    box.addEventListener("change", () => { g.remember_windows = box.checked; onChange(); });
-    const rl = el("label");
-    rl.title = "Click a preview's square to join this stack and its EVE window moves to its spot here; untick it and the window goes back to where it was. The first time, drag the window into the stack yourself: leaving remembers the spot.";
-    rl.append(box, document.createTextNode("Remember their window locations"));
-    // Patch 120: stack order = the squares on the previews, first one furthest right.
-    const order = el("span", "order");
-    order.title = "Order of the squares on the previews: stack 1 is the square furthest right";
-    const up = el("button", null, "▲"), down = el("button", null, "▼");
-    up.disabled = at === 0; down.disabled = at === stacks.length - 1;
-    const move = async (by) => {
-      const ids = stacks.map(x => x.id);
-      [ids[at], ids[at + by]] = [ids[at + by], ids[at]];
-      await invoke("save_stack_order", { ids }).catch(e => status("Couldn't save: " + e));
-      stacks = await invoke("stack_order").catch(() => stacks);
-      render();
-    };
-    up.addEventListener("click", () => move(-1));
-    down.addEventListener("click", () => move(1));
-    order.append(document.createTextNode(`Stack ${at + 1} of ${stacks.length} `), up, down);
-    row.append(order, cl, rl, rules);
-    return row;
-  }
-
-  // Patch 66: SeAT's launch groups, with this PC's pedal keys, switches and login screens.
-  function chipFor(name, skipped, onToggle, hidden, onHide) {
-    const live = name === LOGIN ? logins > 0 : openClients.includes(name);
-    const front = name === LOGIN ? /^Login \d+$/.test(active || "") : active === name;
-    const chip = el("span", "chip" + (live ? "" : " off") + (front ? " front" : "") + (skipped ? " skip" : "") + (hidden ? " hid" : ""));
-    const sw = el("button", "sw");
-    sw.title = skipped ? "Off: the pedal skips this one. Click to turn on." : "On: in the cycle. Click to skip it.";
-    sw.addEventListener("click", onToggle);
-    chip.append(sw, el("b", null, name));
-    if (name === LOGIN) chip.append(el("span", "n", logins ? `${logins} open` : "none open"));
-    if (onHide && name !== LOGIN) chip.append(eyeButton(hidden, onHide));
-    return chip;
-  }
-  // Patch 120: hide a character in a group: kept and set up, but not cycled and no square on its preview.
-  function eyeButton(hidden, onHide) {
-    const eye = el("button", "eye", hidden ? "◌" : "◉");
-    eye.title = hidden ? "Hidden: not used from the previews or the pedal. Click to show it again." : "Hide: keep it in this group, set up, but not used (no square on its preview, not cycled).";
-    eye.addEventListener("click", (e) => { e.stopPropagation(); onHide(); });
-    return eye;
-  }
-
-  const openChecks = new Set();
-  // 30 Nov: a group's last Check / Update result, kept while the page redraws (a check refreshes
-  // the launcher snapshot, which redraws every card).
-  const checkState = new Map();
-  // 30 Nov (Tsa): a red Launch on each group the EVE launcher has (same name), a ☆ to put it on
-  // the Home page, and ▲▼ to order the groups (this PC).
-  let launcherNames = [];
   invoke("launcher_group_names").then(n => { launcherNames = n || []; render(); }).catch(() => {});
-  let launcherProfiles = [];
-  // 1 Dec: a half-made "Own profile for" pick survives the page redrawing (every few seconds).
-  const ownPick = new Map();
   invoke("launcher_board").then(b => { launcherProfiles = (b && b.profiles) || []; render(); }).catch(() => {});
-  const readList = (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; } };
-  const writeList = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-  async function launchNamed(name) {
-    const away = await invoke("launch_group_in_space", { group: name }).catch(() => []);
-    if (away.length && !confirm("In space (SeAT's last ESI location):\n" + away.map(([n, s]) => "• " + n + (s ? " in " + s : "")).join("\n") + "\n\nLaunch anyway?")) return;
-    status("Starting " + name + " in the EVE launcher…");
-    try { status(await invoke("launch_group", { group: name })); } catch (e) { status(String(e)); }
-  }
-  function renderSeat() {
-    const host = document.getElementById("seatGroups");
-    host.innerHTML = "";
-    const order = readList("groupOrder");
-    const rank = (g) => { const i = order.indexOf(g.group.name); return i < 0 ? 1000 : i; };
-    seat.groups.sort((a, b) => rank(a) - rank(b));
-    document.getElementById("seatEmpty").hidden = seat.groups.length > 0;
-    document.getElementById("seatWhen").textContent = seat.syncedAt ? "updated " + new Date(seat.syncedAt * 1000).toLocaleString() : "";
-    const accountOf = new Map(seat.accounts.map(a => [a.nickname, a]));
-    seat.groups.forEach(({ group: g, prefs }) => {
-      const save = () => invoke("save_seat_group_prefs", { id: g.id, prefs }).catch(e => status("Couldn't save: " + e));
-      prefs.skipped = prefs.skipped || [];
-      const card = el("div", "group");
-      const top = el("div", "top");
-      const title = el("b", null, g.name); title.style.fontSize = "16px"; title.style.flex = "1";
-      const move = (d) => () => {
-        const names = seat.groups.map(x => x.group.name);
-        const i = names.indexOf(g.name), j = i + d;
-        if (j < 0 || j >= names.length) return;
-        [names[i], names[j]] = [names[j], names[i]];
-        writeList("groupOrder", names); render();
-      };
-      const up = el("button", "btn", "▲"); up.title = "Move up"; up.addEventListener("click", move(-1));
-      const down = el("button", "btn", "▼"); down.title = "Move down"; down.addEventListener("click", move(1));
-      const pinned = readList("homeLaunch");
-      const pin = el("button", "btn", pinned.includes(g.name) ? "★ on Home" : "☆ Home");
-      pin.title = "A Launch button for this group on the Home page";
-      pin.addEventListener("click", () => { const p = readList("homeLaunch"); writeList("homeLaunch", p.includes(g.name) ? p.filter(x => x !== g.name) : [...p, g.name].slice(-4)); render(); });
-      top.append(title, up, down, pin, el("span", "kind", g.kind === "own" ? "yours" : g.kind === "corp-slot" ? "corp slot" : "★ corp group"));
-      const members = el("div", "members");
-      if (!g.members.length) members.append(el("span", "chip off", "No characters ticked yet: tick this group on characters in Your accounts"));
-      const toggle = (m) => () => { prefs.skipped = prefs.skipped.includes(m) ? prefs.skipped.filter(v => v !== m) : [...prefs.skipped, m]; save(); render(); };
-      prefs.hidden = prefs.hidden || [];
-      const hide = (m) => () => { prefs.hidden = prefs.hidden.includes(m) ? prefs.hidden.filter(v => v !== m) : [...prefs.hidden, m]; save(); render(); };
-      // Patch 153: drag to change this PC's cycle order (Your accounts' order until you do).
-      prefs.order = prefs.order || [];
-      const names = g.members.map(m => m.name);
-      const ordered = [...prefs.order.filter(n => names.includes(n)), ...names.filter(n => !prefs.order.includes(n))];
-      ordered.forEach(name => {
-        const chip = chipFor(name, prefs.skipped.includes(name), toggle(name), prefs.hidden.includes(name), hide(name));
-        chip.draggable = true;
-        chip.title = (chip.title ? chip.title + " · " : "") + "drag to change the order";
-        chip.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", name); chip.classList.add("dragging"); });
-        chip.addEventListener("dragend", () => chip.classList.remove("dragging"));
-        chip.addEventListener("dragover", (e) => { e.preventDefault(); chip.classList.add("over"); });
-        chip.addEventListener("dragleave", () => chip.classList.remove("over"));
-        chip.addEventListener("drop", (e) => {
-          e.preventDefault();
-          const moved = e.dataTransfer.getData("text/plain");
-          if (!moved || moved === name || !names.includes(moved)) return;
-          const rest = ordered.filter(v => v !== moved);
-          const at = rest.indexOf(name), before = e.offsetX < chip.offsetWidth / 2;
-          rest.splice(before ? at : at + 1, 0, moved);
-          prefs.order = rest; save(); render();
-        });
-        members.append(chip);
-      });
-      if (prefs.login_screens) members.append(chipFor(LOGIN, prefs.skipped.includes(LOGIN), toggle(LOGIN)));
-      const opts = el("div", "add");
-      const ls = el("label"); ls.style.fontSize = "13px"; ls.style.color = "var(--muted)";
-      const lsBox = el("input"); lsBox.type = "checkbox"; lsBox.checked = !!prefs.login_screens;
-      lsBox.addEventListener("change", () => { prefs.login_screens = lsBox.checked; save(); render(); });
-      ls.append(lsBox, document.createTextNode(" also cycle clients at the login screen"));
-      opts.append(ls);
-      const cyc = el("div", "add");
-      cyc.append(el("span", "note", "Pedal / hotkey:"));
-      cyc.append(
-        keyButton("Next", prefs.forward_hotkey, (k) => { prefs.forward_hotkey = k; save(); }),
-        keyButton("Prev", prefs.backward_hotkey, (k) => { prefs.backward_hotkey = k; save(); }),
-      );
-      // 30 Nov (Tsa): the login screens get keys of their own (they may be the pedal's keys too:
-      // a shared key goes with the client in front).
-      const lcyc = el("div", "add");
-      if (prefs.login_screens || (g.logins || []).length) {
-        lcyc.append(el("span", "note", "Login screens:"));
-        lcyc.append(
-          keyButton("Next", prefs.login_forward_hotkey, (k) => { prefs.login_forward_hotkey = k; save(); }),
-          keyButton("Prev", prefs.login_backward_hotkey, (k) => { prefs.login_backward_hotkey = k; save(); }),
-        );
-        lcyc.title = "Cycle only this group's login screens. Can be the same keys as a pedal: a shared key goes with the client in front.";
-      }
-      // 30 Nov: the client profile this group's rows use in the EVE launcher.
-      const prof = el("div", "add");
-      prof.append(el("span", "note", "Launcher profile:"));
-      const psel = el("select");
-      psel.append(new Option("Each account's own", ""));
-      // 1 Dec (Tsa): numbered profiles belong to their own account: only shared, named ones here.
-      const named = (launcherProfiles || []).filter(p => !/^\d+$/.test(p) && p.toLowerCase() !== "default");
-      const known = [...new Set([...named, ...(prefs.launcher_profile ? [prefs.launcher_profile] : [])])];
-      known.forEach(p => psel.append(new Option(/^\d+$/.test(p) ? "Profile " + p : p, p)));
-      psel.value = prefs.launcher_profile || "";
-      psel.title = "The client profile this group's rows get in the EVE launcher (Check / Update launcher use it)";
-      psel.addEventListener("change", () => { prefs.launcher_profile = psel.value || null; save(); });
-      prof.append(psel);
-      // 1 Dec: a character's own profile in this group (over the one above).
-      const own = el("div", "add");
-      const drawOwn = () => {
-        own.innerHTML = "";
-        own.append(el("span", "note", "Own profile for:"));
-        const mp = prefs.member_profiles || {};
-        Object.entries(mp).forEach(([name, p]) => {
-          const chip = el("span", "chip", `${name} → ${/^\d+$/.test(p) ? "Profile " + p : p} `);
-          const x = el("button", null, "✕"); x.title = "Back to the group's profile"; x.style.cssText = "margin-left:4px;padding:0 6px";
-          x.addEventListener("click", () => { delete mp[name]; prefs.member_profiles = mp; save(); drawOwn(); });
-          chip.append(x); own.append(chip);
-        });
-        const who = el("select"); who.append(new Option("character…", ""));
-        g.members.filter(m => !(prefs.hidden || []).includes(m.name) && !mp[m.name]).forEach(m => who.append(new Option(m.name, m.name)));
-        const which = el("select");
-        // Shared, named profiles, plus the picked character's own account profile.
-        const fillWhich = () => {
-          which.innerHTML = "";
-          const m = g.members.find(x => x.name === who.value);
-          const acct = m && (seat.accounts || []).find(a => a.nickname === m.account);
-          if (acct && acct.profile) which.append(new Option("Profile " + acct.profile + " (its own)", acct.profile));
-          named.forEach(p => which.append(new Option(p, p)));
-        };
-        const pick = ownPick.get(g.id) || {};
-        if (pick.who && [...who.options].some(o => o.value === pick.who)) who.value = pick.who;
-        who.addEventListener("change", () => { ownPick.set(g.id, { who: who.value }); fillWhich(); });
-        fillWhich();
-        if (pick.which && [...which.options].some(o => o.value === pick.which)) which.value = pick.which;
-        which.addEventListener("change", () => ownPick.set(g.id, { who: who.value, which: which.value }));
-        const add = el("button", null, "Set");
-        add.addEventListener("click", () => { if (!who.value || !which.value) return; mp[who.value] = which.value; prefs.member_profiles = mp; ownPick.delete(g.id); save(); drawOwn(); });
-        own.append(who, which, add);
-      };
-      drawOwn();
-      // The EVE launcher can't be set from here (its groups sit in its encrypted file), so a checklist.
-      const accounts = [];
-      ordered.forEach(n => { const m = g.members.find(x => x.name === n); if (m && !accounts.includes(m.account)) accounts.push(m.account); });
-      const check = el("details", "check");
-      // Stays open while the page redraws (it redraws whenever a client opens or closes).
-      check.open = openChecks.has(g.id);
-      check.addEventListener("toggle", () => { check.open ? openChecks.add(g.id) : openChecks.delete(g.id); });
-      const running = g.members.length > 0 && g.members.every(m => openClients.includes(m.name));
-      check.append(el("summary", null, running ? "✓ All running now · EVE launcher setup" : `Set this group up in the EVE launcher (${accounts.length} account${accounts.length === 1 ? "" : "s"})`));
-      const ol = el("ol");
-      ol.append(el("li", null, `EVE launcher → ⚙ Settings → EVE Online → Launch Groups → Add launch group “${g.name}” → Create.`));
-      accounts.forEach(nick => {
-        const a = accountOf.get(nick);
-        const chars = g.members.filter(m => m.account === nick).map(m => m.name).join(", ");
-        const li = el("li", null, `Add account ${nick} (${chars})` + (a && a.profile ? ` · client profile ${a.profile} (settings_${a.profile})` : ""));
-        if (g.members.filter(m => m.account === nick).every(m => openClients.includes(m.name))) li.append(el("span", "ok", " ✓ running"));
-        ol.append(li);
-      });
-      ol.append(el("li", null, "Back here: ▶ Open launcher, launch the group, then use the pedal."));
-      ol.append(el("li", null, "If a client opens with black panels (an EVE hiccup, about 1 in 30 launches): close just that client and launch it again."));
-      check.append(ol);
-      const row = el("div", "row");
-      const open = el("button", "btn red", "▶ Open launcher");
-      open.addEventListener("click", async () => {
-        status("Opening the EVE launcher…");
-        try { await invoke("open_launcher"); status(`Launcher opened: launch “${g.name}” there.`); }
-        catch (e) { status(String(e)); document.getElementById("pathWarn").hidden = false; }
-      });
-      if (launcherNames.some(n => n.toLowerCase() === g.name.toLowerCase())) {
-        const go = el("button", "btn red", "🚀 Launch");
-        go.title = "Launch this group in the EVE launcher (open and signed in): Peepshow picks it and presses LAUNCH";
-        go.addEventListener("click", () => launchNamed(g.name));
-        row.append(go);
-      }
-      // 30 Nov: compare with the EVE launcher's group of this name and add what it lacks.
-      const said = el("div", "note"); said.style.whiteSpace = "pre-wrap";
-      const checkBtn = el("button", "btn red", "🔍 Check launcher");
-      checkBtn.title = "Look at this group in the EVE launcher (its Manage launch groups screen, opened and closed again) and compare: characters switched off or hidden here shouldn't be there";
-      const fix = el("button", "btn red", "⟳ Update launcher"); fix.hidden = true;
-      fix.title = "Make the launcher's group match: create it, remove rows it shouldn't have, fix profiles, add missing rows (typed in, as you would). Leave the launcher alone while it works.";
-      const line = (x) => "  " + x.account + " · " + (x.character || "login screen") + (x.profile ? " · profile " + x.profile : "");
-      const showCheck = (r) => {
-        if (r.error) { said.textContent = r.error; fix.hidden = true; return; }
-        const parts = [];
-        if (!r.in_launcher) parts.push("The launcher has no group called “" + g.name + "”.");
-        if (r.missing.length) parts.push("To add:\n" + r.missing.map(line).join("\n"));
-        if (r.extra.length) parts.push("To remove:\n" + r.extra.map(line).join("\n"));
-        if (r.profile.length) parts.push("Wrong profile:\n" + r.profile.map(x => "  " + x.account + " · " + (x.character || "login screen") + " · " + (x.has || "none") + " → " + x.wants).join("\n"));
-        if (r.order) parts.push("Rows are out of launch order (the launcher starts them top to bottom): Update re-adds them in account order.");
-        if (r.unknown.length) parts.push("Don't know the launcher account of: " + r.unknown.join(", "));
-        const ok = !parts.length;
-        said.textContent = (ok ? "✓ Matches the launcher" : parts.join("\n")) + (r.source === "live" ? (ok ? " (looked just now)." : "") : "\n(" + r.source + ")");
-        fix.hidden = !(r.missing.length || r.extra.length || r.profile.length || r.order || !r.in_launcher);
-        checkState.set(g.name, { text: said.textContent, fix: !fix.hidden });
-        if (!said.isConnected) render();
-      };
-      const keep = (text) => { said.textContent = text; const st = checkState.get(g.name) || {}; checkState.set(g.name, { ...st, text }); if (!said.isConnected) render(); };
-      if (checkState.has(g.name)) { const st = checkState.get(g.name); said.textContent = st.text || ""; fix.hidden = !st.fix; }
-      checkBtn.addEventListener("click", async () => {
-        keep("Looking in the launcher (Manage launch groups)…");
-        showCheck(await invoke("launcher_group_check", { group: g.name }).catch(e => ({ error: String(e) })));
-      });
-      fix.addEventListener("click", async () => {
-        if (!confirm("Change “" + g.name + "” in the EVE launcher to match?\n\n" + said.textContent + "\n\nHands off the launcher while it types.")) return;
-        keep("Typing into the launcher… hands off for a minute.");
-        try {
-          const done = await invoke("launcher_group_update", { group: g.name });
-          keep(done + "\nChecking again in a few seconds (the launcher saves slowly)…");
-          // 1 Dec (Tsa: the check right after an Update "fell apart"): let the launcher save and
-          // settle, then the same fresh look as the Check launcher button.
-          await new Promise(res => setTimeout(res, 5000));
-          const r = await invoke("launcher_group_check", { group: g.name }).catch(e => ({ error: String(e) }));
-          showCheck(r); keep(done + "\n" + said.textContent);
-        } catch (e) { keep(String(e)); }
-      });
-      row.append(open, checkBtn, fix);
-      card.append(top, members, opts, cyc, lcyc, prof, own, stackRow(prefs, "seat-" + g.id, () => { save(); render(); }), row, said, check);
-      host.append(card);
-    });
-  }
 
-  function render() {
-    renderSeat();
-    const host = document.getElementById("groups");
-    host.innerHTML = "";
-    document.getElementById("empty").hidden = groups.length > 0;
-    document.getElementById("importSeat").hidden = !groups.length;
-    const names = Array.from(new Set([LOGIN, ...openClients, ...groups.flatMap(g => g.members)]));
+  // Every launch group, SeAT's and this PC's, as { id, name }.
+  const allGroupRefs = () => [...seat.groups.map(({ group: g }) => ({ id: "seat-" + g.id, name: g.name })), ...groups.map(g => ({ id: g.id, name: g.name }))];
+  // Every character we know: Your accounts' and the clients open now.
+  const allCharacters = () => [...new Set([...seat.accounts.flatMap(a => a.characters.map(c => c.name)), ...openClients])].sort((a, b) => a.localeCompare(b));
 
-    groups.forEach((g) => {
-      const card = el("div", "group");
+  // ---- Stacks --------------------------------------------------------------------------------
+  async function saveStacks() {
+    try { await invoke("stacks_save", { stacks: stacks.map(({ now, ...d }) => d) }); }
+    catch (e) { status("Couldn't save the stacks: " + e); }
+    stacks = await invoke("stacks_get").catch(() => stacks);
+    render();
+  }
+  const toggleIn = (list, v) => list.includes(v) ? list.filter(x => x !== v) : [...list, v];
+
+  function renderStacks() {
+    const host = document.getElementById("stacks");
+    host.innerHTML = "";
+    document.getElementById("stacksEmpty").hidden = stacks.length > 0;
+    stacks.forEach((d, i) => {
+      ["groups", "members", "skipped", "hidden", "order"].forEach(k => d[k] = d[k] || []);
+      const card = el("div", "group stackcard"); card.style.borderLeftColor = d.color;
       const top = el("div", "top");
-      const name = el("input", "name"); name.value = g.name; name.placeholder = "Group name";
-      name.addEventListener("input", () => { g.name = name.value; save(); });
+      const color = el("input"); color.type = "color"; color.value = d.color || "#3ccf4e";
+      color.title = "Its square on every preview, and the frame when a client is switched off";
+      color.style.cssText = "width:30px;height:24px;padding:0;border:1px solid var(--line);border-radius:4px;background:none";
+      color.addEventListener("change", () => { d.color = color.value; saveStacks(); });
+      const name = el("input", "name"); name.value = d.name; name.placeholder = "Stack name";
+      name.addEventListener("change", () => { d.name = name.value; saveStacks(); });
+      const next = keyButton("Next", d.forward_hotkey, (k) => { d.forward_hotkey = k; saveStacks(); });
+      const prev = keyButton("Prev", d.backward_hotkey, (k) => { d.backward_hotkey = k; saveStacks(); });
+      const up = el("button", "btn small", "▲"), down = el("button", "btn small", "▼");
+      up.title = down.title = "Order of the squares on the previews (first = furthest right)";
+      up.disabled = i === 0; down.disabled = i === stacks.length - 1;
+      const move = (by) => { const t = stacks[i]; stacks[i] = stacks[i + by]; stacks[i + by] = t; saveStacks(); };
+      up.addEventListener("click", () => move(-1)); down.addEventListener("click", () => move(1));
       const del = el("button", "del", "Delete");
-      del.addEventListener("click", () => { groups = groups.filter(x => x !== g); save(); render(); });
-      top.append(name, del);
+      del.addEventListener("click", () => { if (confirm("Delete the stack “" + d.name + "”? Its launch groups and characters stay as they are.")) { stacks.splice(i, 1); saveStacks(); } });
+      top.append(color, name, next, prev, up, down, del);
+
+      const opts = el("div", "add");
+      const rl = el("label"); rl.style.cssText = "font-size:13px;color:var(--muted)";
+      const rb = el("input"); rb.type = "checkbox"; rb.checked = !!d.remember_windows;
+      rb.addEventListener("change", () => { d.remember_windows = rb.checked; saveStacks(); });
+      rl.append(rb, document.createTextNode(" Remember their window locations (a client's window moves to its spot in this stack)"));
+      opts.append(rl);
+
+      const joined = el("div", "add");
+      joined.append(el("span", "lbl", "Launch groups in it:"));
+      const refs = allGroupRefs();
+      if (!refs.length) joined.append(el("span", "lbl", "none yet"));
+      refs.forEach(r => {
+        const on = d.groups.includes(r.id);
+        const t = el("button", "tog" + (on ? " on" : ""), r.name); t.style.setProperty("--c", d.color);
+        t.title = on ? "In this stack: every character launched with this group's profile. Click to take the group out." : "Click: this group's characters join this stack.";
+        t.addEventListener("click", () => { d.groups = toggleIn(d.groups, r.id); saveStacks(); });
+        joined.append(t);
+      });
 
       const members = el("div", "members");
-      if (!g.members.length) members.append(el("span", "chip off", "No characters yet"));
-      g.members.forEach((m) => {
-        const live = m === LOGIN ? logins > 0 : openClients.includes(m);
-        const front = m === LOGIN ? /^Login \d+$/.test(active || "") : active === m;
-        const skipped = (g.skipped || []).includes(m);
-        const hidden = (g.hidden || []).includes(m);
-        const chip = el("span", "chip" + (live ? "" : " off") + (front ? " front" : "") + (skipped ? " skip" : "") + (hidden ? " hid" : ""));
-        const sw = el("button", "sw");
-        sw.title = skipped ? "Off: the pedal skips this one. Click to turn on." : "On: in the cycle. Click to skip it.";
-        sw.addEventListener("click", () => {
-          g.skipped = skipped ? (g.skipped || []).filter(v => v !== m) : [...(g.skipped || []), m];
-          save(); render();
-        });
-        chip.append(sw);
-        chip.title = m === LOGIN ? "Every client at the login / character-select screen" : live ? "Open now" : "Not running right now";
-        chip.append(el("b", null, m));
-        if (m === LOGIN) chip.append(el("span", "n", logins ? `${logins} open` : "none open"));
-        if (m !== LOGIN) chip.append(eyeButton(hidden, () => {
-          g.hidden = hidden ? (g.hidden || []).filter(v => v !== m) : [...(g.hidden || []), m];
-          save(); render();
-        }));
-        const x = el("button", "x", "✕");
-        x.addEventListener("click", () => { g.members = g.members.filter(v => v !== m); save(); render(); });
-        chip.append(x);
-        // Drag a chip to change the cycle order (the pedal goes down the list, Previous up it).
+      if (!d.now.length) members.append(el("span", "chip off", "Nobody yet: let a launch group join, or add a character below"));
+      d.now.forEach(m => {
+        const skipped = d.skipped.includes(m), hidden = d.hidden.includes(m);
+        const chip = chipFor(m, skipped, () => { d.skipped = toggleIn(d.skipped, m); saveStacks(); }, hidden, () => { d.hidden = toggleIn(d.hidden, m); saveStacks(); });
+        if (d.members.includes(m)) {
+          const x = el("button", "x", "✕"); x.title = "Take this character out of the stack (added here straight)";
+          x.addEventListener("click", () => { d.members = d.members.filter(v => v !== m); saveStacks(); });
+          chip.append(x);
+        }
         chip.draggable = true;
         chip.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", m); chip.classList.add("dragging"); });
         chip.addEventListener("dragend", () => chip.classList.remove("dragging"));
@@ -491,50 +239,327 @@
         chip.addEventListener("drop", (e) => {
           e.preventDefault();
           const moved = e.dataTransfer.getData("text/plain");
-          if (!moved || moved === m || !g.members.includes(moved)) return;
-          const rest = g.members.filter(v => v !== moved);
+          if (!moved || moved === m) return;
+          const rest = d.now.filter(v => v !== moved);
           const at = rest.indexOf(m), before = e.offsetX < chip.offsetWidth / 2;
           rest.splice(before ? at : at + 1, 0, moved);
-          g.members = rest; save(); render();
+          d.order = rest; saveStacks();
         });
         members.append(chip);
       });
-
       const add = el("div", "add");
-      const pick = el("select");
-      pick.append(new Option("+ Add a character…", ""));
-      names.filter(n => !g.members.includes(n)).forEach(n => pick.append(new Option(openClients.includes(n) ? n + " (open)" : n, n)));
-      pick.addEventListener("change", () => { if (pick.value) { g.members.push(pick.value); save(); render(); } });
-      const typed = el("input"); typed.placeholder = "or type a name"; typed.size = 14;
-      typed.addEventListener("keydown", (e) => { if (e.key === "Enter" && typed.value.trim()) { g.members.push(typed.value.trim()); save(); render(); } });
-      add.append(pick, typed);
+      const pick = el("select"); pick.append(new Option("+ Add a character…", ""));
+      allCharacters().filter(n => !d.now.includes(n)).forEach(n => pick.append(new Option(openClients.includes(n) ? n + " (open)" : n, n)));
+      pick.addEventListener("change", () => { if (pick.value) { d.members.push(pick.value); d.hidden = d.hidden.filter(v => v !== pick.value); saveStacks(); } });
+      add.append(pick, el("span", "lbl", "Drag to change the cycle order · switch = in the cycle · ◉ = take out of this stack"));
+      card.append(top, opts, joined, members, add);
+      host.append(card);
+    });
+  }
+  document.getElementById("addStack").addEventListener("click", () => {
+    stacks.push({ id: "stack-" + uid(), name: "New stack", groups: [], members: [], skipped: [], hidden: [], order: [], now: [] });
+    saveStacks();
+  });
 
-      // Patch 63b: foot-pedal / hotkey cycling for this group.
-      const cyc = el("div", "add");
-      cyc.append(el("span", "note", "Pedal / hotkey:"));
-      const fwd = keyButton("Next", g.forward_hotkey, (k) => { g.forward_hotkey = k; save(); });
-      fwd.title = "Bring the next client in this group to the front. Click, then press any key or combo (Esc clears).";
-      const bwd = keyButton("Prev", g.backward_hotkey, (k) => { g.backward_hotkey = k; save(); });
-      bwd.title = "Bring the previous client to the front. Click, then press any key or combo (Esc clears).";
-      cyc.append(fwd, bwd);
+  function chipFor(name, skipped, onToggle, hidden, onHide) {
+    const live = name === LOGIN ? logins > 0 : openClients.includes(name);
+    const front = name === LOGIN ? /^Login \d+$/.test(active || "") : active === name;
+    const chip = el("span", "chip" + (live ? "" : " off") + (front ? " front" : "") + (skipped ? " skip" : "") + (hidden ? " hid" : ""));
+    if (onToggle) {
+      const sw = el("button", "sw");
+      sw.title = skipped ? "Off: the pedal skips this one. Click to turn on." : "On: in the cycle. Click to skip it.";
+      sw.addEventListener("click", onToggle);
+      chip.append(sw);
+    }
+    chip.append(el("b", null, name));
+    if (name === LOGIN) chip.append(el("span", "n", logins ? `${logins} open` : "none open"));
+    if (onHide && name !== LOGIN) {
+      const eye = el("button", "eye", hidden ? "◌" : "◉");
+      eye.title = hidden ? "Taken out. Click to put it back." : "Take it out (kept, but not used here).";
+      eye.addEventListener("click", (e) => { e.stopPropagation(); onHide(); });
+      chip.append(eye);
+    }
+    return chip;
+  }
 
-      const row = el("div", "row");
-      const open = el("button", "btn red", "▶ Open launcher");
-      open.addEventListener("click", async () => {
-        status("Opening the EVE launcher…");
-        try { await invoke("open_launcher"); status("Launcher opened — sign in and launch " + (g.members.join(", ") || "your clients") + "."); }
-        catch (e) { status(String(e)); document.getElementById("pathWarn").hidden = false; }
+  // ---- Launch groups ---------------------------------------------------------------------------
+  async function launchNamed(name) {
+    const away = await invoke("launch_group_in_space", { group: name }).catch(() => []);
+    if (away.length && !confirm("In space (SeAT's last ESI location):\n" + away.map(([n, s]) => "• " + n + (s ? " in " + s : "")).join("\n") + "\n\nLaunch anyway?")) return;
+    status("Starting " + name + " in the EVE launcher…");
+    try { status(await invoke("launch_group", { group: name })); } catch (e) { status(String(e)); }
+  }
+  const line = (x) => "  " + x.account + " · " + (x.character || "login screen") + (x.profile ? " · profile " + x.profile : "");
+  function describeCheck(name, r) {
+    if (r.error) return { text: r.error, fix: false };
+    const parts = [];
+    if (!r.in_launcher) parts.push("The launcher has no group called “" + name + "”.");
+    if (r.missing.length) parts.push("To add:\n" + r.missing.map(line).join("\n"));
+    if (r.extra.length) parts.push("To remove:\n" + r.extra.map(line).join("\n"));
+    if (r.profile.length) parts.push("Wrong profile:\n" + r.profile.map(x => "  " + x.account + " · " + (x.character || "login screen") + " · " + (x.has || "none") + " → " + x.wants).join("\n"));
+    if (r.order) parts.push("Rows are out of launch order: Update re-adds them in account order.");
+    if (r.unknown.length) parts.push("Don't know the launcher account of: " + r.unknown.join(", "));
+    const ok = !parts.length;
+    return { text: ok ? "✓ Matches the launcher" : parts.join("\n"), fix: !ok && !(r.unknown.length && !r.missing.length && !r.extra.length && !r.profile.length && !r.order && r.in_launcher) };
+  }
+  async function checkGroup(name) {
+    const r = await invoke("launcher_group_check", { group: name }).catch(e => ({ error: String(e) }));
+    const st = describeCheck(name, r);
+    checkState.set(name, st);
+    return st;
+  }
+  async function updateGroup(name) {
+    const done = await invoke("launcher_group_update", { group: name }).catch(e => "✗ " + e);
+    await new Promise(res => setTimeout(res, 5000));
+    const st = await checkGroup(name);
+    st.text = done + "\n" + st.text; checkState.set(name, st);
+    return st;
+  }
+  async function saveMembers(g, charIds, loginIds) {
+    status("Saving " + g.name + " in Your accounts…");
+    try { status(await invoke("seat_group_set_members", { name: g.name, characterIds: charIds, loginAccountIds: loginIds })); }
+    catch (e) { status("Couldn't save in Your accounts: " + e + (inPeepshow ? " (Saving to Your accounts goes through the Devils app: open it once.)" : "")); }
+    seat = await invoke("seat_launch_groups").catch(() => seat); render();
+  }
+
+  function renderSeat() {
+    const host = document.getElementById("seatGroups");
+    host.innerHTML = "";
+    const order = readList("groupOrder");
+    const rank = (x) => { const i = order.indexOf(x.group.name); return i < 0 ? 1000 : i; };
+    seat.groups.sort((a, b) => rank(a) - rank(b));
+    document.getElementById("seatEmpty").hidden = seat.groups.length > 0;
+    document.getElementById("seatWhen").textContent = seat.syncedAt ? "Your accounts: updated " + new Date(seat.syncedAt * 1000).toLocaleString() : "";
+    seat.groups.forEach(({ group: g, prefs }) => {
+      const id = "seat-" + g.id;
+      const save = () => invoke("save_seat_group_prefs", { id: g.id, prefs }).catch(e => status("Couldn't save: " + e));
+      prefs.hidden = prefs.hidden || [];
+      const own = g.kind === "own";
+      const card = el("details", "group");
+      card.open = openGroups.has(id);
+      card.addEventListener("toggle", () => { card.open ? openGroups.add(id) : openGroups.delete(id); });
+
+      // Folded: name, kind, size, its stacks, profile, Launch.
+      const sum = el("summary");
+      sum.append(el("span", "sum-name", g.name));
+      sum.append(el("span", "kind", own ? "yours" : g.kind === "corp-slot" ? "corp slot" : "★ corp group"));
+      const open = g.members.filter(m => openClients.includes(m.name)).length;
+      sum.append(el("span", "sum-meta", `${g.members.length} character${g.members.length === 1 ? "" : "s"}` + ((g.logins || []).length ? ` · ${g.logins.length} login screen${g.logins.length === 1 ? "" : "s"}` : "") + (open ? ` · ${open} open` : "") + (prefs.launcher_profile ? " · " + (/^\d+$/.test(prefs.launcher_profile) ? "Profile " + prefs.launcher_profile : prefs.launcher_profile) : "")));
+      stacks.filter(s => (s.groups || []).includes(id)).forEach(s => { const dot = el("span", "dot"); dot.style.background = s.color; dot.title = "In the stack " + s.name; sum.append(dot); });
+      const st = checkState.get(g.name);
+      if (st) sum.append(el("span", "sum-meta", st.text.startsWith("✓") ? "✓ launcher" : "⚠ launcher differs"));
+      sum.append(el("span", "grow")); sum.lastChild.style.flex = "1";
+      const upB = el("button", "btn small", "▲"), dnB = el("button", "btn small", "▼");
+      const move = (dlt) => (e) => { e.preventDefault(); e.stopPropagation(); const names = seat.groups.map(x => x.group.name); const i = names.indexOf(g.name), j = i + dlt; if (j < 0 || j >= names.length) return; [names[i], names[j]] = [names[j], names[i]]; writeList("groupOrder", names); render(); };
+      upB.addEventListener("click", move(-1)); dnB.addEventListener("click", move(1));
+      const pinned = readList("homeLaunch");
+      const pin = el("button", "btn small", pinned.includes(g.name) ? "★ Home" : "☆ Home");
+      pin.title = "A Launch button for this group on the Home page";
+      pin.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const p = readList("homeLaunch"); writeList("homeLaunch", p.includes(g.name) ? p.filter(x => x !== g.name) : [...p, g.name].slice(-4)); render(); });
+      sum.append(upB, dnB, pin);
+      if (launcherNames.some(n => n.toLowerCase() === g.name.toLowerCase())) {
+        const go = el("button", "btn small red", "🚀 Launch");
+        go.title = "Launch this group in the EVE launcher (open and signed in)";
+        go.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); launchNamed(g.name); });
+        sum.append(go);
+      }
+      card.append(sum);
+      const body = el("div", "body");
+
+      // Members: add / remove characters and accounts (your own groups; corp groups are set in Your accounts).
+      const members = el("div", "members");
+      if (!g.members.length && !(g.logins || []).length) members.append(el("span", "chip off", "Nobody in it yet"));
+      const charIds = () => g.members.map(m => m.character_id).filter(Boolean);
+      const loginIds = () => (g.logins || []).map(l => l.account_id).filter(Boolean);
+      g.members.forEach(m => {
+        const hidden = prefs.hidden.includes(m.name);
+        const chip = chipFor(m.name, false, null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, m.name); save(); render(); });
+        chip.title = m.account + (hidden ? " · hidden: not launched or cycled from this group" : "");
+        if (own) {
+          const x = el("button", "x", "✕"); x.title = "Remove from this group (in Your accounts)";
+          x.addEventListener("click", () => saveMembers(g, charIds().filter(c => c !== m.character_id), loginIds()));
+          chip.append(x);
+        }
+        members.append(chip);
       });
-      const hint = el("span", "note"); hint.style.margin = "0"; hint.textContent = "then click these clients in the launcher";
-      row.append(open, hint);
+      (g.logins || []).forEach(l => {
+        const chip = el("span", "chip", ""); chip.append(el("b", null, l.account + " · login screen"));
+        if (own) {
+          const x = el("button", "x", "✕"); x.title = "Remove this login screen from the group";
+          x.addEventListener("click", () => saveMembers(g, charIds(), loginIds().filter(a => a !== l.account_id)));
+          chip.append(x);
+        }
+        members.append(chip);
+      });
+      const add = el("div", "add");
+      if (own) {
+        const inIt = new Set(charIds());
+        const pickChar = el("select"); pickChar.append(new Option("+ Add a character…", ""));
+        seat.accounts.forEach(a => a.characters.filter(c => !inIt.has(c.id)).forEach(c => pickChar.append(new Option(c.name + " (" + a.nickname + ")", String(c.id)))));
+        pickChar.addEventListener("change", () => { if (pickChar.value) saveMembers(g, [...charIds(), Number(pickChar.value)], loginIds()); });
+        const pickAcct = el("select"); pickAcct.append(new Option("+ Add an account…", ""));
+        seat.accounts.forEach(a => {
+          if (a.characters.some(c => !inIt.has(c.id))) pickAcct.append(new Option(a.nickname + ": all its characters", "chars:" + a.id));
+          if (!loginIds().includes(a.id)) pickAcct.append(new Option(a.nickname + ": at the login screen", "login:" + a.id));
+        });
+        pickAcct.addEventListener("change", () => {
+          const [kind, aid] = pickAcct.value.split(":"); if (!kind) return;
+          const a = seat.accounts.find(x => String(x.id) === aid); if (!a) return;
+          if (kind === "chars") saveMembers(g, [...new Set([...charIds(), ...a.characters.map(c => c.id)])], loginIds());
+          else saveMembers(g, charIds(), [...loginIds(), a.id]);
+        });
+        add.append(pickChar, pickAcct);
+      } else {
+        add.append(el("span", "lbl", "A corp group: its characters are ticked in Your accounts."));
+      }
 
-      card.append(top, members, add, cyc, stackRow(g, g.id, () => { save(); render(); }), row);
+      // Stacks it joins.
+      const st2 = el("div", "add");
+      st2.append(el("span", "lbl", "Stacks:"));
+      if (!stacks.length) st2.append(el("span", "lbl", "none yet (+ New stack above)"));
+      stacks.forEach(s => {
+        const on = (s.groups || []).includes(id);
+        const t = el("button", "tog" + (on ? " on" : ""), s.name); t.style.setProperty("--c", s.color);
+        t.title = on ? "This group's characters cycle in " + s.name + ". Click to leave." : "Click: this group's characters join " + s.name;
+        t.addEventListener("click", () => { s.groups = toggleIn(s.groups || [], id); saveStacks(); });
+        st2.append(t);
+      });
+
+      // Login screens: in the group, and their own keys.
+      const lsRow = el("div", "add");
+      const lsBox = el("input"); lsBox.type = "checkbox"; lsBox.checked = !!prefs.login_screens;
+      lsBox.addEventListener("change", () => { prefs.login_screens = lsBox.checked; save(); render(); });
+      const ls = el("label"); ls.className = "lbl"; ls.append(lsBox, document.createTextNode(" its login screens cycle too ·"));
+      lsRow.append(ls, el("span", "lbl", "Login screen keys:"),
+        keyButton("Next", prefs.login_forward_hotkey, (k) => { prefs.login_forward_hotkey = k; save(); }),
+        keyButton("Prev", prefs.login_backward_hotkey, (k) => { prefs.login_backward_hotkey = k; save(); }));
+      lsRow.title = "Cycle this group's login screens (character select). Can share a stack's pedal keys: a shared key goes with the client in front.";
+
+      // The settings profile its rows use in the EVE launcher, and characters on their own.
+      const prof = el("div", "add");
+      prof.append(el("span", "lbl", "Launcher profile:"));
+      const psel = el("select");
+      psel.append(new Option("Each account's own", ""));
+      const named = (launcherProfiles || []).filter(p => !/^\d+$/.test(p) && p.toLowerCase() !== "default");
+      [...new Set([...named, ...(prefs.launcher_profile ? [prefs.launcher_profile] : [])])].forEach(p => psel.append(new Option(/^\d+$/.test(p) ? "Profile " + p : p, p)));
+      psel.value = prefs.launcher_profile || "";
+      psel.addEventListener("change", () => { prefs.launcher_profile = psel.value || null; save(); render(); });
+      prof.append(psel);
+      const ownRow = el("div", "add");
+      const mp = prefs.member_profiles || {};
+      ownRow.append(el("span", "lbl", "Own profile for:"));
+      Object.entries(mp).forEach(([name, p]) => {
+        const chip = el("span", "chip", `${name} → ${/^\d+$/.test(p) ? "Profile " + p : p} `);
+        const x = el("button", "x", "✕"); x.title = "Back to the group's profile";
+        x.addEventListener("click", () => { delete mp[name]; prefs.member_profiles = mp; save(); render(); });
+        chip.append(x); ownRow.append(chip);
+      });
+      const who = el("select"); who.append(new Option("character…", ""));
+      g.members.filter(m => !mp[m.name]).forEach(m => who.append(new Option(m.name, m.name)));
+      const which = el("select");
+      const fillWhich = () => {
+        which.innerHTML = "";
+        const m = g.members.find(x => x.name === who.value);
+        const acct = m && seat.accounts.find(a => a.nickname === m.account);
+        if (acct && acct.profile) which.append(new Option("Profile " + acct.profile + " (its own)", acct.profile));
+        named.forEach(p => which.append(new Option(p, p)));
+      };
+      const pk = ownPick.get(id) || {};
+      if (pk.who && [...who.options].some(o => o.value === pk.who)) who.value = pk.who;
+      who.addEventListener("change", () => { ownPick.set(id, { who: who.value }); fillWhich(); });
+      fillWhich();
+      if (pk.which && [...which.options].some(o => o.value === pk.which)) which.value = pk.which;
+      which.addEventListener("change", () => ownPick.set(id, { who: who.value, which: which.value }));
+      const setOwn = el("button", "btn small", "Set");
+      setOwn.addEventListener("click", () => { if (!who.value || !which.value) return; mp[who.value] = which.value; prefs.member_profiles = mp; ownPick.delete(id); save(); render(); });
+      ownRow.append(who, which, setOwn);
+
+      // The EVE launcher: check and update this one group.
+      const row = el("div", "row");
+      const said = el("pre", "result"); said.textContent = st ? st.text : "";
+      const checkBtn = el("button", "btn red small", "🔍 Check launcher");
+      const fix = el("button", "btn red small", "⟳ Update launcher"); fix.hidden = !(st && st.fix);
+      checkBtn.addEventListener("click", async () => { said.textContent = "Looking in the launcher…"; await checkGroup(g.name); render(); });
+      fix.addEventListener("click", async () => {
+        if (!confirm("Change “" + g.name + "” in the EVE launcher to match?\n\n" + said.textContent + "\n\nHands off the launcher while it types.")) return;
+        said.textContent = "Typing into the launcher… hands off for a minute.";
+        await updateGroup(g.name); render();
+      });
+      const openL = el("button", "btn small", "▶ Open launcher");
+      openL.addEventListener("click", async () => { try { await invoke("open_launcher"); status("Launcher opened."); } catch (e) { status(String(e)); document.getElementById("pathWarn").hidden = false; } });
+      row.append(checkBtn, fix, openL);
+
+      body.append(members, add, st2, lsRow, prof, ownRow, row, said);
+      card.append(body);
       host.append(card);
     });
   }
 
-  // A button that records the next key / combo you press, in the format the app registers
-  // ("Control+Shift+F13", "Alt+KeyQ", "F14", "Numpad5"). Esc clears it.
+  // This PC's own groups (few left: EVE-O's cycle groups became stacks on 6 Dec).
+  async function saveLocal() { try { await invoke("save_launch_groups", { groups }); } catch (e) { status("Couldn't save: " + e); } }
+  function renderLocal() {
+    const host = document.getElementById("groups");
+    host.innerHTML = "";
+    document.getElementById("localBox").hidden = !groups.length;
+    groups.forEach(g => {
+      const card = el("details", "group");
+      card.open = openGroups.has(g.id);
+      card.addEventListener("toggle", () => { card.open ? openGroups.add(g.id) : openGroups.delete(g.id); });
+      const sum = el("summary"); sum.append(el("span", "sum-name", g.name), el("span", "sum-meta", g.members.length + " characters"));
+      card.append(sum);
+      const body = el("div", "body");
+      const top = el("div", "top");
+      const name = el("input", "name"); name.value = g.name; name.addEventListener("change", () => { g.name = name.value; saveLocal(); render(); });
+      const del = el("button", "del", "Delete"); del.addEventListener("click", () => { groups = groups.filter(x => x !== g); saveLocal(); render(); });
+      top.append(name, del);
+      const members = el("div", "members");
+      g.members.forEach(m => { const chip = chipFor(m, false, null); const x = el("button", "x", "✕"); x.addEventListener("click", () => { g.members = g.members.filter(v => v !== m); saveLocal(); render(); }); chip.append(x); members.append(chip); });
+      const add = el("div", "add");
+      const pick = el("select"); pick.append(new Option("+ Add a character…", ""));
+      allCharacters().filter(n => !g.members.includes(n)).forEach(n => pick.append(new Option(n, n)));
+      pick.addEventListener("change", () => { if (pick.value) { g.members.push(pick.value); saveLocal(); render(); } });
+      add.append(pick);
+      body.append(top, members, add);
+      card.append(body);
+      host.append(card);
+    });
+  }
+
+  function render() {
+    renderStacks();
+    renderSeat();
+    renderLocal();
+  }
+
+  // ---- All groups vs the EVE launcher -------------------------------------------------------
+  const allResult = document.getElementById("allResult");
+  document.getElementById("checkAll").addEventListener("click", async () => {
+    const names = seat.groups.map(x => x.group.name);
+    const lines = [];
+    for (const n of names) {
+      allResult.textContent = lines.join("\n") + (lines.length ? "\n" : "") + "Looking at " + n + "…";
+      const st = await checkGroup(n);
+      lines.push((st.text.startsWith("✓") ? "✓ " : "⚠ ") + n + (st.text.startsWith("✓") ? "" : ": differs (open the group for what)"));
+    }
+    allResult.textContent = lines.join("\n") || "No launch groups yet.";
+    document.getElementById("updateAll").hidden = !names.some(n => (checkState.get(n) || {}).fix);
+    render();
+  });
+  document.getElementById("updateAll").addEventListener("click", async () => {
+    const names = seat.groups.map(x => x.group.name).filter(n => (checkState.get(n) || {}).fix);
+    if (!names.length || !confirm("Update these groups in the EVE launcher?\n\n" + names.join("\n") + "\n\nHands off the launcher while it types (about a minute each).")) return;
+    const lines = [];
+    for (const n of names) {
+      allResult.textContent = lines.join("\n") + (lines.length ? "\n" : "") + "Updating " + n + "… hands off the launcher.";
+      const st = await updateGroup(n);
+      lines.push((st.text.includes("✓ Matches") ? "✓ " : "⚠ ") + n);
+    }
+    allResult.textContent = lines.join("\n");
+    document.getElementById("updateAll").hidden = !seat.groups.some(x => (checkState.get(x.group.name) || {}).fix);
+    render();
+  });
+
+  // A button that records the next key / combo you press ("Control+Shift+F13", "F14"). Esc clears it.
   const MOD_CODES = ["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"];
   function keyButton(label, value, onSet) {
     const b = el("button", "key");
@@ -542,16 +567,9 @@
     show(value);
     b.addEventListener("click", () => {
       b.classList.add("listen");
-      // Our own pedal keys are held by the app while armed; let go so this page hears them.
       invoke("pause_cycle_hotkeys").catch(() => {});
       b.textContent = label + ": press a key…";
-      const done = (v) => {
-        window.removeEventListener("keydown", onKey, true);
-        b.classList.remove("listen");
-        show(v);
-        invoke("resume_cycle_hotkeys").catch(() => {});
-        b.blur();
-      };
+      const done = (v) => { window.removeEventListener("keydown", onKey, true); b.classList.remove("listen"); show(v); invoke("resume_cycle_hotkeys").catch(() => {}); b.blur(); };
       const onKey = (e) => {
         e.preventDefault(); e.stopPropagation();
         if (MOD_CODES.includes(e.code)) return;
@@ -562,8 +580,7 @@
         if (e.shiftKey) mods.push("Shift");
         if (e.metaKey) mods.push("Super");
         const key = [...mods, e.code].join("+");
-        const plain = !mods.length && !/^(F\d+|Numpad.*|Pause|ScrollLock|Insert|Home|End|PageUp|PageDown)$/.test(e.code);
-        if (plain) status("Heads up: " + key + " on its own will stop typing that key in EVE chat. A pedal key (F13–F24) or a combo is safer.");
+        if (!mods.length && !/^(F\d+|Numpad.*|Pause|ScrollLock|Insert|Home|End|PageUp|PageDown)$/.test(e.code)) status("Heads up: " + key + " on its own will stop typing that key in EVE chat. A pedal key (F13–F24) or a combo is safer.");
         onSet(key); done(key);
       };
       window.addEventListener("keydown", onKey, true);
@@ -571,10 +588,6 @@
     return b;
   }
 
-  document.getElementById("addGroup").addEventListener("click", () => {
-    groups.push({ id: uid(), name: "New group", members: [] });
-    save(); render();
-  });
   async function refreshSeat(quiet) {
     try { const said = await invoke("seat_refresh"); if (!quiet) status(said); }
     catch (e) { if (!quiet || !seat.groups.length) status("Your accounts: " + e); }
@@ -584,34 +597,36 @@
   document.getElementById("refreshSeat").addEventListener("click", () => refreshSeat(false));
   document.getElementById("importSeat").addEventListener("click", async () => {
     status("Bringing them into Your accounts…");
-    try { status(await invoke("seat_import_local")); groups = await invoke("launch_groups").catch(() => []); }
-    catch (e) { status(String(e)); }
+    try { status(await invoke("seat_import_local")); groups = await invoke("launch_groups").catch(() => []); } catch (e) { status(String(e)); }
     await refreshSeat(true);
   });
   document.getElementById("editSeat").addEventListener("click", () => { location.href = (seat.seat || "https://seatdevilsrage.duckdns.org") + "/devilsrage/your-accounts"; });
-  document.getElementById("home").addEventListener("click", () => { location.href = "index.html#groups"; });
+  document.getElementById("newGroup").addEventListener("click", () => {
+    if (inPeepshow) { invoke("show_main_page", { page: "newgroup.html" }).catch(() => status("Make new launch groups from the Devils app (Home → New launch group).")); return; }
+    location.href = "newgroup.html";
+  });
+  document.getElementById("home").addEventListener("click", () => { location.href = inPeepshow ? "peepshow.html" : "index.html#groups"; });
   document.getElementById("setPath").addEventListener("click", () => { location.href = "settings.html"; });
 
   load().then(() => refreshSeat(true));
 
-  // Keep "open now" and "in front" live without redrawing while you're typing in a field.
+  // Keep "open now" and "in front" live, and pick up changes from preview squares, without
+  // redrawing while you type, record a key or drag.
   setInterval(async () => {
     const s = await invoke("launch_status").catch(() => null);
     if (!s) return;
     let changed = JSON.stringify([s.open, s.logins, s.active]) !== JSON.stringify([openClients, logins, active]);
     openClients = s.open; logins = s.logins; active = s.active || null;
-    const busy = (document.activeElement && ["INPUT", "SELECT"].includes(document.activeElement.tagName)) || document.querySelector(".key.listen") || document.querySelector(".chip.dragging");
-    // A preview's stack square changes the groups behind this page's back: pick that up.
-    if (!busy) {
+    const busy = () => (document.activeElement && ["INPUT", "SELECT"].includes(document.activeElement.tagName)) || document.querySelector(".key.listen") || document.querySelector(".chip.dragging");
+    if (!busy()) {
       const fresh = await invoke("launch_groups").catch(() => null);
-      const freshSeat = await invoke("seat_launch_groups").catch(() => null);
       if (fresh && JSON.stringify(fresh) !== JSON.stringify(groups)) { groups = fresh; changed = true; }
-      const freshStacks = await invoke("stack_order").catch(() => null);
+      const freshStacks = await invoke("stacks_get").catch(() => null);
       if (freshStacks && JSON.stringify(freshStacks) !== JSON.stringify(stacks)) { stacks = freshStacks; changed = true; }
+      const freshSeat = await invoke("seat_launch_groups").catch(() => null);
       if (freshSeat && JSON.stringify(freshSeat.groups) !== JSON.stringify(seat.groups)) { seat = freshSeat; changed = true; }
     }
-    const typing = (document.activeElement && ["INPUT", "SELECT"].includes(document.activeElement.tagName)) || document.querySelector(".key.listen") || document.querySelector(".chip.dragging");
-    if (changed && !typing) render();
+    if (changed && !busy()) render();
   }, 1500);
 </script>
 </body>

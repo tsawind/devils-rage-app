@@ -281,6 +281,23 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     Ok(serde_json::json!({ "groupId": group_id, "profile": folder, "accounts": summary(&app, &members), "window": setup.window.is_some() }))
 }
 
+/// 6 Dec (Tsa: "each group should easily add and remove characters and accounts"): set one of
+/// your own launch groups' characters and login-screen accounts in Your accounts, from the page.
+#[tauri::command]
+pub async fn seat_group_set_members(app: AppHandle, name: String, character_ids: Vec<u64>, login_account_ids: Vec<u64>) -> Result<String, String> {
+    if crate::clienttools::on() {
+        // Peepshow: the Devils app holds the SeAT sign-in.
+        if !crate::clienttools::held(crate::clienttools::APP_LOCK) {
+            return Err("saving to Your accounts goes through the Devils app: open it, then try again".into());
+        }
+        crate::mailbox::send(crate::mailbox::To::App, serde_json::json!({ "do": "seat-group-members", "name": name, "character_ids": character_ids, "login_account_ids": login_account_ids }));
+        return Ok(format!("{name}: sent to the Devils app to save in Your accounts (the list updates in a few seconds)."));
+    }
+    save_seat_group(&app, &name, &character_ids, &login_account_ids).await?;
+    let _ = crate::launch::seat_refresh(app.clone()).await;
+    Ok(format!("{name}: {} character(s), {} login screen(s) saved in Your accounts.", character_ids.len(), login_account_ids.len()))
+}
+
 async fn save_seat_group(app: &AppHandle, name: &str, ids: &[u64], logins: &[u64]) -> Result<u64, String> {
     // 28 Nov: a fresh session (SeAT's save token expires; the remembered login renews it).
     let (cookies, xsrf) = crate::launch::seat_write_session(app).await?;

@@ -366,7 +366,8 @@
   const soon = document.getElementById("soon");
   document.querySelectorAll("button.tool").forEach(btn => {
     btn.addEventListener("click", async () => {
-      if (btn.dataset.tool === "launch") { location.href = "launch.html"; return; }
+      // 6 Dec (Tsa): Launch groups run in Devil's Peepshow; the app opens it there.
+      if (btn.dataset.tool === "launch") { invoke("open_peepshow", { page: "launch.html" }).catch(() => { location.href = "launch.html"; }); return; }
       if (btn.dataset.tool === "settings") { location.href = "profiles.html"; return; }
       if (btn.dataset.tool === "newgroup") { location.href = "newgroup.html"; return; }
       if (btn.dataset.tool === "piscan") { location.href = "piscan.html"; return; }

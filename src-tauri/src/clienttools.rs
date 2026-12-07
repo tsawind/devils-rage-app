@@ -264,7 +264,7 @@ pub fn peepshow_app_installed() -> bool {
 /// The app's "Open Devil's Peepshow": bring its window up (start it first if needed).
 #[tauri::command]
 pub fn open_peepshow(page: Option<String>) -> Result<String, String> {
-    let page = page.filter(|p| ["peepshow.html", "previews.html", "setups.html"].contains(&p.as_str()));
+    let page = page.filter(|p| ["peepshow.html", "previews.html", "setups.html", "launch.html"].contains(&p.as_str()));
     if held(PEEPSHOW_LOCK) {
         crate::mailbox::send(crate::mailbox::To::Peepshow, serde_json::json!({ "do": "show", "page": page }));
         return Ok("Opened Devil's Peepshow.".into());
@@ -287,6 +287,32 @@ pub fn app_message(_app: &AppHandle, message: serde_json::Value) {
     let what = message.get("do").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
     let text = |key: &str| message.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
     match what.as_str() {
+        // 6 Dec: the Launch groups page in Peepshow saves to Your accounts through the app (it holds
+        // the SeAT sign-in); the page picks the new list up from the shared files.
+        "seat-group-members" => {
+            let name = text("name");
+            let ids = |key: &str| message.get(key).and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(serde_json::Value::as_u64).collect::<Vec<u64>>()).unwrap_or_default();
+            let (chars, logins) = (ids("character_ids"), ids("login_account_ids"));
+            crate::mainthread::run(move |app| {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    match crate::groupsetup::seat_group_set_members(app, name, chars, logins).await {
+                        Ok(said) => log::info!("from Peepshow: {said}"),
+                        Err(err) => log::warn!("group members from Peepshow: {err}"),
+                    }
+                });
+            });
+        }
+        "seat-refresh" => {
+            crate::mainthread::run(|app| {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = crate::launch::seat_refresh(app).await {
+                        log::warn!("Your accounts refresh from Peepshow: {err}");
+                    }
+                });
+            });
+        }
         "camera" => {
             let (name, on) = (text("name"), message.get("on").and_then(serde_json::Value::as_bool).unwrap_or(true));
             crate::mainthread::run(move |app| {

@@ -125,6 +125,7 @@
     <button id="qLaunch" title="Start this launch group in the EVE launcher (it must be open and signed in): Peepshow picks the group in the launcher's &quot;Pick a launch group&quot; box and presses its LAUNCH button. Right-click to choose another group.">Launch DailyLogin</button>
     <button id="qCloseAll" title="Close every EVE client, as the taskbar's &quot;Close all windows&quot; would (EVE may ask each one to confirm)">Close all clients</button>
     <button id="qSetups" title="Where each client opens, its keys and overview, compared (look only)">Setups overview</button>
+    <button id="qGroups" title="Stacks (pedal cycles) and launch groups, and the EVE launcher's groups">Launch groups &amp; stacks</button>
     <button id="qApp" title="The corp's Devils Rage app (mapper, SeAT, cameras)" hidden>Devils Rage app</button>
   </div>
   <div class="quick" id="launcherRow">
@@ -222,6 +223,7 @@
     } catch (e) { soon.textContent = String(e); }
   });
   document.getElementById("qSetups").addEventListener("click", () => { location.href = "setups.html"; });
+  document.getElementById("qGroups").addEventListener("click", () => { location.href = "launch.html"; });
   const qApp = document.getElementById("qApp");
   invoke("peepshow_app_installed").then(yes => { qApp.hidden = !yes; }).catch(() => {});
   qApp.addEventListener("click", async () => { try { soon.textContent = await invoke("open_devils_app"); } catch (e) { soon.textContent = String(e); } });

@@ -1233,6 +1233,14 @@ pub(crate) async fn fetch_seat(app: &AppHandle) -> Result<SeatData, String> {
 /// Read your accounts and launch groups from SeAT now.
 #[tauri::command]
 pub async fn seat_refresh(app: AppHandle) -> Result<String, String> {
+    // 6 Dec: in Peepshow (no SeAT sign-in of its own) the Devils app reads Your accounts for it.
+    if crate::clienttools::on() {
+        if !crate::clienttools::held(crate::clienttools::APP_LOCK) {
+            return Err("reading Your accounts goes through the Devils app: open it, then refresh".into());
+        }
+        crate::mailbox::send(crate::mailbox::To::App, serde_json::json!({ "do": "seat-refresh" }));
+        return Ok("Asked the Devils app to read Your accounts (a few seconds).".into());
+    }
     let data = fetch_seat(&app).await?;
     store_seat(&app, &data)?;
     Ok(format!("{} accounts, {} launch groups from Your accounts.", data.accounts.len(), data.groups.len()))
