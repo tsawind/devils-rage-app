@@ -96,8 +96,24 @@ pub fn read_group(group: &str) -> Result<Option<Vec<(String, String, String)>>, 
 /// leaves rows that are only out of order where they are.
 /// `force`: rebuild it even when it matches (to put the launcher's groups in the page's order:
 /// a new group always goes to the top of the launcher's list).
-pub fn sync_group(group: &str, wanted: &[(String, String, String)], rebuild: bool, ignore_order: bool, force: bool) -> Result<(String, Vec<(String, String, String)>), String> {
-    imp::sync_group(group, wanted, rebuild, ignore_order, force)
+/// `profiles`: the client profiles on this PC (EVE's settings_* folders), the launcher's list.
+pub fn sync_group(group: &str, wanted: &[(String, String, String)], rebuild: bool, ignore_order: bool, force: bool, profiles: &[String]) -> Result<(String, Vec<(String, String, String)>), String> {
+    imp::sync_group(group, wanted, rebuild, ignore_order, force, &launcher_order(profiles))
+}
+
+/// 7 Dec (Tsa: 32 Downs from "Default" picked "8"): the launcher's Client profile list is the
+/// profile folders sorted as text, any case ("1", "10" … "19", "2", "20" … "8", "9", "Alphas",
+/// "DailyLogin", "Default", "PI1" … "tsawind").
+pub fn launcher_order(profiles: &[String]) -> Vec<String> {
+    let mut list: Vec<String> = profiles.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    list.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    list.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    list
+}
+
+/// Esc was pressed during the last launcher job (its keyboard / mouse hold).
+pub fn esc_pressed() -> bool {
+    imp::esc_pressed()
 }
 
 /// 7 Dec: delete a launch group in the launcher (its trash button, then the launcher's own
@@ -510,6 +526,12 @@ mod imp {
         /// Down: the next row in a list.
         pub fn down(hwnd: isize) -> bool {
             send(hwnd, &[key(VK_DOWN, 0, 0), key(VK_DOWN, 0, KEYEVENTF_KEYUP)])
+        }
+
+        /// Up: the row before in a list.
+        pub fn up(hwnd: isize) -> bool {
+            let vk = windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_UP;
+            send(hwnd, &[key(vk, 0, 0), key(vk, 0, KEYEVENTF_KEYUP)])
         }
 
         fn tap(hwnd: isize, vk: VIRTUAL_KEY, shift: bool) -> bool {
@@ -1370,6 +1392,10 @@ mod imp {
     /// Wait (laggy page) until `ok` holds on a fresh read, up to `secs`.
     fn wait_for(ua: &IUIAutomation, root: &IUIAutomationElement, secs: u64, ok: impl Fn(&[Node]) -> bool) -> bool {
         for _ in 0..secs * 2 {
+            // 7 Dec (Tsa: "pressing Esc didn't immediately make the app stop"): no waiting on.
+            if lockout::stopped() {
+                return false;
+            }
             if ok(&scan(ua, root)) {
                 return true;
             }
@@ -1687,66 +1713,63 @@ mod imp {
         if gone { Ok(()) } else { Err("pressed its ✕ but the row stayed".into()) }
     }
 
-    /// Row `r`'s client profile: keyboard in its box, type, pick from the list, check.
-    /// 7 Dec (All Omega's rebuild set Tsawind2 to "12", Tsawind3 to "13"…): typing "2" lists every
-    /// profile with a 2 in it, "12" first, and the box shows the typed text until the pick is
-    /// committed. So: Down × k + Enter, Esc, then read; only the exact name counts, else k + 1.
-    fn kb_profile(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, profile: &str) -> Result<(), String> {
+    /// Row `r`'s client profile. 7 Dec (Tsa: "we know the entire Client profile list … logically
+    /// know how many times to hit the down arrow"): the list is the profile folders in
+    /// `launcher_order`, so the box gets the keyboard (its list opens), Down × (place + 1), Enter,
+    /// Tab away (that commits it), then the box is read. If it shows another profile, the miss
+    /// says how far off the count was: the next try corrects it (from where the list starts, or
+    /// from the profile now picked). Only the exact name counts; three tries at most.
+    fn kb_profile(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, profile: &str, profiles: &[String]) -> Result<(), String> {
+        let place = |name: &str| profiles.iter().position(|p| p.trim().eq_ignore_ascii_case(name.trim()));
+        let want = place(profile).ok_or(format!("there's no client profile \"{profile}\" on this PC: stopped"))? as i64;
         let shows = |nodes: &[Node]| row_text(nodes, group, r).map(|t| t.2).unwrap_or_default();
         let exact = |s: &str| s.trim().eq_ignore_ascii_case(profile.trim());
-        // The list's options under the box that hold the typed text (Tsa: "18, 28, 8", then
-        // "Start typing to create a profile", which must never be picked).
-        let options = |nodes: &[Node], b: (i32, i32, i32, i32)| -> usize {
-            nodes
-                .iter()
-                .filter(|n| n.kind == UIA_ListItemControlTypeId.0 && n.name.to_lowercase().contains(&profile.trim().to_lowercase()) && !n.name.to_lowercase().contains("create"))
-                .filter_map(|n| rect_of(&n.el))
-                .filter(|r| r.1 >= b.3 - 4 && r.1 < b.3 + 700 && r.0 < b.2 && r.2 > b.0)
-                .count()
-        };
-        let mut most = 12;
-        for k in 1..=12 {
-            if k > most {
-                break;
+        // Moves to try, Down positive / Up negative.
+        let mut moves: i64 = want + 1;
+        let mut tried: Vec<i64> = Vec::new();
+        for attempt in 0..3 {
+            if lockout::stopped() {
+                return Err("Stopped: you pressed Esc.".into());
+            }
+            if attempt > 0 {
+                // Back from the profile's ✕ into its box (its list opens), as by hand.
+                key_ok(keys::tab(hwnd, true))?;
+                std::thread::sleep(Duration::from_millis(500));
             }
             let nodes = scan(ua, root);
             let p = row_nodes(&nodes, group).get(r).and_then(|x| x.2).ok_or("no Client profile box on the row")?;
             if !is_focused(ua, &nodes[p].el) && !focus_on(ua, &nodes[p].el) {
-                return Err("couldn't put the keyboard in the Client profile box: nothing typed".into());
+                return Err("couldn't put the keyboard in the Client profile box: nothing picked".into());
             }
-            key_ok(keys::clear(hwnd))?;
-            std::thread::sleep(Duration::from_millis(300));
-            key_ok(keys::type_slow(hwnd, profile, 70))?;
-            std::thread::sleep(Duration::from_millis(1500));
-            if let Some(b) = rect_of(&nodes[p].el) {
-                let n = options(&scan(ua, root), b);
-                if n > 0 {
-                    most = n;
-                }
+            std::thread::sleep(Duration::from_millis(900));
+            for _ in 0..moves.unsigned_abs() {
+                key_ok(if moves > 0 { keys::down(hwnd) } else { keys::up(hwnd) })?;
+                std::thread::sleep(Duration::from_millis(220));
             }
-            if k > most {
-                let _ = keys::escape(hwnd);
-                break;
-            }
-            for _ in 0..k {
-                key_ok(keys::down(hwnd))?;
-                std::thread::sleep(Duration::from_millis(350));
-            }
+            std::thread::sleep(Duration::from_millis(400));
             key_ok(keys::enter(hwnd))?;
-            std::thread::sleep(Duration::from_millis(600));
-            let _ = keys::escape(hwnd);
+            std::thread::sleep(Duration::from_millis(700));
+            // Tab away: the pick is only kept once the box lets go of the keyboard.
+            key_ok(keys::tab(hwnd, false))?;
             std::thread::sleep(Duration::from_millis(900));
             let now = shows(&scan(ua, root));
-            // Past the profiles that hold the text (a wrap, or the "create" line): stop.
-            if !now.is_empty() && !now.to_lowercase().contains(&profile.trim().to_lowercase()) && k > 1 {
-                return Err(format!("the list's options ran out before \"{profile}\" (the box shows \"{now}\"): stopped"));
-            }
+            log::info!("launcher: {group} row {}: {} key(s) → profile \"{now}\" (wanted \"{profile}\")", r + 1, moves);
             if exact(&now) {
-                // Read once more a moment later: it has to stay.
-                std::thread::sleep(Duration::from_millis(600));
-                if exact(&shows(&scan(ua, root))) {
-                    return Ok(());
-                }
+                return Ok(());
+            }
+            tried.push(moves);
+            let Some(got) = place(&now) else {
+                return Err(format!("the box shows \"{now}\" instead of \"{profile}\": stopped"));
+            };
+            let got = got as i64;
+            // Try 2: the list opens on the profile now picked, so move from there. Try 3: it
+            // opens at the top, the count off by however far this miss was.
+            moves = if attempt == 0 { want - got } else { tried[0] + (want - got) };
+            if moves == 0 || tried.contains(&moves) {
+                moves = tried[0] + (want - got);
+            }
+            if moves == 0 {
+                break;
             }
         }
         let now = shows(&scan(ua, root));
@@ -1758,7 +1781,7 @@ mod imp {
     /// the typed name in the empty one (Ctrl+A, Backspace, Esc) → Shift+Tab ×3 to the new row's
     /// Character (its list opens): type, Down, Enter → Tab ×2 to its Client profile: type,
     /// Down, Enter. Each step is read back; anything unexpected stops it.
-    fn kb_add_row(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, w: &Row) -> Result<(), String> {
+    fn kb_add_row(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, w: &Row, profiles: &[String]) -> Result<(), String> {
         let (account, character, profile) = w;
         // The previous row's new empty row can take a moment to appear (laggy page).
         wait_for(ua, root, 8, |n| row_nodes(n, group).len() == r + 1);
@@ -1819,14 +1842,18 @@ mod imp {
             }
         }
         if !profile.is_empty() {
-            kb_profile(hwnd, ua, root, group, r, profile)?;
+            kb_profile(hwnd, ua, root, group, r, profile, profiles)?;
         }
         let _ = keys::escape(hwnd);
         std::thread::sleep(Duration::from_millis(800));
         Ok(())
     }
 
-    pub fn sync_group(group: &str, wanted: &[Row], rebuild: bool, ignore_order: bool, force: bool) -> Result<(String, Vec<Row>), String> {
+    pub fn esc_pressed() -> bool {
+        lockout::stopped()
+    }
+
+    pub fn sync_group(group: &str, wanted: &[Row], rebuild: bool, ignore_order: bool, force: bool, profiles: &[String]) -> Result<(String, Vec<Row>), String> {
         let (hwnd, ua, root) = connect()?;
         if !open_manage(&ua, &root) {
             return Err("Couldn't open the launcher's Manage launch groups screen (open an account's row in the launcher first).".into());
@@ -1927,14 +1954,14 @@ mod imp {
         }
         for (r, w) in wanted.iter().enumerate().take(keep) {
             if !w.2.is_empty() && !have[r].2.trim().eq_ignore_ascii_case(w.2.trim()) {
-                if let Err(e) = kb_profile(hwnd, &ua, &root, group, r, &w.2) {
+                if let Err(e) = kb_profile(hwnd, &ua, &root, group, r, &w.2, profiles) {
                     return Err(fail(format!("{} profile {}: {e}", label(w), w.2), &done));
                 }
                 done.push(format!("{} on profile {}", label(w), w.2));
             }
         }
         for (r, w) in wanted.iter().enumerate().skip(keep) {
-            if let Err(e) = kb_add_row(hwnd, &ua, &root, group, r, w) {
+            if let Err(e) = kb_add_row(hwnd, &ua, &root, group, r, w, profiles) {
                 return Err(fail(format!("adding {}: {e}", label(w)), &done));
             }
             log::info!("launcher: {group} + {} / {}", label(w), w.2);
@@ -2173,7 +2200,10 @@ mod imp {
     pub fn read_group(_group: &str) -> Result<Option<Vec<(String, String, String)>>, String> {
         Err("Only on Windows.".into())
     }
-    pub fn sync_group(_group: &str, _wanted: &[(String, String, String)], _rebuild: bool, _ignore_order: bool, _force: bool) -> Result<(String, Vec<(String, String, String)>), String> {
+    pub fn esc_pressed() -> bool {
+        false
+    }
+    pub fn sync_group(_group: &str, _wanted: &[(String, String, String)], _rebuild: bool, _ignore_order: bool, _force: bool, _profiles: &[String]) -> Result<(String, Vec<(String, String, String)>), String> {
         Err("Only on Windows.".into())
     }
     pub fn delete_group(_group: &str) -> Result<String, String> {
@@ -2190,6 +2220,18 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::same_group;
+
+    #[test]
+    fn the_profile_list_is_in_the_launchers_order() {
+        let mut names: Vec<String> = (1..=33).map(|n| n.to_string()).collect();
+        names.extend(["tsawind", "PI2", "Alphas", "Default", "DailyLogin", "Test01", "PI1", "Scan", "Standard", "RollFleet", "PI3"].map(String::from));
+        let list = super::launcher_order(&names);
+        // Tsa: from the top, 32 Downs picked "8"; Down once "1", twice "10", three times "11".
+        assert_eq!(list.iter().position(|p| p == "8"), Some(31));
+        assert_eq!(&list[..3], ["1", "10", "11"]);
+        assert_eq!(&list[list.len() - 5..], ["RollFleet", "Scan", "Standard", "Test01", "tsawind"]);
+        assert_eq!(list.iter().position(|p| p == "Default"), Some(35));
+    }
 
     #[test]
     fn account_rows_match_open_or_closed() {

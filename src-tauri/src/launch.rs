@@ -567,7 +567,13 @@ pub async fn launcher_group_update(app: AppHandle, group: String, rebuild: Optio
     let (wanted, _) = wanted_rows(&app, &group)?;
     let name = group.trim().to_string();
     let (rebuild, ignore_order, force) = (rebuild.unwrap_or(false), ignore_order.unwrap_or(false), force.unwrap_or(false));
-    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted, rebuild || force, ignore_order, force)).await.map_err(|e| e.to_string())?.inspect_err(|e| log::warn!("launcher update of {group}: {e}"))?;
+    let profiles = profile_folders();
+    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted, rebuild || force, ignore_order, force, &profiles))
+        .await
+        .map_err(|e| e.to_string())?
+        // 7 Dec: whatever stopped it after Esc, say Esc (the page stops "Update all" on it).
+        .map_err(|e| if crate::launchergroup::esc_pressed() && !e.contains("you pressed Esc") { format!("{e} (Stopped: you pressed Esc.)") } else { e })
+        .inspect_err(|e| log::warn!("launcher update of {group}: {e}"))?;
     remember_launcher_group(&app, &group, Some(&rows));
     Ok(said)
 }
@@ -605,6 +611,14 @@ pub async fn launcher_group_rename(app: AppHandle, from: String, to: String) -> 
         remember_launcher_group(&app, &to, Some(&rows));
     }
     Ok(said)
+}
+
+/// 7 Dec: this PC's client profiles (EVE's settings_* folders), the launcher's profile list.
+fn profile_folders() -> Vec<String> {
+    let Ok(root) = crate::profiles::root() else { return Vec::new() };
+    std::fs::read_dir(root)
+        .map(|dirs| dirs.flatten().filter(|d| d.path().is_dir()).filter_map(|d| crate::profiles::profile_of(&d.file_name().to_string_lossy()).map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 /// 7 Dec: whether this PC keeps a SeAT group in the EVE launcher (its switch; else own groups
