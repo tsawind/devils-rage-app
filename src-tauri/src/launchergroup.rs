@@ -1565,7 +1565,18 @@ mod imp {
         let nodes = scan(ua, root);
         let (pencil, _) = header_buttons(&nodes, from).ok_or(format!("couldn't find \"{from}\"'s rename button"))?;
         if !focus_on(ua, &nodes[pencil].el) {
-            return Err("couldn't put the keyboard on its rename button: nothing typed".into());
+            // 7 Dec: the pencil wouldn't take the keyboard: the group's header, then Tab.
+            let (header, _) = group_range(&nodes, from).ok_or("lost the group")?;
+            if !focus_on(ua, &nodes[header].el) {
+                return Err("couldn't put the keyboard on its rename button: nothing typed".into());
+            }
+            key_ok(keys::tab(hwnd, false))?;
+            std::thread::sleep(Duration::from_millis(400));
+            let on_pencil = focused(ua).and_then(|f| rect_of(&f)).zip(rect_of(&nodes[pencil].el)).is_some_and(|(f, p)| f == p);
+            if !on_pencil {
+                let _ = keys::escape(hwnd);
+                return Err("Tab didn't land on its rename button: nothing typed".into());
+            }
         }
         key_ok(keys::enter(hwnd))?;
         std::thread::sleep(Duration::from_millis(600));
@@ -1676,22 +1687,41 @@ mod imp {
         if gone { Ok(()) } else { Err("pressed its ✕ but the row stayed".into()) }
     }
 
-    /// Row `r`'s client profile: keyboard in its box, type, first match, check.
+    /// Row `r`'s client profile: keyboard in its box, type, pick from the list, check.
+    /// 7 Dec (All Omega's rebuild set Tsawind2 to "12", Tsawind3 to "13"…): typing "2" lists every
+    /// profile with a 2 in it, "12" first, and the box shows the typed text until the pick is
+    /// committed. So: Down × k + Enter, Esc, then read; only the exact name counts, else k + 1.
     fn kb_profile(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, profile: &str) -> Result<(), String> {
-        let nodes = scan(ua, root);
-        let p = row_nodes(&nodes, group).get(r).and_then(|x| x.2).ok_or("no Client profile box on the row")?;
-        if !is_focused(ua, &nodes[p].el) && !focus_on(ua, &nodes[p].el) {
-            return Err("couldn't put the keyboard in the Client profile box: nothing typed".into());
+        let shows = |nodes: &[Node]| row_text(nodes, group, r).map(|t| t.2).unwrap_or_default();
+        let exact = |s: &str| s.trim().eq_ignore_ascii_case(profile.trim());
+        for k in 1..=12 {
+            let nodes = scan(ua, root);
+            let p = row_nodes(&nodes, group).get(r).and_then(|x| x.2).ok_or("no Client profile box on the row")?;
+            if !is_focused(ua, &nodes[p].el) && !focus_on(ua, &nodes[p].el) {
+                return Err("couldn't put the keyboard in the Client profile box: nothing typed".into());
+            }
+            key_ok(keys::clear(hwnd))?;
+            std::thread::sleep(Duration::from_millis(300));
+            key_ok(keys::type_slow(hwnd, profile, 70))?;
+            std::thread::sleep(Duration::from_millis(1500));
+            for _ in 0..k {
+                key_ok(keys::down(hwnd))?;
+                std::thread::sleep(Duration::from_millis(350));
+            }
+            key_ok(keys::enter(hwnd))?;
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = keys::escape(hwnd);
+            std::thread::sleep(Duration::from_millis(900));
+            if exact(&shows(&scan(ua, root))) {
+                // Read once more a moment later: it has to stay.
+                std::thread::sleep(Duration::from_millis(600));
+                if exact(&shows(&scan(ua, root))) {
+                    return Ok(());
+                }
+            }
         }
-        kb_choose(hwnd, profile)?;
-        let set = wait_for(ua, root, 8, |n| row_text(n, group, r).is_some_and(|t| t.2.trim().eq_ignore_ascii_case(profile.trim())));
-        let _ = keys::escape(hwnd);
-        std::thread::sleep(Duration::from_millis(400));
-        if set {
-            return Ok(());
-        }
-        let shows = row_text(&scan(ua, root), group, r).map(|t| t.2).unwrap_or_default();
-        Err(format!("the box shows \"{shows}\" instead of \"{profile}\": stopped"))
+        let now = shows(&scan(ua, root));
+        Err(format!("the box shows \"{now}\" instead of \"{profile}\": stopped"))
     }
 
     /// Add row `r` at the bottom, the way Tsa does it by hand (dev.357, tried on PI 1):
