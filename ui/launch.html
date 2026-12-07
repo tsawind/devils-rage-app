@@ -237,7 +237,7 @@
       const move = (by) => { const t = stacks[i]; stacks[i] = stacks[i + by]; stacks[i + by] = t; saveStacks(); };
       up.addEventListener("click", () => move(-1)); down.addEventListener("click", () => move(1));
       const del = el("button", "del", "Delete");
-      del.addEventListener("click", () => { if (confirm("Delete the stack “" + d.name + "”? Its launch groups and characters stay as they are.")) { stacks.splice(i, 1); saveStacks(); } });
+      armed(del, "Click again to delete", async () => { stacks.splice(i, 1); saveStacks(); });
       top.append(color, name, next, prev, up, down, del);
 
       const opts = el("div", "add");
@@ -295,10 +295,33 @@
     return chip;
   }
 
+  // 7 Dec (Tsa: Delete did nothing: the page's pop-up questions don't show here): a button that
+  // needs a second click within 4 s, like a client's ✕.
+  function armed(btn, sure, action) {
+    let timer = null;
+    const label = btn.textContent;
+    btn.addEventListener("click", async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (!btn.dataset.armed) {
+        btn.dataset.armed = "1"; btn.textContent = sure; btn.classList.add("red");
+        timer = setTimeout(() => { delete btn.dataset.armed; btn.textContent = label; }, 4000);
+        return;
+      }
+      clearTimeout(timer); delete btn.dataset.armed; btn.textContent = label;
+      await action();
+    });
+  }
+
   // ---- Launch groups ---------------------------------------------------------------------------
+  const launchOk = new Map();
   async function launchNamed(name) {
     const away = await invoke("launch_group_in_space", { group: name }).catch(() => []);
-    if (away.length && !confirm("In space (SeAT's last ESI location):\n" + away.map(([n, s]) => "• " + n + (s ? " in " + s : "")).join("\n") + "\n\nLaunch anyway?")) return;
+    if (away.length && !(launchOk.get(name) > Date.now())) {
+      launchOk.set(name, Date.now() + 8000);
+      status("In space (SeAT's last ESI location): " + away.map(([n, s]) => n + (s ? " in " + s : "")).join(", ") + ". Press Launch again within 8 s to launch anyway.");
+      return;
+    }
+    launchOk.delete(name);
     status("Starting " + name + " in the EVE launcher…");
     try { status(await invoke("launch_group", { group: name })); } catch (e) { status(String(e)); }
   }
@@ -587,8 +610,7 @@
       const checkBtn = el("button", "btn red small", "🔍 Check launcher");
       const fix = el("button", "btn red small", "⟳ Update launcher"); fix.hidden = !(st && st.fix);
       checkBtn.addEventListener("click", async () => { said.textContent = "Looking in the launcher…"; await checkGroup(g.name); render(); });
-      fix.addEventListener("click", async () => {
-        if (!confirm("Change “" + g.name + "” in the EVE launcher to match?\n\n" + said.textContent + "\n\nHands off the launcher while it types.")) return;
+      armed(fix, "Click again: hands off the launcher", async () => {
         said.textContent = "Typing into the launcher… hands off for a minute.";
         await updateGroup(g.name); render();
       });
@@ -596,19 +618,32 @@
       openL.addEventListener("click", async () => { try { await invoke("open_launcher"); status("Launcher opened."); } catch (e) { status(String(e)); document.getElementById("pathWarn").hidden = false; } });
       // 7 Dec: rename or delete the group (in Your accounts; the EVE launcher follows by Check / the list on top).
       const ren = el("button", "btn small", "✎ Rename");
-      ren.addEventListener("click", async () => {
-        const to = (prompt("New name for “" + g.name + "”:", g.name) || "").trim();
-        if (!to || to === g.name) return;
+      const doRename = async (to) => {
+        if (document.activeElement) document.activeElement.blur();
+        to = (to || "").trim();
+        if (!to || to === g.name) { render(); return; }
         try {
           status(await invoke("seat_group_edit", { id: g.id, action: "rename", name: to }));
           const o = readList("groupOrder").map(n => n === g.name ? to : n); writeList("groupOrder", o); invoke("save_group_order", { names: o }).catch(() => {});
           clearPending(g.name); markPending(to);
         } catch (e) { status("Couldn't rename: " + e); }
         seat = await invoke("seat_launch_groups").catch(() => seat); render();
+      };
+      // The group's name turns into a text box: Enter or Save renames, Esc leaves it.
+      ren.addEventListener("click", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const nameEl = sum.querySelector(".sum-name");
+        const box = el("input"); box.value = g.name; box.maxLength = 40; box.style.cssText = "font-size:15px;font-weight:600;width:220px";
+        const ok = el("button", "btn small red", "Save");
+        box.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+        box.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") { ev.preventDefault(); doRename(box.value); } if (ev.key === "Escape") { box.blur(); render(); } });
+        ok.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); doRename(box.value); });
+        nameEl.replaceWith(box); box.after(ok);
+        box.focus(); box.select();
       });
       const delG = el("button", "btn small", "🗑 Delete");
-      delG.addEventListener("click", async () => {
-        if (!confirm("Delete the launch group “" + g.name + "” from Your accounts?\n\nIts characters and accounts stay as they are. The EVE launcher keeps its copy until you delete it there (it shows in the list at the top).")) return;
+      delG.title = "Deletes the group from Your accounts (click twice). Its characters and accounts stay; the EVE launcher keeps its copy until it's deleted there (listed at the top).";
+      armed(delG, "Click again to delete", async () => {
         try { status(await invoke("seat_group_edit", { id: g.id, action: "delete" })); clearPending(g.name); }
         catch (e) { status("Couldn't delete: " + e); }
         seat = await invoke("seat_launch_groups").catch(() => seat); render();
@@ -691,7 +726,14 @@
   });
   document.getElementById("updateAll").addEventListener("click", async () => {
     const names = seat.groups.map(x => x.group.name).filter(n => (checkState.get(n) || {}).fix);
-    if (!names.length || !confirm("Update these groups in the EVE launcher?\n\n" + names.join("\n") + "\n\nHands off the launcher while it types (about a minute each).")) return;
+    const btn = document.getElementById("updateAll");
+    if (!names.length) return;
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = "1"; btn.textContent = "Click again: update " + names.length + " group(s), hands off the launcher";
+      setTimeout(() => { delete btn.dataset.armed; btn.textContent = "⟳ Update launcher (all that differ)"; }, 5000);
+      return;
+    }
+    delete btn.dataset.armed; btn.textContent = "⟳ Update launcher (all that differ)";
     const lines = [];
     for (const n of names) {
       allResult.textContent = lines.join("\n") + (lines.length ? "\n" : "") + "Updating " + n + "… hands off the launcher.";
