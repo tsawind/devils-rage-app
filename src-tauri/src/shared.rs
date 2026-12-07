@@ -108,7 +108,7 @@ pub fn copy_app_settings_once(app: &AppHandle) {
 
 /// The app's files Peepshow follows, with when each last changed (to notice edits).
 pub fn followed_stamps(app: &AppHandle) -> Vec<Option<std::time::SystemTime>> {
-    ["seat-groups.json", "seat-group-prefs.json", "launch-groups.json", "stack-order.json", "stacks.json", "login-keys.json", "group-order.json", "square-order.json", "square-hide.json", "incognito.json", "pc-accounts.json", "pc-account-info.json", "client-keys.json"]
+    ["seat-groups.json", "seat-group-prefs.json", "launch-groups.json", "stack-order.json", "stacks.json", "login-keys.json", "group-order.json", "square-order.json", "square-hide.json", "square-show.json", "incognito.json", "pc-accounts.json", "pc-account-info.json", "client-keys.json"]
         .iter()
         .map(|name| app_config(app, name).and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()))
         .collect()

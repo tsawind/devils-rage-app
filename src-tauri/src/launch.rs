@@ -1805,12 +1805,27 @@ pub fn save_stack_order(app: AppHandle, ids: Vec<String>) -> Result<(), String> 
     Ok(())
 }
 
-/// Where this character stands in each stack, for its preview's squares: "on" (cycled), "off"
-/// (in the stack, switched off: dead, flying something else), "out" (not in it).
-pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
-    let hidden_squares: Vec<String> = load_stacks(app).into_iter().filter(|d| d.off_previews).map(|d| d.id).collect();
-    // 7 Dec (Tsa): this character's own order of the squares, for the profile it's running.
-    let profile = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).and_then(|(_, h)| crate::startline::known_profile_of_window(h).flatten()).unwrap_or_default();
+/// The settings profile a character's open client is running ("" when not open or unknown).
+fn running_profile(name: &str) -> String {
+    crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).and_then(|(_, h)| crate::startline::known_profile_of_window(h).flatten()).unwrap_or_default()
+}
+
+/// 7 Dec (Tsa: Luigi showed all 3 squares: "shouldn't they all be turned off by default?"):
+/// squares a character shows although none of its launch groups joined that stack, from its
+/// preview's right-click menu. "name|profile" -> stack ids.
+fn square_shows(app: &AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
+    config_file(app, "square-show.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Every stack for this character's preview, in its square order, with its state ("on" cycled,
+/// "off" switched off in it, "out" not in it) and whether its square shows. A square shows when
+/// one of the character's launch groups joined that stack or it's in the stack now, unless
+/// removed for it (right-click on the page, or its preview's menu); others only when added
+/// from its preview's menu. Stacks with "Square on the previews" off never show.
+fn squares_of(app: &AppHandle, name: &str) -> Vec<(serde_json::Value, bool)> {
+    let defs = load_stacks(app);
+    let hidden_squares: Vec<String> = defs.iter().filter(|d| d.off_previews).map(|d| d.id.clone()).collect();
+    let profile = running_profile(name);
     let groups = all_groups(app);
     let mut mine = square_order_of(app, name, &profile);
     if mine.is_empty() {
@@ -1821,16 +1836,18 @@ pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
         its.sort_by_key(|g| page.iter().position(|o| *o == g.name || *o == g.id).unwrap_or(usize::MAX));
         mine = its.first().map(|g| g.stack_order.clone()).unwrap_or_default();
     }
-    let hides = square_hides(app);
-    let hidden_here: Vec<String> = hides.get(&format!("{name}|{profile}")).cloned().unwrap_or_default();
+    let key = format!("{name}|{profile}");
+    let hidden_here: Vec<String> = square_hides(app).get(&key).cloned().unwrap_or_default();
+    let shown_here: Vec<String> = square_shows(app).get(&key).cloned().unwrap_or_default();
+    // Stacks its launch groups joined (the groups it's in with the profile it's running).
+    let its_groups: Vec<&str> = groups.iter().filter(|g| g.members.iter().any(|m| m == name) && !g.hidden.iter().any(|h| h == name)).map(|g| g.id.as_str()).collect();
     let mut stacks: Vec<(usize, Group)> = stack_groups_from(app, &groups).into_iter().enumerate().collect();
     if !mine.is_empty() {
         stacks.sort_by_key(|(i, g)| (mine.iter().position(|id| *id == g.id).unwrap_or(usize::MAX), *i));
     }
     stacks
         .iter()
-        .map(|(i, g)| (*i, g))
-        .filter(|(_, g)| !hidden_squares.contains(&g.id) && !hidden_here.contains(&g.id))
+        .filter(|(_, g)| !hidden_squares.contains(&g.id))
         .map(|(i, g)| {
             let state = if !g.members.iter().any(|m| m == name) || g.hidden.iter().any(|h| h == name) {
                 "out"
@@ -1839,15 +1856,60 @@ pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
             } else {
                 "on"
             };
-            serde_json::json!({
+            let natural = state != "out" || defs.iter().any(|d| d.id == g.id && d.groups.iter().any(|gid| its_groups.contains(&gid.as_str())));
+            let shown = shown_here.contains(&g.id) || (natural && !hidden_here.contains(&g.id));
+            let square = serde_json::json!({
                 "id": g.id,
                 "name": g.name,
                 "color": g.color.clone().unwrap_or_else(|| STACK_COLORS[i % STACK_COLORS.len()].to_string()),
                 "remember": g.remember_windows,
                 "state": state,
-            })
+                "shown": shown,
+            });
+            (square, shown)
         })
         .collect()
+}
+
+/// Where this character stands in each stack whose square shows on its preview.
+pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
+    squares_of(app, name).into_iter().filter(|(_, shown)| *shown).map(|(s, _)| s).collect()
+}
+
+/// Every stack's square for a preview's right-click menu, shown or not.
+#[tauri::command]
+pub fn preview_squares(app: AppHandle, name: String) -> Vec<serde_json::Value> {
+    if crate::clipboard::is_login_label(&name) {
+        return Vec::new();
+    }
+    squares_of(&app, &name).into_iter().map(|(s, _)| s).collect()
+}
+
+/// Show or remove one stack's square on a character's preview (for the profile it's running).
+#[tauri::command]
+pub fn set_square_shown(app: AppHandle, name: String, id: String, shown: bool) -> Result<(), String> {
+    let key = format!("{name}|{}", running_profile(&name));
+    let mut hides = square_hides(&app);
+    let mut shows = square_shows(&app);
+    let mut h: Vec<String> = hides.remove(&key).unwrap_or_default();
+    let mut s: Vec<String> = shows.remove(&key).unwrap_or_default();
+    h.retain(|x| *x != id);
+    s.retain(|x| *x != id);
+    if shown {
+        s.push(id);
+    } else {
+        h.push(id);
+    }
+    if !h.is_empty() {
+        hides.insert(key.clone(), h.into_iter().take(30).collect());
+    }
+    if !s.is_empty() {
+        shows.insert(key, s.into_iter().take(30).collect());
+    }
+    write_json(config_file(&app, "square-hide.json").ok_or("no config folder")?, &hides)?;
+    write_json(config_file(&app, "square-show.json").ok_or("no config folder")?, &shows)?;
+    crate::previews::refresh_modes(&app);
+    Ok(())
 }
 
 /// Patch 116: a preview's square for one stack. On: the character joins it (switched back on,

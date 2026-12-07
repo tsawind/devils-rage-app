@@ -34,6 +34,7 @@
 <div id="box">
   <div class="head"><b id="title">…</b><span class="chip main" id="edit">Arrange</span></div>
   <div class="row"><label class="tick"><input type="checkbox" id="shown"> Shown</label><label class="tick" title="Clicks go straight through to the game; switch with the pedal / hotkeys"><input type="checkbox" id="through"> Click-through</label></div>
+  <div class="row" id="sqRow" hidden><span class="lab" title="Its stack squares (top right of the preview)">Squares</span><span id="sqs" style="display:flex;gap:5px;flex-wrap:wrap"></span></div>
   <div class="row"><span class="lab">Opacity</span><input type="range" id="opacity" min="20" max="100" step="5"></div>
   <div class="row"><span class="lab">Size</span>
     <span class="chip" data-act="size-xs" title="A sixteenth of the monitor's width">XS</span>
@@ -103,6 +104,25 @@
       mons.append(c);
     }
     $("monRow").hidden = st.monitors < 2 && !st.canUndo;
+    // 7 Dec (Tsa: "opt in and out from the right-click window"): which stack squares this
+    // character's preview shows (its launch groups' stacks by default), for the profile it runs.
+    const squares = await invoke("preview_squares", { name: st.name }).catch(() => []);
+    const sqs = $("sqs"); sqs.innerHTML = "";
+    for (const q of squares) {
+      const c = document.createElement("span");
+      c.className = "chip";
+      c.textContent = q.name;
+      c.style.borderColor = q.color;
+      if (q.shown) { c.style.background = q.color + "33"; c.style.color = "#fff"; } else { c.style.opacity = ".55"; }
+      c.title = q.shown ? `Shown on this preview. Click to remove the ${q.name} square (this character, on the profile it's running).` : `Not shown. Click to add the ${q.name} square to this preview.`;
+      c.addEventListener("click", async () => {
+        try { await invoke("set_square_shown", { name: st.name, id: q.id, shown: !q.shown }); }
+        catch (e) { say(String(e), true); }
+        load();
+      });
+      sqs.append(c);
+    }
+    $("sqRow").hidden = !squares.length;
     fit();
   }
   window.__menuFor = () => { say(""); load(); };
