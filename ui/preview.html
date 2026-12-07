@@ -211,7 +211,7 @@
       const sq = document.createElement("div");
       sq.className = "sq " + st.state;
       sq.style.setProperty("--c", st.color);
-      sq.title = st.name + (st.state === "on" ? ": on its pedal. Click to take this client out." : st.state === "off" ? ": taken out. Click to move it back here (out of its other stack)." : ": not in it. Click to put it back in (when one of its launch groups is in this stack).")
+      sq.title = st.name + (st.state === "on" ? ": on its pedal. Click to take this client out." : st.state === "off" ? ": taken out. Click to move it back here (out of its other stack)." : ": not in it. Click to put this client on top of this stack (its window moves there, out of any other stack).")
         + (st.remember ? " (its EVE window moves with it)" : "");
       sq.addEventListener("mousedown", (e) => e.stopPropagation());
       sq.addEventListener("click", (e) => {

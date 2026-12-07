@@ -452,7 +452,20 @@ fn stack_move(layout: &mut ClientLayout, name: &str, stack: &str, joined: bool, 
             }
         }
         layout.in_stack.insert(name.to_string(), stack.to_string());
-        layout.stacks.get(stack).and_then(|s| s.get(name)).copied()
+        // 7 Dec (Tsa: red moves Tsawind onto the DPS stack): no spot of its own in this stack yet:
+        // where the stack's other clients sit (the spot most of them share).
+        layout.stacks.get(stack).and_then(|s| s.get(name)).copied().or_else(|| {
+            let spots = layout.stacks.get(stack)?;
+            let mut counts: Vec<(Spot, usize)> = Vec::new();
+            for (other, spot) in spots.iter().filter(|(n, _)| n.as_str() != name) {
+                let _ = other;
+                match counts.iter_mut().find(|(s, _)| s.x == spot.x && s.y == spot.y && s.w == spot.w && s.h == spot.h) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((*spot, 1)),
+                }
+            }
+            counts.into_iter().max_by_key(|(_, n)| *n).map(|(s, _)| s)
+        })
     } else {
         if current.as_deref() != Some(stack) {
             return None;

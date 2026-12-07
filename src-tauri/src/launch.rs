@@ -1677,21 +1677,20 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
     let d = stacks.iter_mut().find(|d| d.id == group_id).ok_or("That stack is gone")?;
     d.skipped.retain(|s| s != name);
     if on {
+        // 7 Dec (Tsa: "when I check the red square, Tsawind moves to the bottom left, on top of the
+        // stack of DPS"): it joins (straight, when no launch group put it there) and leads the
+        // cycle; its window moves to the stack's spot and comes to the front.
         d.hidden.retain(|s| s != name);
-        if !group.members.iter().any(|m| m == name) {
-            // 7 Dec: not in it: picked for this stack in its highest launch group that's in it.
-            let order = load_group_order(app);
-            let mut its: Vec<Group> = all_groups(app).into_iter().filter(|g| d.groups.contains(&g.id) && g.members.iter().any(|m| m == name)).collect();
-            its.sort_by_key(|g| order.iter().position(|o| *o == g.name || *o == g.id).unwrap_or(usize::MAX));
-            let seat_id = its.first().and_then(|g| g.id.strip_prefix("seat-")).and_then(|g| g.parse::<u64>().ok());
-            if let Some(gid) = seat_id {
-                let mut prefs = seat_group_prefs(app, gid);
-                prefs.stack_pick.insert(name.to_string(), group_id.to_string());
-                save_seat_group_prefs(app.clone(), gid, prefs)?;
-            } else {
-                return Err(format!("{name} isn't in a launch group of {}: add one of its groups to the stack on the Launch groups page", group.name));
-            }
+        if !group.members.iter().any(|m| m == name) && !d.members.iter().any(|m| m == name) {
+            d.members.push(name.to_string());
         }
+        d.order.retain(|o| o != name);
+        let mut order = vec![name.to_string()];
+        order.extend(group.members.iter().filter(|m| *m != name).cloned());
+        d.order = order;
+    } else if d.members.iter().any(|m| m == name) {
+        // Joined from its preview: unticking takes it out again (its window goes home).
+        d.members.retain(|m| m != name);
     } else {
         d.skipped.push(name.to_string());
     }
@@ -1716,6 +1715,8 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
                 log::warn!("stacks: couldn't take {name} out of {other}: {err}");
             }
         }
+        // On top of the stack: in front, so the pedal goes on from it.
+        crate::clientkeys::bring(app, name);
     }
     Ok(())
 }
