@@ -395,9 +395,11 @@ fn wanted_rows(app: &AppHandle, group: &str) -> Result<(Vec<LauncherRow>, Vec<St
         }
     }
     let logins_off = prefs.skipped.iter().any(|s| s == crate::cycle::LOGIN_SCREENS);
-    for l in g.logins.iter().filter(|l| !logins_off && !labels.get(&l.account).is_some_and(|n| prefs.skipped.contains(n) || prefs.hidden.contains(n))) {
+    // 7 Dec: a login screen pill can be hidden or given its own profile ("login:<account>").
+    let login_key = |account: &str| format!("login:{account}");
+    for l in g.logins.iter().filter(|l| !logins_off && !prefs.hidden.contains(&login_key(&l.account)) && !labels.get(&l.account).is_some_and(|n| prefs.skipped.contains(n) || prefs.hidden.contains(n))) {
         match launcher_account_of(app, &seat, &survey, &l.account) {
-            Some((login, own)) => wanted.push((login, String::new(), profile_for(own))),
+            Some((login, own)) => wanted.push((login, String::new(), profile_of(&login_key(&l.account), own))),
             None => unknown.push(l.account.clone()),
         }
     }
@@ -1424,6 +1426,9 @@ pub struct StackDef {
     /// Cycle order; anyone not listed follows in launch order.
     #[serde(default)]
     pub order: Vec<String>,
+    /// 7 Dec (Tsa: remove squares from the previews): no square for this stack on the previews.
+    #[serde(default)]
+    pub off_previews: bool,
 }
 
 fn stacks_file(app: &AppHandle) -> Option<PathBuf> {
@@ -1506,6 +1511,7 @@ fn stack_from_group(g: &Group) -> StackDef {
         skipped: g.skipped.clone(),
         hidden: g.hidden.clone(),
         order: Vec::new(),
+        off_previews: false,
     }
 }
 
@@ -1646,9 +1652,11 @@ pub fn save_stack_order(app: AppHandle, ids: Vec<String>) -> Result<(), String> 
 /// Where this character stands in each stack, for its preview's squares: "on" (cycled), "off"
 /// (in the stack, switched off: dead, flying something else), "out" (not in it).
 pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
+    let hidden_squares: Vec<String> = load_stacks(app).into_iter().filter(|d| d.off_previews).map(|d| d.id).collect();
     stack_groups(app)
         .iter()
         .enumerate()
+        .filter(|(_, g)| !hidden_squares.contains(&g.id))
         .map(|(i, g)| {
             let state = if !g.members.iter().any(|m| m == name) || g.hidden.iter().any(|h| h == name) {
                 "out"

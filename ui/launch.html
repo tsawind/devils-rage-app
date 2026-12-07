@@ -117,6 +117,8 @@
     <button class="btn" id="editSeat">Edit in Your accounts</button>
     <span class="muted" id="seatWhen" style="font-size:12px;color:var(--muted)"></span>
   </div>
+  <div class="warn" id="pendingBox" hidden></div>
+  <div class="warn" id="extraBox" hidden></div>
   <pre class="result" id="allResult"></pre>
 
   <h2 class="sec">Stacks <span class="muted">pedal cycles, on this PC</span><span class="grow"></span><button class="btn small" id="addStack">+ New stack</button></h2>
@@ -169,6 +171,28 @@
   // Every character we know: Your accounts' and the clients open now.
   const allCharacters = () => [...new Set([...seat.accounts.flatMap(a => a.characters.map(c => c.name)), ...openClients])].sort((a, b) => a.localeCompare(b));
 
+  // ---- Changes the EVE launcher doesn't have yet (7 Dec) -----------------------------------------
+  function markPending(name) { const p = readList("launcherPending"); if (!p.includes(name)) writeList("launcherPending", [...p, name]); }
+  function clearPending(name) { writeList("launcherPending", readList("launcherPending").filter(n => n !== name)); }
+  function renderPending() {
+    const names = seat.groups.map(x => x.group.name);
+    const pending = readList("launcherPending").filter(n => names.includes(n));
+    const box = document.getElementById("pendingBox");
+    box.hidden = !pending.length;
+    box.innerHTML = "";
+    if (pending.length) {
+      box.append("Changed here since the last launcher check: " + pending.join(", ") + ". ");
+      const b = el("button", "btn small red", "🔍 Check launcher"); b.addEventListener("click", () => document.getElementById("checkAll").click());
+      box.append(b);
+    }
+    // Groups the EVE launcher has that aren't launch groups here (old ones).
+    const extra = launcherNames.filter(n => !names.some(x => x.toLowerCase() === n.toLowerCase()));
+    const ex = document.getElementById("extraBox");
+    ex.hidden = !extra.length;
+    ex.innerHTML = "";
+    if (extra.length) ex.append("In the EVE launcher but not here: " + extra.join(", ") + ". Delete them in the launcher (Manage launch groups → the group → Delete), or add them here in Your accounts.");
+  }
+
   // ---- Stacks --------------------------------------------------------------------------------
   async function saveStacks() {
     try { await invoke("stacks_save", { stacks: stacks.map(({ now, ...d }) => d) }); }
@@ -208,7 +232,11 @@
       const rb = el("input"); rb.type = "checkbox"; rb.checked = !!d.remember_windows;
       rb.addEventListener("change", () => { d.remember_windows = rb.checked; saveStacks(); });
       rl.append(rb, document.createTextNode(" Remember their window locations (a client's window moves to its spot in this stack)"));
-      opts.append(rl);
+      const sl = el("label"); sl.style.cssText = "font-size:13px;color:var(--muted);margin-left:14px";
+      const sb = el("input"); sb.type = "checkbox"; sb.checked = !d.off_previews;
+      sb.addEventListener("change", () => { d.off_previews = !sb.checked; saveStacks(); });
+      sl.append(sb, document.createTextNode(" Square on the previews (▲▼ sets their order: first = furthest right)"));
+      opts.append(rl, sl);
 
       const joined = el("div", "add");
       joined.append(el("span", "lbl", "Launch groups in it:"));
@@ -278,6 +306,7 @@
     const r = await invoke("launcher_group_check", { group: name }).catch(e => ({ error: String(e) }));
     const st = describeCheck(name, r);
     checkState.set(name, st);
+    if (st.text.startsWith("✓")) clearPending(name);
     return st;
   }
   async function updateGroup(name) {
@@ -338,73 +367,93 @@
       card.append(sum);
       const body = el("div", "body");
 
-      // Members: add / remove characters and accounts (your own groups; corp groups are set in Your accounts).
+      // Members (7 Dec): every group adds characters and login screens; each pill has its stack
+      // squares, hide, its own launcher profile, and drags to a new place in the order.
       const members = el("div", "members");
       if (!g.members.length && !(g.logins || []).length) members.append(el("span", "chip off", "Nobody in it yet"));
       const charIds = () => g.members.map(m => m.character_id).filter(Boolean);
       const loginIds = () => (g.logins || []).map(l => l.account_id).filter(Boolean);
       prefs.stack_pick = prefs.stack_pick || {};
+      prefs.member_profiles = prefs.member_profiles || {};
+      prefs.order = prefs.order || [];
       const myStacks = stacks.filter(x => (x.groups || []).includes(id));
-      // Where each character actually cycles now (a higher group can decide it).
       const cyclesIn = (n) => stacks.find(x => (x.now || []).includes(n));
-      g.members.forEach(m => {
-        const hidden = prefs.hidden.includes(m.name);
-        const chip = chipFor(m.name, false, null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, m.name); save(); render(); });
-        // 7 Dec (Tsa): a square per stack of this group: lit = this character cycles there.
-        // Click a square to pick that stack; click the lit one to keep it out of all of them.
-        if (myStacks.length) {
+      const named = (launcherProfiles || []).filter(p => !/^\d+$/.test(p) && p.toLowerCase() !== "default");
+      const changed = () => { markPending(g.name); save(); render(); };
+      // A profile picker for one pill: the group's profile, the account's own, or a named one.
+      const profilePick = (key, acctName) => {
+        const sel = el("select"); sel.style.cssText = "font-size:12px;padding:1px 4px;margin-left:6px;max-width:120px";
+        const acct = seat.accounts.find(a => a.nickname === acctName);
+        sel.append(new Option(prefs.launcher_profile ? "group's (" + prefs.launcher_profile + ")" : "account's own", ""));
+        if (acct && acct.profile && prefs.launcher_profile) sel.append(new Option("Profile " + acct.profile + " (own)", acct.profile));
+        named.filter(p => p !== prefs.launcher_profile).forEach(p => sel.append(new Option(p, p)));
+        const cur = prefs.member_profiles[key];
+        if (cur && ![...sel.options].some(o => o.value === cur)) sel.append(new Option(/^\d+$/.test(cur) ? "Profile " + cur : cur, cur));
+        sel.value = cur || "";
+        sel.title = "The settings profile this one launches with";
+        sel.addEventListener("click", (e) => e.stopPropagation());
+        sel.addEventListener("change", () => { if (sel.value) prefs.member_profiles[key] = sel.value; else delete prefs.member_profiles[key]; changed(); });
+        return sel;
+      };
+      const dragPill = (chip, key) => {
+        chip.draggable = true;
+        chip.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", key); chip.classList.add("dragging"); });
+        chip.addEventListener("dragend", () => chip.classList.remove("dragging"));
+        chip.addEventListener("dragover", (e) => { e.preventDefault(); chip.classList.add("over"); });
+        chip.addEventListener("dragleave", () => chip.classList.remove("over"));
+        chip.addEventListener("drop", (e) => {
+          e.preventDefault(); chip.classList.remove("over");
+          const moved = e.dataTransfer.getData("text/plain");
+          if (!moved || moved === key) return;
+          const all = ordered.map(o => o.key).filter(k => k !== moved);
+          const at = all.indexOf(key), before = e.offsetX < chip.offsetWidth / 2;
+          all.splice(before ? at : at + 1, 0, moved);
+          prefs.order = all; changed();
+        });
+      };
+      // Characters and login screens, in this PC's order for the group.
+      const ordered = [
+        ...g.members.map(m => ({ key: m.name, m })),
+        ...(g.logins || []).map(l => ({ key: "login:" + l.account, l })),
+      ];
+      const rankOf = (k) => { const i = prefs.order.indexOf(k); return i < 0 ? 10000 : i; };
+      ordered.sort((a, b) => rankOf(a.key) - rankOf(b.key));
+      ordered.forEach(({ key, m, l }) => {
+        const hidden = prefs.hidden.includes(key);
+        const label = m ? m.name : l.account + " · login screen";
+        const chip = chipFor(label, false, null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, key); changed(); });
+        chip.title = (m ? m.account : "At the login screen (Character: None in the launcher)") + (hidden ? " · hidden: not launched or cycled from this group" : "") + " · drag to reorder";
+        if (m && myStacks.length) {
           const pick = prefs.stack_pick[m.name] ?? myStacks[0].id;
           const now = cyclesIn(m.name);
           const box = el("span"); box.style.cssText = "display:inline-flex;gap:3px;margin-right:6px";
           myStacks.forEach(st => {
             const on = pick === st.id;
             const sq = el("button"); sq.style.cssText = `width:13px;height:13px;padding:0;border-radius:3px;border:1px solid ${st.color};background:${on ? st.color : "transparent"};cursor:pointer`;
-            sq.title = (on ? m.name + " cycles in " + st.name + " when launched with this group. Click to keep it out of this group's stacks." : "Click: " + m.name + " cycles in " + st.name + " instead.")
-              + (now && now.id !== st.id && on ? "\n(Right now it's in " + now.name + ": a launch group higher on the page decides.)" : "");
+            sq.title = (on ? m.name + " starts in " + st.name + " when launched with this group. Click to keep it out of this group's stacks." : "Click: " + m.name + " starts in " + st.name + " instead.")
+              + (now && now.id !== st.id && on ? "\n(Right now it's in " + now.name + ".)" : "");
             sq.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = on ? "" : st.id; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
             box.append(sq);
           });
           chip.prepend(box);
-          if (pick === "") chip.classList.add("skip");
         }
-        chip.title = m.account + (hidden ? " · hidden: not launched or cycled from this group" : "");
-        if (own) {
-          const x = el("button", "x", "✕"); x.title = "Remove from this group (in Your accounts)";
-          x.addEventListener("click", () => saveMembers(g, charIds().filter(c => c !== m.character_id), loginIds()));
-          chip.append(x);
-        }
-        members.append(chip);
-      });
-      (g.logins || []).forEach(l => {
-        const chip = el("span", "chip", ""); chip.append(el("b", null, l.account + " · login screen"));
-        if (own) {
-          const x = el("button", "x", "✕"); x.title = "Remove this login screen from the group";
-          x.addEventListener("click", () => saveMembers(g, charIds(), loginIds().filter(a => a !== l.account_id)));
-          chip.append(x);
-        }
+        chip.append(profilePick(key, m ? m.account : l.account));
+        const x = el("button", "x", "✕"); x.title = "Remove from this group (in Your accounts)";
+        x.addEventListener("click", () => { markPending(g.name); m ? saveMembers(g, charIds().filter(c => c !== m.character_id), loginIds()) : saveMembers(g, charIds(), loginIds().filter(a => a !== l.account_id)); });
+        chip.append(x);
+        dragPill(chip, key);
         members.append(chip);
       });
       const add = el("div", "add");
-      if (own) {
-        const inIt = new Set(charIds());
-        const pickChar = el("select"); pickChar.append(new Option("+ Add a character…", ""));
-        seat.accounts.forEach(a => a.characters.filter(c => !inIt.has(c.id)).forEach(c => pickChar.append(new Option(c.name + " (" + a.nickname + ")", String(c.id)))));
-        pickChar.addEventListener("change", () => { if (pickChar.value) saveMembers(g, [...charIds(), Number(pickChar.value)], loginIds()); });
-        const pickAcct = el("select"); pickAcct.append(new Option("+ Add an account…", ""));
-        seat.accounts.forEach(a => {
-          if (a.characters.some(c => !inIt.has(c.id))) pickAcct.append(new Option(a.nickname + ": all its characters", "chars:" + a.id));
-          if (!loginIds().includes(a.id)) pickAcct.append(new Option(a.nickname + ": at the login screen", "login:" + a.id));
-        });
-        pickAcct.addEventListener("change", () => {
-          const [kind, aid] = pickAcct.value.split(":"); if (!kind) return;
-          const a = seat.accounts.find(x => String(x.id) === aid); if (!a) return;
-          if (kind === "chars") saveMembers(g, [...new Set([...charIds(), ...a.characters.map(c => c.id)])], loginIds());
-          else saveMembers(g, charIds(), [...loginIds(), a.id]);
-        });
-        add.append(pickChar, pickAcct);
-      } else {
-        add.append(el("span", "lbl", "A corp group: its characters are ticked in Your accounts."));
-      }
+      const inIt = new Set(charIds());
+      const pickChar = el("select"); pickChar.append(new Option("+ Add a character…", ""));
+      seat.accounts.forEach(a => a.characters.filter(c => !inIt.has(c.id)).forEach(c => pickChar.append(new Option(c.name + " (" + a.nickname + ")", String(c.id)))));
+      pickChar.addEventListener("change", () => { if (pickChar.value) { markPending(g.name); saveMembers(g, [...charIds(), Number(pickChar.value)], loginIds()); } });
+      const pickAcct = el("select"); pickAcct.append(new Option("+ Add an account (login screen)…", ""));
+      seat.accounts.filter(a => !loginIds().includes(a.id)).forEach(a => pickAcct.append(new Option(a.nickname, String(a.id))));
+      pickAcct.addEventListener("change", () => { if (pickAcct.value) { markPending(g.name); saveMembers(g, charIds(), [...loginIds(), Number(pickAcct.value)]); } });
+      add.append(pickChar, pickAcct);
+      if (!own) add.append(el("span", "lbl", "Corp group: you set your own characters and accounts in it."));
 
       // Stacks it joins.
       const st2 = el("div", "add");
@@ -433,40 +482,10 @@
       prof.append(el("span", "lbl", "Launcher profile:"));
       const psel = el("select");
       psel.append(new Option("Each account's own", ""));
-      const named = (launcherProfiles || []).filter(p => !/^\d+$/.test(p) && p.toLowerCase() !== "default");
       [...new Set([...named, ...(prefs.launcher_profile ? [prefs.launcher_profile] : [])])].forEach(p => psel.append(new Option(/^\d+$/.test(p) ? "Profile " + p : p, p)));
       psel.value = prefs.launcher_profile || "";
-      psel.addEventListener("change", () => { prefs.launcher_profile = psel.value || null; save(); render(); });
+      psel.addEventListener("change", () => { prefs.launcher_profile = psel.value || null; markPending(g.name); save(); render(); });
       prof.append(psel);
-      const ownRow = el("div", "add");
-      const mp = prefs.member_profiles || {};
-      ownRow.append(el("span", "lbl", "Own profile for:"));
-      Object.entries(mp).forEach(([name, p]) => {
-        const chip = el("span", "chip", `${name} → ${/^\d+$/.test(p) ? "Profile " + p : p} `);
-        const x = el("button", "x", "✕"); x.title = "Back to the group's profile";
-        x.addEventListener("click", () => { delete mp[name]; prefs.member_profiles = mp; save(); render(); });
-        chip.append(x); ownRow.append(chip);
-      });
-      const who = el("select"); who.append(new Option("character…", ""));
-      g.members.filter(m => !mp[m.name]).forEach(m => who.append(new Option(m.name, m.name)));
-      const which = el("select");
-      const fillWhich = () => {
-        which.innerHTML = "";
-        const m = g.members.find(x => x.name === who.value);
-        const acct = m && seat.accounts.find(a => a.nickname === m.account);
-        if (acct && acct.profile) which.append(new Option("Profile " + acct.profile + " (its own)", acct.profile));
-        named.forEach(p => which.append(new Option(p, p)));
-      };
-      const pk = ownPick.get(id) || {};
-      if (pk.who && [...who.options].some(o => o.value === pk.who)) who.value = pk.who;
-      who.addEventListener("change", () => { ownPick.set(id, { who: who.value }); fillWhich(); });
-      fillWhich();
-      if (pk.which && [...which.options].some(o => o.value === pk.which)) which.value = pk.which;
-      which.addEventListener("change", () => ownPick.set(id, { who: who.value, which: which.value }));
-      const setOwn = el("button", "btn small", "Set");
-      setOwn.addEventListener("click", () => { if (!who.value || !which.value) return; mp[who.value] = which.value; prefs.member_profiles = mp; ownPick.delete(id); save(); render(); });
-      ownRow.append(who, which, setOwn);
-
       // The EVE launcher: check and update this one group.
       const row = el("div", "row");
       const said = el("pre", "result"); said.textContent = st ? st.text : "";
@@ -482,7 +501,7 @@
       openL.addEventListener("click", async () => { try { await invoke("open_launcher"); status("Launcher opened."); } catch (e) { status(String(e)); document.getElementById("pathWarn").hidden = false; } });
       row.append(checkBtn, fix, openL);
 
-      body.append(members, add, st2, lsRow, prof, ownRow, row, said);
+      body.append(members, add, st2, lsRow, prof, row, said);
       card.append(body);
       host.append(card);
     });
@@ -519,6 +538,7 @@
   }
 
   function render() {
+    renderPending();
     renderStacks();
     renderSeat();
     renderLocal();
