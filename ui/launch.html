@@ -105,7 +105,8 @@
 <main>
   <p class="note"><b>Stacks</b> are your pedal cycles: a colour, pedal keys and a window spot. <b>Launch groups</b> are who you launch
      together, with which settings profile; they live in Your accounts and match the EVE launcher's groups. A group can join
-     stacks, any character can be added to a stack straight, and a client is in one stack at a time (the group it was launched with).</p>
+     several stacks; the little squares on each character pick which one it cycles in. A client is in one stack at a time:
+     how it was launched (its group's profile) decides, then the group higher on the page.</p>
   <div class="warn" id="pathWarn" hidden>
     Can't find your EVE launcher yet. <span class="link" id="setPath">Set its path in Settings</span> (point to <code>eve-online.exe</code>).
   </div>
@@ -321,7 +322,7 @@
       if (st) sum.append(el("span", "sum-meta", st.text.startsWith("✓") ? "✓ launcher" : "⚠ launcher differs"));
       sum.append(el("span", "grow")); sum.lastChild.style.flex = "1";
       const upB = el("button", "btn small", "▲"), dnB = el("button", "btn small", "▼");
-      const move = (dlt) => (e) => { e.preventDefault(); e.stopPropagation(); const names = seat.groups.map(x => x.group.name); const i = names.indexOf(g.name), j = i + dlt; if (j < 0 || j >= names.length) return; [names[i], names[j]] = [names[j], names[i]]; writeList("groupOrder", names); render(); };
+      const move = (dlt) => (e) => { e.preventDefault(); e.stopPropagation(); const names = seat.groups.map(x => x.group.name); const i = names.indexOf(g.name), j = i + dlt; if (j < 0 || j >= names.length) return; [names[i], names[j]] = [names[j], names[i]]; writeList("groupOrder", names); invoke("save_group_order", { names }).then(() => invoke("stacks_get")).then(x => { stacks = x; render(); }).catch(() => render()); };
       upB.addEventListener("click", move(-1)); dnB.addEventListener("click", move(1));
       const pinned = readList("homeLaunch");
       const pin = el("button", "btn small", pinned.includes(g.name) ? "★ Home" : "☆ Home");
@@ -342,16 +343,29 @@
       if (!g.members.length && !(g.logins || []).length) members.append(el("span", "chip off", "Nobody in it yet"));
       const charIds = () => g.members.map(m => m.character_id).filter(Boolean);
       const loginIds = () => (g.logins || []).map(l => l.account_id).filter(Boolean);
-      prefs.stack_out = prefs.stack_out || [];
+      prefs.stack_pick = prefs.stack_pick || {};
       const myStacks = stacks.filter(x => (x.groups || []).includes(id));
+      // Where each character actually cycles now (a higher group can decide it).
+      const cyclesIn = (n) => stacks.find(x => (x.now || []).includes(n));
       g.members.forEach(m => {
         const hidden = prefs.hidden.includes(m.name);
-        const out = prefs.stack_out.includes(m.name);
-        // 7 Dec (Tsa): each character can opt out of this group's stacks.
-        const chip = chipFor(m.name, out, myStacks.length ? () => { prefs.stack_out = toggleIn(prefs.stack_out, m.name); save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); } : null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, m.name); save(); render(); });
+        const chip = chipFor(m.name, false, null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, m.name); save(); render(); });
+        // 7 Dec (Tsa): a square per stack of this group: lit = this character cycles there.
+        // Click a square to pick that stack; click the lit one to keep it out of all of them.
         if (myStacks.length) {
-          const sw = chip.querySelector(".sw");
-          if (sw) sw.title = out ? "Not in this group's stacks (" + myStacks.map(x => x.name).join(", ") + "). Click to put it in." : "In this group's stacks (" + myStacks.map(x => x.name).join(", ") + "). Click to keep it out of them.";
+          const pick = prefs.stack_pick[m.name] ?? myStacks[0].id;
+          const now = cyclesIn(m.name);
+          const box = el("span"); box.style.cssText = "display:inline-flex;gap:3px;margin-right:6px";
+          myStacks.forEach(st => {
+            const on = pick === st.id;
+            const sq = el("button"); sq.style.cssText = `width:13px;height:13px;padding:0;border-radius:3px;border:1px solid ${st.color};background:${on ? st.color : "transparent"};cursor:pointer`;
+            sq.title = (on ? m.name + " cycles in " + st.name + " when launched with this group. Click to keep it out of this group's stacks." : "Click: " + m.name + " cycles in " + st.name + " instead.")
+              + (now && now.id !== st.id && on ? "\n(Right now it's in " + now.name + ": a launch group higher on the page decides.)" : "");
+            sq.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = on ? "" : st.id; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
+            box.append(sq);
+          });
+          chip.prepend(box);
+          if (pick === "") chip.classList.add("skip");
         }
         chip.title = m.account + (hidden ? " · hidden: not launched or cycled from this group" : "");
         if (own) {
@@ -587,7 +601,7 @@
   document.getElementById("home").addEventListener("click", () => { location.href = inPeepshow ? "peepshow.html" : "index.html#groups"; });
   document.getElementById("setPath").addEventListener("click", () => { location.href = "settings.html"; });
 
-  load().then(() => refreshSeat(true));
+  load().then(() => { refreshSeat(true); const o = readList("groupOrder"); if (o.length) invoke("save_group_order", { names: o }).catch(() => {}); });
 
   // Keep "open now" and "in front" live, and pick up changes from preview squares, without
   // redrawing while you type, record a key or drag.

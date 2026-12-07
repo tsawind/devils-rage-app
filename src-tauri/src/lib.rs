@@ -587,6 +587,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::stack_order,
             launch::stacks_get,
             launch::stacks_save,
+            launch::save_group_order,
             groupsetup::seat_group_set_members,
             launch::save_stack_order,
             launch::seat_assets,

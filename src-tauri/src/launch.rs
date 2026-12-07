@@ -7,6 +7,7 @@
 //! open now plus whatever a group already names, so you build groups from who you actually run.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 use tauri::{AppHandle, Manager};
@@ -38,9 +39,10 @@ pub struct Group {
     /// on its preview. Shown again from the Launch groups page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
-    /// 7 Dec (Tsa): this group's characters that don't join its stacks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stack_out: Vec<String>,
+    /// 7 Dec (Tsa): which of this group's stacks each character cycles in ("" = none). Anyone not
+    /// listed goes to the group's first stack.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stack_pick: std::collections::BTreeMap<String, String>,
     /// 30 Nov (Tsa): keys that cycle just this group's login screens. They may be the same keys
     /// as another group's pedal: the key then goes with whatever client is in front.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,7 +119,7 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
             color: clean_color(g.color),
             remember_windows: g.remember_windows,
             hidden,
-            stack_out: g.stack_out.into_iter().take(150).collect(),
+            stack_pick: g.stack_pick.into_iter().take(150).collect(),
             login_forward_hotkey: g.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
             login_backward_hotkey: g.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
             profiles: rules(g.profiles),
@@ -258,9 +260,10 @@ pub struct GroupPrefs {
     /// on its preview. Shown again from the Launch groups page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<String>,
-    /// 7 Dec (Tsa): this group's characters that don't join its stacks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stack_out: Vec<String>,
+    /// 7 Dec (Tsa): which of this group's stacks each character cycles in ("" = none). Anyone not
+    /// listed goes to the group's first stack.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stack_pick: std::collections::BTreeMap<String, String>,
     /// Patch 153: this PC's cycle order for a SeAT group (dragged on the Launch groups page);
     /// characters not listed keep Your accounts' order after the listed ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -935,7 +938,7 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
             } else if p.login_screens {
                 members.push(crate::cycle::LOGIN_SCREENS.to_string());
             }
-            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_out: p.stack_out, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
+            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_pick: p.stack_pick, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
         })
         .collect();
     let mut local = load(app).groups;
@@ -1314,7 +1317,7 @@ pub fn save_seat_group_prefs(app: AppHandle, id: u64, prefs: GroupPrefs) -> Resu
         color: clean_color(prefs.color),
         remember_windows: prefs.remember_windows,
         hidden: prefs.hidden.into_iter().take(150).collect(),
-        stack_out: prefs.stack_out.into_iter().take(150).collect(),
+        stack_pick: prefs.stack_pick.into_iter().take(150).collect(),
         order: prefs.order.into_iter().take(150).collect(),
         login_forward_hotkey: prefs.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
         login_backward_hotkey: prefs.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
@@ -1348,7 +1351,46 @@ pub fn stack_groups(app: &AppHandle) -> Vec<Group> {
 }
 
 fn stack_groups_from(app: &AppHandle, groups: &[Group]) -> Vec<Group> {
-    load_stacks_with(app, groups).iter().enumerate().map(|(i, d)| stack_as_group(d, i, groups)).collect()
+    let defs = load_stacks_with(app, groups);
+    let placed = place_in_stacks(&defs, groups, &load_group_order(app));
+    defs.iter().enumerate().map(|(i, d)| stack_as_group(d, i, groups, &placed)).collect()
+}
+
+/// 7 Dec (Tsa): which stack each character cycles in. Its launch groups that joined stacks are
+/// read in page order (higher wins); the first one decides: the character's pick in that group,
+/// or the group's first stack. "" = none. Characters launched with another group's profile
+/// aren't in this group here (all_groups), so how a client was launched decides first.
+fn place_in_stacks(defs: &[StackDef], groups: &[Group], order: &[String]) -> HashMap<String, String> {
+    let mut in_stacks: Vec<&Group> = groups.iter().filter(|g| defs.iter().any(|d| d.groups.contains(&g.id))).collect();
+    in_stacks.sort_by_key(|g| order.iter().position(|o| *o == g.name || *o == g.id).unwrap_or(usize::MAX));
+    let mut placed: HashMap<String, String> = HashMap::new();
+    for g in in_stacks {
+        let mine: Vec<&str> = defs.iter().filter(|d| d.groups.contains(&g.id)).map(|d| d.id.as_str()).collect();
+        for m in g.members.iter().filter(|m| !g.hidden.contains(m)) {
+            if placed.contains_key(m) {
+                continue;
+            }
+            let pick = match g.stack_pick.get(m) {
+                Some(p) if p.is_empty() || mine.contains(&p.as_str()) => p.clone(),
+                _ => mine.first().map(|s| s.to_string()).unwrap_or_default(),
+            };
+            placed.insert(m.clone(), pick);
+        }
+    }
+    placed
+}
+
+/// The launch groups' order on the page (names), which decides ties between groups.
+fn load_group_order(app: &AppHandle) -> Vec<String> {
+    config_file(app, "group-order.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn save_group_order(app: AppHandle, names: Vec<String>) -> Result<(), String> {
+    write_json(config_file(&app, "group-order.json").ok_or("no config folder")?, &names.into_iter().take(100).collect::<Vec<_>>())?;
+    register_cycle_hotkeys(&app);
+    crate::previews::refresh_modes(&app);
+    Ok(())
 }
 
 /// 6 Dec (Tsa: "disconnect the Stacks from the in-game launch groups"): a stack is its own thing,
@@ -1468,13 +1510,13 @@ fn stack_from_group(g: &Group) -> StackDef {
 }
 
 /// A stack as the cycling code's `Group`: its own members, then its launch groups' members.
-fn stack_as_group(d: &StackDef, index: usize, groups: &[Group]) -> Group {
+fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap<String, String>) -> Group {
     // 7 Dec (Tsa: "get rid of all the characters in the Stacks"): a stack's characters come from
-    // its launch groups only, less the ones a group opted out.
+    // its launch groups only: the ones placed in it (place_in_stacks).
     let mut members: Vec<String> = Vec::new();
     for gid in &d.groups {
         if let Some(g) = groups.iter().find(|g| g.id == *gid) {
-            for m in g.members.iter().filter(|m| !g.hidden.contains(m) && !g.stack_out.contains(m)) {
+            for m in g.members.iter().filter(|m| placed.get(*m).is_some_and(|p| *p == d.id)) {
                 if !members.contains(m) {
                     members.push(m.clone());
                 }
@@ -1539,11 +1581,12 @@ fn save_stacks(app: &AppHandle, stacks: &[StackDef]) -> Result<(), String> {
 #[tauri::command]
 pub fn stacks_get(app: AppHandle) -> Vec<serde_json::Value> {
     let groups = all_groups(&app);
-    load_stacks_with(&app, &groups)
-        .iter()
+    let defs = load_stacks_with(&app, &groups);
+    let placed = place_in_stacks(&defs, &groups, &load_group_order(&app));
+    defs.iter()
         .enumerate()
         .map(|(i, d)| {
-            let g = stack_as_group(d, i, &groups);
+            let g = stack_as_group(d, i, &groups, &placed);
             let mut v = serde_json::to_value(d).unwrap_or_default();
             v["color"] = serde_json::json!(g.color);
             v["now"] = serde_json::json!(g.members);
@@ -1636,18 +1679,16 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
     if on {
         d.hidden.retain(|s| s != name);
         if !group.members.iter().any(|m| m == name) {
-            // 7 Dec: not in it: back in through a launch group of the stack that opted it out.
-            let in_groups: Vec<String> = d.groups.clone();
-            let mut back = false;
-            for gid in in_groups.iter().filter_map(|g| g.strip_prefix("seat-")).filter_map(|g| g.parse::<u64>().ok()) {
+            // 7 Dec: not in it: picked for this stack in its highest launch group that's in it.
+            let order = load_group_order(app);
+            let mut its: Vec<Group> = all_groups(app).into_iter().filter(|g| d.groups.contains(&g.id) && g.members.iter().any(|m| m == name)).collect();
+            its.sort_by_key(|g| order.iter().position(|o| *o == g.name || *o == g.id).unwrap_or(usize::MAX));
+            let seat_id = its.first().and_then(|g| g.id.strip_prefix("seat-")).and_then(|g| g.parse::<u64>().ok());
+            if let Some(gid) = seat_id {
                 let mut prefs = seat_group_prefs(app, gid);
-                if prefs.stack_out.iter().any(|m| m == name) {
-                    prefs.stack_out.retain(|m| m != name);
-                    save_seat_group_prefs(app.clone(), gid, prefs)?;
-                    back = true;
-                }
-            }
-            if !back {
+                prefs.stack_pick.insert(name.to_string(), group_id.to_string());
+                save_seat_group_prefs(app.clone(), gid, prefs)?;
+            } else {
                 return Err(format!("{name} isn't in a launch group of {}: add one of its groups to the stack on the Launch groups page", group.name));
             }
         }
@@ -2116,18 +2157,19 @@ mod tests {
     #[test]
     fn a_stack_takes_its_groups_members_less_the_opted_out() {
         let groups = vec![
-            Group { id: "seat-2".into(), name: "PI 2".into(), members: vec!["Darkness Holder".into(), "Alt A".into(), "Alt B".into(), "Alt D".into()], hidden: vec!["Alt B".into()], stack_out: vec!["Alt D".into()], ..Default::default() },
+            Group { id: "seat-2".into(), name: "PI 2".into(), members: vec!["Darkness Holder".into(), "Alt A".into(), "Alt B".into(), "Alt D".into()], hidden: vec!["Alt B".into()], stack_pick: [("Alt D".to_string(), String::new())].into_iter().collect(), ..Default::default() },
             Group { id: "seat-3".into(), name: "PI 3".into(), members: vec!["Alt C".into()], ..Default::default() },
         ];
         let d = super::StackDef { id: "stack-x".into(), name: "Green".into(), groups: vec!["seat-2".into()], members: vec!["Tsawind".into(), "Alt A".into()], skipped: vec!["Alt A".into()], forward_hotkey: Some("F13".into()), ..Default::default() };
-        let g = super::stack_as_group(&d, 1, &groups);
+        let placed = super::place_in_stacks(std::slice::from_ref(&d), &groups, &[]);
+        let g = super::stack_as_group(&d, 1, &groups, &placed);
         // Characters added straight to a stack no longer count (7 Dec): only its groups' members.
         assert_eq!(g.members, vec!["Darkness Holder", "Alt A"]);
         assert_eq!(g.skipped, vec!["Alt A"]);
         assert_eq!(g.forward_hotkey.as_deref(), Some("F13"));
         assert!(g.color.is_some());
         let ordered = super::StackDef { order: vec!["Darkness Holder".into()], ..d };
-        assert_eq!(super::stack_as_group(&ordered, 0, &groups).members[0], "Darkness Holder");
+        assert_eq!(super::stack_as_group(&ordered, 0, &groups, &placed).members[0], "Darkness Holder");
     }
 
     #[test]
@@ -2139,5 +2181,25 @@ mod tests {
         let d = super::stack_from_group(&local);
         assert!(d.groups.is_empty());
         assert_eq!(d.members, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn the_higher_group_decides_a_characters_stack() {
+        let main = Group { id: "seat-1".into(), name: "Main".into(), members: vec!["Tsawind".into(), "Logi Alt".into()], stack_pick: [("Logi Alt".to_string(), "stack-dps".to_string())].into_iter().collect(), ..Default::default() };
+        let pi = Group { id: "seat-2".into(), name: "PI 1".into(), members: vec!["Tsawind".into(), "PI Alt".into()], ..Default::default() };
+        let logi = super::StackDef { id: "stack-logi".into(), name: "LOGI".into(), groups: vec!["seat-1".into()], ..Default::default() };
+        let dps = super::StackDef { id: "stack-dps".into(), name: "DPS".into(), groups: vec!["seat-1".into(), "seat-2".into()], ..Default::default() };
+        let defs = vec![logi, dps];
+        let groups = vec![main, pi];
+        // Main higher: Tsawind goes to Main's first stack (LOGI); Logi Alt picked DPS.
+        let placed = super::place_in_stacks(&defs, &groups, &["Main".to_string(), "PI 1".to_string()]);
+        assert_eq!(placed["Tsawind"], "stack-logi");
+        assert_eq!(placed["Logi Alt"], "stack-dps");
+        assert_eq!(placed["PI Alt"], "stack-dps");
+        // PI 1 higher: Tsawind goes to PI 1's only stack (DPS).
+        let placed = super::place_in_stacks(&defs, &groups, &["PI 1".to_string(), "Main".to_string()]);
+        assert_eq!(placed["Tsawind"], "stack-dps");
+        let g = super::stack_as_group(&defs[0], 0, &groups, &placed);
+        assert!(g.members.is_empty());
     }
 }
