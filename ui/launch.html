@@ -659,7 +659,15 @@
       keyButton("Next", loginKeys.forward, (k) => { loginKeys.forward = k; invoke("login_keys_save", { keys: loginKeys }).catch(e => status(String(e))); }),
       keyButton("Prev", loginKeys.backward, (k) => { loginKeys.backward = k; invoke("login_keys_save", { keys: loginKeys }).catch(e => status(String(e))); }));
   }
+  // 7 Dec (Tsa: had to pick an account twice): a redraw while a dropdown is open replaced it and
+  // lost the pick. Redraws wait until the dropdown or text box is left; a pick blurs it first.
+  let renderWaiting = false;
+  const typingOrPicking = () => document.activeElement && ["SELECT", "INPUT"].includes(document.activeElement.tagName) && document.activeElement.type !== "checkbox";
+  document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") e.target.blur(); }, true);
+  document.addEventListener("focusout", () => { if (renderWaiting) setTimeout(() => { if (!typingOrPicking() && renderWaiting) render(); }, 0); });
   function render() {
+    if (typingOrPicking()) { renderWaiting = true; return; }
+    renderWaiting = false;
     renderPending();
     renderLoginKeys();
     renderStacks();
