@@ -159,6 +159,8 @@
   let loginKeys = {};
   let squareOrders = {};   // "name|profile" -> stack ids, first = furthest right (7 Dec)
   invoke("square_order_get").then(o => { squareOrders = o || {}; render(); }).catch(() => {});
+  let squareHides = {};    // "name|profile" -> stack ids (and "none") it doesn't show (7 Dec)
+  invoke("square_hide_get").then(o => { squareHides = o || {}; render(); }).catch(() => {});
   invoke("login_keys_get").then(k => { loginKeys = k || {}; render(); }).catch(() => {});
   const readList = (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; } };
   const writeList = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -380,7 +382,7 @@
 
       // Members (7 Dec): every group adds characters and login screens; each pill has its stack
       // squares, hide, its own launcher profile, and drags to a new place in the order.
-      const members = el("div", "members");
+      const members = el("div");
       if (!g.members.length && !(g.logins || []).length) members.append(el("span", "chip off", "Nobody in it yet"));
       const charIds = () => g.members.map(m => m.character_id).filter(Boolean);
       const loginIds = () => (g.logins || []).map(l => l.account_id).filter(Boolean);
@@ -406,92 +408,146 @@
         sel.addEventListener("change", () => { if (sel.value) prefs.member_profiles[key] = sel.value; else delete prefs.member_profiles[key]; changed(); });
         return sel;
       };
-      const dragPill = (chip, key) => {
-        chip.draggable = true;
-        chip.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", key); chip.classList.add("dragging"); });
-        chip.addEventListener("dragend", () => chip.classList.remove("dragging"));
-        chip.addEventListener("dragover", (e) => { e.preventDefault(); chip.classList.add("over"); });
-        chip.addEventListener("dragleave", () => chip.classList.remove("over"));
-        chip.addEventListener("drop", (e) => {
-          e.preventDefault(); chip.classList.remove("over");
-          const moved = e.dataTransfer.getData("text/plain");
-          if (!moved || moved === key) return;
-          const all = ordered.map(o => o.key).filter(k => k !== moved);
-          const at = all.indexOf(key), before = e.offsetX < chip.offsetWidth / 2;
-          all.splice(before ? at : at + 1, 0, moved);
-          prefs.order = all; changed();
-        });
-      };
-      // Characters and login screens, in this PC's order for the group.
-      const ordered = [
-        ...g.members.map(m => ({ key: m.name, m })),
-        ...(g.logins || []).map(l => ({ key: "login:" + l.account, l })),
+      // Characters and login screens, one row per account (7 Dec): drag a row by its name to
+      // change the launch order; drag a pill within its row; the first pill not hidden in a row is
+      // the one that launches (the launcher has one row per account).
+      const entries = [
+        ...g.members.map(m => ({ key: m.name, m, acct: m.account })),
+        ...(g.logins || []).map(l => ({ key: "login:" + l.account, l, acct: l.account })),
       ];
       const rankOf = (k) => { const i = prefs.order.indexOf(k); return i < 0 ? 10000 : i; };
-      ordered.sort((a, b) => rankOf(a.key) - rankOf(b.key));
-      ordered.forEach(({ key, m, l }) => {
-        const hidden = prefs.hidden.includes(key);
-        const label = m ? m.name : l.account + " · login screen";
-        const chip = chipFor(label, false, null, hidden, () => { prefs.hidden = toggleIn(prefs.hidden, key); changed(); });
-        const sameAs = !hidden && (sameAcct[g.name] || []).includes(key);
-        if (sameAs) { chip.classList.add("hid"); chip.append(el("span", "n", "same account")); }
-        chip.title = (m ? m.account : "At the login screen (Character: None in the launcher)")
-          + (hidden ? " · hidden: not launched or cycled from this group" : "")
-          + (sameAs ? " · not launched: the launcher has one row per account, and another of this account comes first. Drag this one ahead to launch it instead." : "")
-          + " · drag to reorder";
-        if (m && myStacks.length) {
-          const pick = prefs.stack_pick[m.name] ?? myStacks[0].id;
-          const now = cyclesIn(m.name);
-          const box = el("span"); box.style.cssText = "display:inline-flex;gap:3px;margin-right:6px";
-          // Like the previews: the first stack furthest right; "–" = no stack.
-          const none = el("button", null, "–"); none.style.cssText = `width:13px;height:13px;padding:0;line-height:10px;font-size:11px;border-radius:3px;border:1px solid var(--line);background:${pick === "" ? "#555" : "transparent"};color:var(--muted);cursor:pointer`;
-          none.title = pick === "" ? m.name + " joins none of this group's stacks." : "Click: " + m.name + " joins none of this group's stacks.";
-          none.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = ""; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
-          box.append(none);
-          // 7 Dec (Tsa): drag the squares to set this character's order (the same in every group
-          // while on this profile, and on its preview).
-          const acctOf = seat.accounts.find(a => a.nickname === m.account);
-          const prof = prefs.member_profiles[key] || prefs.launcher_profile || (acctOf && acctOf.profile) || "";
-          const mine = squareOrders[m.name + "|" + prof] || squareOrders[m.name + "|"] || [];
-          const pos = (sid) => { const i = mine.indexOf(sid); return i < 0 ? 1000 + stacks.findIndex(x => x.id === sid) : i; };
-          const sorted = [...myStacks].sort((a, b) => pos(a.id) - pos(b.id));
-          const saveOrder = (ids) => {
-            const rest = stacks.map(x => x.id).filter(x => !ids.includes(x)).sort((a, b) => pos(a) - pos(b));
-            const full = [...ids, ...rest];
-            squareOrders[m.name + "|" + prof] = full;
-            invoke("square_order_save", { name: m.name, profile: prof, ids: full }).catch(e => status(String(e)));
-            render();
-          };
-          [...sorted].reverse().forEach(st => {
-            const on = pick === st.id;
-            const sq = el("button"); sq.style.cssText = `width:13px;height:13px;padding:0;border-radius:3px;border:1px solid ${st.color};background:${on ? st.color : "transparent"};cursor:pointer`;
-            sq.title = (on ? m.name + " starts in " + st.name + " when launched with this group." : "Click: " + m.name + " starts in " + st.name + " instead.")
-              + (now && now.id !== st.id && on ? "\n(Right now it's in " + now.name + ".)" : "");
-            sq.draggable = true;
-            sq.addEventListener("dragstart", (e) => { e.stopPropagation(); e.dataTransfer.setData("text/square", st.id); });
-            sq.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("text/square")) { e.preventDefault(); e.stopPropagation(); } });
-            sq.addEventListener("drop", (e) => {
-              const moved = e.dataTransfer.getData("text/square");
-              if (!moved) return;
-              e.preventDefault(); e.stopPropagation();
-              if (moved === st.id) return;
-              // Shown right-to-left: work in that order (first = furthest right).
-              const ids = sorted.map(x => x.id).filter(x => x !== moved);
-              const at = ids.indexOf(st.id), rightHalf = e.offsetX >= sq.offsetWidth / 2;
-              ids.splice(rightHalf ? at : at + 1, 0, moved);
-              saveOrder(ids);
-            });
-            sq.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = st.id; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
-            box.append(sq);
+      entries.sort((a, b) => rankOf(a.key) - rankOf(b.key));
+      prefs.account_order = prefs.account_order || [];
+      const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+      const accts = [...new Set(entries.map(e => e.acct))];
+      const acctRank = (a) => { const i = prefs.account_order.indexOf(a); return i < 0 ? 10000 : i; };
+      accts.sort((a, b) => acctRank(a) - acctRank(b) || natural(a, b));
+      // One launching pill per account: extra ones get hidden (and stay hidden until you undo it).
+      let normalized = false;
+      accts.forEach(a => {
+        const live = entries.filter(e => e.acct === a && !prefs.hidden.includes(e.key));
+        live.slice(1).forEach(e => { prefs.hidden.push(e.key); normalized = true; });
+      });
+      if (normalized) { markPending(g.name); save(); }
+      const sameAccountAs = (key) => { const e = entries.find(x => x.key === key); return e ? entries.filter(x => x.acct === e.acct && x.key !== key).map(x => x.key) : []; };
+      accts.forEach(acct => {
+        const row = el("div", "members"); row.style.cssText = "align-items:center;margin:0 0 4px";
+        const handle = el("span", "lbl", "⠿ " + acct); handle.style.cssText = "cursor:grab;min-width:110px;font-weight:600";
+        handle.title = "Drag this account up or down: the EVE launcher starts the rows top to bottom.";
+        handle.draggable = true;
+        handle.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/account", acct); row.style.opacity = ".5"; });
+        handle.addEventListener("dragend", () => { row.style.opacity = ""; });
+        row.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("text/account")) { e.preventDefault(); row.style.outline = "1px dashed var(--muted)"; } });
+        row.addEventListener("dragleave", () => { row.style.outline = ""; });
+        row.addEventListener("drop", (e) => {
+          const moved = e.dataTransfer.getData("text/account");
+          row.style.outline = "";
+          if (!moved) return;
+          e.preventDefault();
+          if (moved === acct) return;
+          const list = accts.filter(a => a !== moved);
+          const at = list.indexOf(acct), before = e.offsetY < row.offsetHeight / 2;
+          list.splice(before ? at : at + 1, 0, moved);
+          prefs.account_order = list; changed();
+        });
+        row.append(handle);
+        entries.filter(x => x.acct === acct).forEach(({ key, m, l }) => {
+          const hidden = prefs.hidden.includes(key);
+          const label = m ? m.name : "login screen";
+          const chip = chipFor(label, false, null, hidden, () => {
+            if (hidden) {
+              // Shown: the others of this account step back (hidden), never the other way round.
+              prefs.hidden = prefs.hidden.filter(k => k !== key);
+              sameAccountAs(key).forEach(k => { if (!prefs.hidden.includes(k)) prefs.hidden.push(k); });
+            } else {
+              prefs.hidden.push(key);
+            }
+            changed();
           });
-          chip.prepend(box);
-        }
-        chip.append(profilePick(key, m ? m.account : l.account));
-        const x = el("button", "x", "✕"); x.title = "Remove from this group (in Your accounts)";
-        x.addEventListener("click", () => { markPending(g.name); m ? saveMembers(g, charIds().filter(c => c !== m.character_id), loginIds()) : saveMembers(g, charIds(), loginIds().filter(a => a !== l.account_id)); });
-        chip.append(x);
-        dragPill(chip, key);
-        members.append(chip);
+          chip.title = (m ? m.account : "At the login screen (Character: None in the launcher)")
+            + (hidden ? " · hidden: not launched or cycled from this group" : " · launches from this group")
+            + " · drag within the row to reorder";
+          if (m && myStacks.length) {
+            const acctOf = seat.accounts.find(a => a.nickname === m.account);
+            const prof = prefs.member_profiles[key] || prefs.launcher_profile || (acctOf && acctOf.profile) || "";
+            const hk = m.name + "|" + prof;
+            const hiddenSq = squareHides[hk] || [];
+            const pick = prefs.stack_pick[m.name] ?? myStacks[0].id;
+            const now = cyclesIn(m.name);
+            const box = el("span"); box.style.cssText = "display:inline-flex;gap:3px;margin-right:6px";
+            const hideSquare = (sid) => { const list = [...new Set([...(squareHides[hk] || []), sid])]; squareHides[hk] = list; invoke("square_hide_save", { name: m.name, profile: prof, ids: list }).catch(e => status(String(e))); render(); };
+            const sqHint = "\nRight-click: remove this square for " + m.name + " on profile " + (prof || "its own") + " (here and on its preview).";
+            // "–" = no stack.
+            if (!hiddenSq.includes("none")) {
+              const none = el("button", null, "–"); none.style.cssText = `width:13px;height:13px;padding:0;line-height:10px;font-size:11px;border-radius:3px;border:1px solid var(--line);background:${pick === "" ? "#555" : "transparent"};color:var(--muted);cursor:pointer`;
+              none.title = (pick === "" ? m.name + " joins none of this group's stacks." : "Click: " + m.name + " joins none of this group's stacks.") + sqHint;
+              none.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = ""; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
+              none.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); hideSquare("none"); });
+              box.append(none);
+            }
+            const mine = squareOrders[hk] || squareOrders[m.name + "|"] || [];
+            const pos = (sid) => { const i = mine.indexOf(sid); return i < 0 ? 1000 + stacks.findIndex(x => x.id === sid) : i; };
+            const sorted = myStacks.filter(x => !hiddenSq.includes(x.id)).sort((a, b) => pos(a.id) - pos(b.id));
+            const saveOrder = (ids) => {
+              const rest = stacks.map(x => x.id).filter(x => !ids.includes(x)).sort((a, b) => pos(a) - pos(b));
+              const full = [...ids, ...rest];
+              squareOrders[hk] = full;
+              invoke("square_order_save", { name: m.name, profile: prof, ids: full }).catch(e => status(String(e)));
+              render();
+            };
+            [...sorted].reverse().forEach(st => {
+              const on = pick === st.id;
+              const sq = el("button"); sq.style.cssText = `width:13px;height:13px;padding:0;border-radius:3px;border:1px solid ${st.color};background:${on ? st.color : "transparent"};cursor:pointer`;
+              sq.title = (on ? m.name + " starts in " + st.name + " when launched with this group." : "Click: " + m.name + " starts in " + st.name + " instead.")
+                + (now && now.id !== st.id && on ? "\n(Right now it's in " + now.name + ".)" : "") + "\nDrag to reorder." + sqHint;
+              sq.draggable = true;
+              sq.addEventListener("dragstart", (e) => { e.stopPropagation(); e.dataTransfer.setData("text/square", st.id); });
+              sq.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("text/square")) { e.preventDefault(); e.stopPropagation(); } });
+              sq.addEventListener("drop", (e) => {
+                const moved = e.dataTransfer.getData("text/square");
+                if (!moved) return;
+                e.preventDefault(); e.stopPropagation();
+                if (moved === st.id) return;
+                const ids = sorted.map(x => x.id).filter(x => x !== moved);
+                const at = ids.indexOf(st.id), rightHalf = e.offsetX >= sq.offsetWidth / 2;
+                ids.splice(rightHalf ? at : at + 1, 0, moved);
+                saveOrder(ids);
+              });
+              sq.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = st.id; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
+              sq.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); hideSquare(st.id); });
+              box.append(sq);
+            });
+            if (hiddenSq.length) {
+              const back = el("button", null, "+" + hiddenSq.length); back.style.cssText = "height:13px;padding:0 3px;font-size:10px;line-height:10px;border-radius:3px;border:1px dashed var(--line);background:transparent;color:var(--muted);cursor:pointer";
+              back.title = "Bring back the removed squares for " + m.name + " on profile " + (prof || "its own");
+              back.addEventListener("click", (e) => { e.stopPropagation(); delete squareHides[hk]; invoke("square_hide_save", { name: m.name, profile: prof, ids: [] }).catch(er => status(String(er))); render(); });
+              box.append(back);
+            }
+            chip.prepend(box);
+          }
+          chip.append(profilePick(key, m ? m.account : l.account));
+          const x = el("button", "x", "✕"); x.title = "Remove from this group (in Your accounts)";
+          x.addEventListener("click", () => { markPending(g.name); m ? saveMembers(g, charIds().filter(c => c !== m.character_id), loginIds()) : saveMembers(g, charIds(), loginIds().filter(a => a !== l.account_id)); });
+          chip.append(x);
+          // Drag within the row.
+          chip.draggable = true;
+          chip.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", key); chip.classList.add("dragging"); });
+          chip.addEventListener("dragend", () => chip.classList.remove("dragging"));
+          chip.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("text/plain")) { e.preventDefault(); chip.classList.add("over"); } });
+          chip.addEventListener("dragleave", () => chip.classList.remove("over"));
+          chip.addEventListener("drop", (e) => {
+            chip.classList.remove("over");
+            const moved = e.dataTransfer.getData("text/plain");
+            if (!moved || moved === key || !sameAccountAs(key).includes(moved)) return;
+            e.preventDefault();
+            const all = entries.map(o => o.key).filter(k => k !== moved);
+            const at = all.indexOf(key), before = e.offsetX < chip.offsetWidth / 2;
+            all.splice(before ? at : at + 1, 0, moved);
+            prefs.order = all; changed();
+          });
+          row.append(chip);
+        });
+        members.append(row);
       });
       const add = el("div", "add");
       const inIt = new Set(charIds());

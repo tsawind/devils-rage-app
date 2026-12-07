@@ -281,6 +281,10 @@ pub struct GroupPrefs {
     /// this group, over `launcher_profile` (Tsawind Gallente on "1", Darkness Holder on "Scan").
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_profiles: std::collections::BTreeMap<String, String>,
+    /// 7 Dec (Tsa: "group the characters together by account, dragging the whole group would
+    /// change the order"): the accounts' launch order in this group (Your accounts nicknames).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_order: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -393,19 +397,26 @@ fn wanted_rows(app: &AppHandle, group: &str) -> Result<(Vec<LauncherRow>, Vec<St
     let logins_off = prefs.skipped.iter().any(|s| s == crate::cycle::LOGIN_SCREENS);
     let entries = group_entries(g, &prefs, &labels, logins_off);
     let mut used: Vec<String> = Vec::new();
+    let mut ranked: Vec<(usize, LauncherRow)> = Vec::new();
     for (key, account, character) in entries {
         if used.iter().any(|a| a.eq_ignore_ascii_case(&account)) {
             continue;
         }
         used.push(account.clone());
         match launcher_account_of(app, &seat, &survey, &account) {
-            Some((login, own)) => wanted.push((login, character.clone(), profile_of(&key, own))),
+            Some((login, own)) => {
+                let rank = prefs.account_order.iter().position(|a| a.eq_ignore_ascii_case(&account)).unwrap_or(usize::MAX);
+                ranked.push((rank, (login, character.clone(), profile_of(&key, own))));
+            }
             None => unknown.push(if character.is_empty() { account } else { character }),
         }
     }
     // dev.357 (Tsa: the launcher starts a group's rows top to bottom, "that is the launch order"):
     // rows in account order, tsawind2 before tsawind9 before tsawind11.
-    wanted.sort_by_key(|r| account_order(&r.0));
+    // 7 Dec: the accounts in this group's own order (dragged on the page), the rest after them in
+    // account order: the launcher starts them top to bottom.
+    ranked.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| account_order(&a.0).cmp(&account_order(&b.0))));
+    wanted.extend(ranked.into_iter().map(|(_, r)| r));
     Ok((wanted, unknown))
 }
 
@@ -1357,6 +1368,7 @@ pub fn save_seat_group_prefs(app: AppHandle, id: u64, prefs: GroupPrefs) -> Resu
         login_forward_hotkey: prefs.login_forward_hotkey.filter(|h| !h.trim().is_empty()),
         login_backward_hotkey: prefs.login_backward_hotkey.filter(|h| !h.trim().is_empty()),
         launcher_profile: prefs.launcher_profile.map(|p| p.trim().chars().take(40).collect::<String>()).filter(|p| !p.is_empty()),
+        account_order: prefs.account_order.into_iter().take(150).collect(),
         member_profiles: prefs.member_profiles.into_iter().map(|(k, v)| (k, v.trim().chars().take(40).collect::<String>())).filter(|(_, v)| !v.is_empty()).take(100).collect(),
     };
     crate::cycle::forget(&format!("seat-{id}"));
@@ -1591,6 +1603,31 @@ fn square_order_of(app: &AppHandle, name: &str, profile: &str) -> Vec<String> {
     all.get(&format!("{name}|{profile}")).or_else(|| all.get(&format!("{name}|"))).cloned().unwrap_or_default()
 }
 
+/// 7 Dec (Tsa: "for Tsawind I want the green and red, but not the – or blue"): squares a
+/// character doesn't show, "name|profile" -> stack ids (and "none" for the pill's "–").
+fn square_hides(app: &AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
+    config_file(app, "square-hide.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn square_hide_get(app: AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
+    square_hides(&app)
+}
+
+#[tauri::command]
+pub fn square_hide_save(app: AppHandle, name: String, profile: String, ids: Vec<String>) -> Result<(), String> {
+    let mut all = square_hides(&app);
+    let key = format!("{name}|{profile}");
+    if ids.is_empty() {
+        all.remove(&key);
+    } else {
+        all.insert(key, ids.into_iter().take(30).collect());
+    }
+    write_json(config_file(&app, "square-hide.json").ok_or("no config folder")?, &all)?;
+    crate::previews::refresh_modes(&app);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn square_order_get(app: AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
     square_orders(&app)
@@ -1747,6 +1784,8 @@ pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
     // 7 Dec (Tsa): this character's own order of the squares, for the profile it's running.
     let profile = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).and_then(|(_, h)| crate::startline::known_profile_of_window(h).flatten()).unwrap_or_default();
     let mine = square_order_of(app, name, &profile);
+    let hides = square_hides(app);
+    let hidden_here: Vec<String> = hides.get(&format!("{name}|{profile}")).cloned().unwrap_or_default();
     let mut stacks: Vec<(usize, Group)> = stack_groups(app).into_iter().enumerate().collect();
     if !mine.is_empty() {
         stacks.sort_by_key(|(i, g)| (mine.iter().position(|id| *id == g.id).unwrap_or(usize::MAX), *i));
@@ -1754,7 +1793,7 @@ pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
     stacks
         .iter()
         .map(|(i, g)| (*i, g))
-        .filter(|(_, g)| !hidden_squares.contains(&g.id))
+        .filter(|(_, g)| !hidden_squares.contains(&g.id) && !hidden_here.contains(&g.id))
         .map(|(i, g)| {
             let state = if !g.members.iter().any(|m| m == name) || g.hidden.iter().any(|h| h == name) {
                 "out"

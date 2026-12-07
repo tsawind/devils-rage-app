@@ -413,6 +413,7 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
             login_backward_hotkey: old.login_backward_hotkey,
             launcher_profile: old.launcher_profile,
             member_profiles: old.member_profiles,
+            account_order: old.account_order,
         },
     )?;
     let _ = crate::launch::seat_refresh(app.clone()).await;
