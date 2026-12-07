@@ -1579,6 +1579,32 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
     }
 }
 
+/// 7 Dec (Tsa: "grab the square and re-arrange", per character, the same in every group while
+/// on the same profile): each character's order of the stack squares, "name|profile" -> stack
+/// ids (first = furthest right on its preview).
+fn square_orders(app: &AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
+    config_file(app, "square-order.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn square_order_of(app: &AppHandle, name: &str, profile: &str) -> Vec<String> {
+    let all = square_orders(app);
+    all.get(&format!("{name}|{profile}")).or_else(|| all.get(&format!("{name}|"))).cloned().unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn square_order_get(app: AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
+    square_orders(&app)
+}
+
+#[tauri::command]
+pub fn square_order_save(app: AppHandle, name: String, profile: String, ids: Vec<String>) -> Result<(), String> {
+    let mut all = square_orders(&app);
+    all.insert(format!("{name}|{profile}"), ids.into_iter().take(30).collect());
+    write_json(config_file(&app, "square-order.json").ok_or("no config folder")?, &all)?;
+    crate::previews::refresh_modes(&app);
+    Ok(())
+}
+
 /// 7 Dec (Tsa: "simplify the login windows to have one option for cycling next and previous"):
 /// one pair of keys for every login screen, on this PC.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1718,9 +1744,16 @@ pub fn save_stack_order(app: AppHandle, ids: Vec<String>) -> Result<(), String> 
 /// (in the stack, switched off: dead, flying something else), "out" (not in it).
 pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
     let hidden_squares: Vec<String> = load_stacks(app).into_iter().filter(|d| d.off_previews).map(|d| d.id).collect();
-    stack_groups(app)
+    // 7 Dec (Tsa): this character's own order of the squares, for the profile it's running.
+    let profile = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).and_then(|(_, h)| crate::startline::known_profile_of_window(h).flatten()).unwrap_or_default();
+    let mine = square_order_of(app, name, &profile);
+    let mut stacks: Vec<(usize, Group)> = stack_groups(app).into_iter().enumerate().collect();
+    if !mine.is_empty() {
+        stacks.sort_by_key(|(i, g)| (mine.iter().position(|id| *id == g.id).unwrap_or(usize::MAX), *i));
+    }
+    stacks
         .iter()
-        .enumerate()
+        .map(|(i, g)| (*i, g))
         .filter(|(_, g)| !hidden_squares.contains(&g.id))
         .map(|(i, g)| {
             let state = if !g.members.iter().any(|m| m == name) || g.hidden.iter().any(|h| h == name) {

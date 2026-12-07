@@ -157,6 +157,8 @@
     if (JSON.stringify(next) !== JSON.stringify(sameAcct)) { sameAcct = next; render(); }
   }
   let loginKeys = {};
+  let squareOrders = {};   // "name|profile" -> stack ids, first = furthest right (7 Dec)
+  invoke("square_order_get").then(o => { squareOrders = o || {}; render(); }).catch(() => {});
   invoke("login_keys_get").then(k => { loginKeys = k || {}; render(); }).catch(() => {});
   const readList = (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; } };
   const writeList = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -446,11 +448,39 @@
           none.title = pick === "" ? m.name + " joins none of this group's stacks." : "Click: " + m.name + " joins none of this group's stacks.";
           none.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = ""; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
           box.append(none);
-          [...myStacks].reverse().forEach(st => {
+          // 7 Dec (Tsa): drag the squares to set this character's order (the same in every group
+          // while on this profile, and on its preview).
+          const acctOf = seat.accounts.find(a => a.nickname === m.account);
+          const prof = prefs.member_profiles[key] || prefs.launcher_profile || (acctOf && acctOf.profile) || "";
+          const mine = squareOrders[m.name + "|" + prof] || squareOrders[m.name + "|"] || [];
+          const pos = (sid) => { const i = mine.indexOf(sid); return i < 0 ? 1000 + stacks.findIndex(x => x.id === sid) : i; };
+          const sorted = [...myStacks].sort((a, b) => pos(a.id) - pos(b.id));
+          const saveOrder = (ids) => {
+            const rest = stacks.map(x => x.id).filter(x => !ids.includes(x)).sort((a, b) => pos(a) - pos(b));
+            const full = [...ids, ...rest];
+            squareOrders[m.name + "|" + prof] = full;
+            invoke("square_order_save", { name: m.name, profile: prof, ids: full }).catch(e => status(String(e)));
+            render();
+          };
+          [...sorted].reverse().forEach(st => {
             const on = pick === st.id;
             const sq = el("button"); sq.style.cssText = `width:13px;height:13px;padding:0;border-radius:3px;border:1px solid ${st.color};background:${on ? st.color : "transparent"};cursor:pointer`;
             sq.title = (on ? m.name + " starts in " + st.name + " when launched with this group." : "Click: " + m.name + " starts in " + st.name + " instead.")
               + (now && now.id !== st.id && on ? "\n(Right now it's in " + now.name + ".)" : "");
+            sq.draggable = true;
+            sq.addEventListener("dragstart", (e) => { e.stopPropagation(); e.dataTransfer.setData("text/square", st.id); });
+            sq.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("text/square")) { e.preventDefault(); e.stopPropagation(); } });
+            sq.addEventListener("drop", (e) => {
+              const moved = e.dataTransfer.getData("text/square");
+              if (!moved) return;
+              e.preventDefault(); e.stopPropagation();
+              if (moved === st.id) return;
+              // Shown right-to-left: work in that order (first = furthest right).
+              const ids = sorted.map(x => x.id).filter(x => x !== moved);
+              const at = ids.indexOf(st.id), rightHalf = e.offsetX >= sq.offsetWidth / 2;
+              ids.splice(rightHalf ? at : at + 1, 0, moved);
+              saveOrder(ids);
+            });
             sq.addEventListener("click", (e) => { e.stopPropagation(); prefs.stack_pick[m.name] = st.id; save().then(() => invoke("stacks_get").then(x => { stacks = x; render(); })); });
             box.append(sq);
           });

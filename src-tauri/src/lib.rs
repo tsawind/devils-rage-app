@@ -591,6 +591,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::group_same_account,
             launch::login_keys_get,
             launch::login_keys_save,
+            launch::square_order_get,
+            launch::square_order_save,
             groupsetup::seat_group_set_members,
             launch::save_stack_order,
             launch::seat_assets,
