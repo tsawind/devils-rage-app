@@ -1375,11 +1375,12 @@ pub async fn import_eveo(app: AppHandle) -> Result<String, String> {
     });
     save_soon(&app);
 
-    let groups: Vec<crate::launch::Group> = imported
+    // 6 Dec: EVE-O's cycle groups are pedal cycles: they come in as stacks.
+    let stacks: Vec<crate::launch::StackDef> = imported
         .groups
         .into_iter()
-        .map(|g| crate::launch::Group {
-            id: format!("eveo-{}", g.number),
+        .map(|g| crate::launch::StackDef {
+            id: format!("stack-eveo-{}", g.number),
             name: format!("EVE-O cycle group {}", g.number),
             members: g.members,
             skipped: g.skipped,
@@ -1388,8 +1389,8 @@ pub async fn import_eveo(app: AppHandle) -> Result<String, String> {
             ..Default::default()
         })
         .collect();
-    let group_count = groups.len();
-    crate::launch::merge_imported(&app, groups)?;
+    let group_count = stacks.len();
+    crate::launch::import_stacks(&app, stacks)?;
     Ok(format!(
         "Imported {spots} preview spots and {group_count} cycle group(s) with their hotkeys."
     ))

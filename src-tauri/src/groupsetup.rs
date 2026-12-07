@@ -259,6 +259,8 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     }
     std::fs::rename(&building, &target).map_err(|e| e.to_string())?;
 
+    // 6 Dec: the pedal keys pick (or make) the stack this group joins.
+    crate::launch::join_stack_by_keys(&app, &format!("seat-{group_id}"), &setup.name, setup.forward_hotkey.clone(), setup.backward_hotkey.clone())?;
     // This PC's pedal keys for it, and the fresh list.
     crate::launch::save_seat_group_prefs(
         app.clone(),
@@ -376,6 +378,7 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
     }
     std::fs::write(dir.join(MARKER), serde_json::to_string(&marker).unwrap_or_default()).map_err(|e| e.to_string())?;
     let old = crate::launch::seat_group_prefs(&app, group_id);
+    crate::launch::join_stack_by_keys(&app, &format!("seat-{group_id}"), &setup.name, setup.forward_hotkey.clone(), setup.backward_hotkey.clone())?;
     crate::launch::save_seat_group_prefs(
         app.clone(),
         group_id,

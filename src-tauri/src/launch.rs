@@ -133,6 +133,7 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
 
 /// Patch 63c: groups brought in from an EVE-O Preview config. A group with the same name is
 /// replaced (so importing again updates it); the rest stay.
+#[allow(dead_code)]
 pub fn merge_imported(app: &AppHandle, imported: Vec<Group>) -> Result<usize, String> {
     let mut groups = load(app).groups;
     let count = imported.len();
@@ -1327,10 +1328,219 @@ fn clean_color(color: Option<String>) -> Option<String> {
 /// Patch 116: the stacks (groups with a pedal / hotkey), in the stack order (patch 120: set on the
 /// Launch groups page; stacks not in it yet follow, as the page lists them).
 pub fn stack_groups(app: &AppHandle) -> Vec<Group> {
+    stack_groups_from(app, &all_groups(app))
+}
+
+fn stack_groups_from(app: &AppHandle, groups: &[Group]) -> Vec<Group> {
+    load_stacks_with(app, groups).iter().enumerate().map(|(i, d)| stack_as_group(d, i, groups)).collect()
+}
+
+/// 6 Dec (Tsa: "disconnect the Stacks from the in-game launch groups"): a stack is its own thing,
+/// kept on this PC: a name, a colour, pedal keys and a window spot. Launch groups join it (all
+/// their members, the ones launched with that group's profile), characters can be added straight,
+/// and any member can be switched off in it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StackDef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub forward_hotkey: Option<String>,
+    #[serde(default)]
+    pub backward_hotkey: Option<String>,
+    #[serde(default)]
+    pub remember_windows: bool,
+    /// Launch groups that joined (their ids).
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// Characters (or "Login N") added straight to the stack.
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// Switched off in this stack (not cycled).
+    #[serde(default)]
+    pub skipped: Vec<String>,
+    /// Taken out of this stack altogether.
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    /// Cycle order; anyone not listed follows in launch order.
+    #[serde(default)]
+    pub order: Vec<String>,
+}
+
+fn stacks_file(app: &AppHandle) -> Option<PathBuf> {
+    config_file(app, "stacks.json")
+}
+
+/// The stacks, made once from the old pedal-key groups the first time (see `migrate_stacks`).
+pub fn load_stacks(app: &AppHandle) -> Vec<StackDef> {
+    load_stacks_with(app, &all_groups(app))
+}
+
+fn load_stacks_with(app: &AppHandle, groups: &[Group]) -> Vec<StackDef> {
+    let Some(path) = stacks_file(app) else { return Vec::new() };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Err(_) => migrate_stacks(app, groups),
+    }
+}
+
+/// First run of 6 Dec's stacks: every group with pedal keys becomes a stack (SeAT groups join
+/// it; this PC's own groups, EVE-O Preview's imports, hand over their members and go). A copy of
+/// the old files stays next to them.
+fn migrate_stacks(app: &AppHandle, groups: &[Group]) -> Vec<StackDef> {
     let order = load_stack_order(app);
-    let mut stacks: Vec<Group> = all_groups(app).into_iter().filter(has_hotkey).collect();
-    stacks.sort_by_key(|g| order.iter().position(|id| *id == g.id).unwrap_or(usize::MAX));
+    let mut old: Vec<&Group> = groups.iter().filter(|g| [&g.forward_hotkey, &g.backward_hotkey].iter().any(|h| h.as_deref().is_some_and(|h| !h.trim().is_empty()))).collect();
+    old.sort_by_key(|g| order.iter().position(|id| *id == g.id).unwrap_or(usize::MAX));
+    let stacks: Vec<StackDef> = old.iter().map(|g| stack_from_group(g)).collect();
+    for g in &old {
+        crate::clientwindows::rename_stack(app, &g.id, &format!("stack-{}", g.id));
+    }
+    for name in ["launch-groups.json", "seat-group-prefs.json"] {
+        if let Some(from) = config_file(app, name) {
+            let _ = std::fs::copy(&from, from.with_extension("before-stacks.json"));
+        }
+    }
+    if let Some(path) = stacks_file(app) {
+        let _ = write_json(path, &stacks);
+    }
+    // This PC's own groups were only ever pedal cycles: their members now live in the stack.
+    let mut local = load(app).groups;
+    let before = local.len();
+    local.retain(|g| !old.iter().any(|o| o.id == g.id) || [&g.login_forward_hotkey, &g.login_backward_hotkey].iter().any(|h| h.as_deref().is_some_and(|h| !h.trim().is_empty())));
+    for g in local.iter_mut().filter(|g| old.iter().any(|o| o.id == g.id)) {
+        g.forward_hotkey = None;
+        g.backward_hotkey = None;
+    }
+    if local.len() != before || old.iter().any(|o| !o.id.starts_with("seat-")) {
+        let _ = save_launch_groups(app.clone(), local);
+    }
+    log::info!("stacks: made {} stack(s) from the old pedal-key groups", stacks.len());
     stacks
+}
+
+/// One old pedal-key group as a stack.
+fn stack_from_group(g: &Group) -> StackDef {
+    let seat = g.id.starts_with("seat-");
+    StackDef {
+        id: format!("stack-{}", g.id),
+        name: g.name.clone(),
+        color: g.color.clone(),
+        forward_hotkey: g.forward_hotkey.clone(),
+        backward_hotkey: g.backward_hotkey.clone(),
+        remember_windows: g.remember_windows,
+        groups: if seat { vec![g.id.clone()] } else { Vec::new() },
+        members: if seat { Vec::new() } else { g.members.clone() },
+        skipped: g.skipped.clone(),
+        hidden: g.hidden.clone(),
+        order: Vec::new(),
+    }
+}
+
+/// A stack as the cycling code's `Group`: its own members, then its launch groups' members.
+fn stack_as_group(d: &StackDef, index: usize, groups: &[Group]) -> Group {
+    let mut members: Vec<String> = d.members.clone();
+    for gid in &d.groups {
+        if let Some(g) = groups.iter().find(|g| g.id == *gid) {
+            for m in g.members.iter().filter(|m| !g.hidden.contains(m)) {
+                if !members.contains(m) {
+                    members.push(m.clone());
+                }
+            }
+        }
+    }
+    if !d.order.is_empty() {
+        members.sort_by_key(|m| d.order.iter().position(|o| o == m).unwrap_or(usize::MAX));
+    }
+    Group {
+        id: d.id.clone(),
+        name: d.name.clone(),
+        members,
+        skipped: d.skipped.clone(),
+        forward_hotkey: d.forward_hotkey.clone(),
+        backward_hotkey: d.backward_hotkey.clone(),
+        color: Some(d.color.clone().unwrap_or_else(|| STACK_COLORS[index % STACK_COLORS.len()].to_string())),
+        remember_windows: d.remember_windows,
+        hidden: d.hidden.clone(),
+        ..Default::default()
+    }
+}
+
+/// The New launch group wizard's pedal keys: the group joins the stack on those keys, or a new
+/// stack named after it is made.
+pub fn join_stack_by_keys(app: &AppHandle, group_id: &str, name: &str, forward: Option<String>, backward: Option<String>) -> Result<(), String> {
+    let forward = forward.filter(|h| !h.trim().is_empty());
+    let backward = backward.filter(|h| !h.trim().is_empty());
+    if forward.is_none() && backward.is_none() {
+        return Ok(());
+    }
+    let mut stacks = load_stacks(app);
+    let same = |h: &Option<String>, k: &Option<String>| h.is_some() && h.as_deref().map(str::to_ascii_uppercase) == k.as_deref().map(str::to_ascii_uppercase);
+    if let Some(d) = stacks.iter_mut().find(|d| same(&forward, &d.forward_hotkey) || same(&backward, &d.backward_hotkey)) {
+        if !d.groups.iter().any(|g| g == group_id) {
+            d.groups.push(group_id.to_string());
+        }
+    } else {
+        stacks.push(StackDef { id: format!("stack-{group_id}"), name: name.to_string(), forward_hotkey: forward, backward_hotkey: backward, groups: vec![group_id.to_string()], ..Default::default() });
+    }
+    save_stacks(app, &stacks)
+}
+
+/// EVE-O Preview's cycle groups, imported as stacks (replacing earlier imports of the same number).
+pub fn import_stacks(app: &AppHandle, imported: Vec<StackDef>) -> Result<(), String> {
+    let mut stacks = load_stacks(app);
+    for d in imported {
+        stacks.retain(|s| s.id != d.id);
+        stacks.push(d);
+    }
+    save_stacks(app, &stacks)
+}
+
+fn save_stacks(app: &AppHandle, stacks: &[StackDef]) -> Result<(), String> {
+    write_json(stacks_file(app).ok_or("no config folder")?, &stacks.iter().take(30).cloned().collect::<Vec<_>>())?;
+    register_cycle_hotkeys(app);
+    crate::previews::refresh_modes(app);
+    Ok(())
+}
+
+/// The Stacks section of the Launch groups page: each stack as saved, plus who's in it now.
+#[tauri::command]
+pub fn stacks_get(app: AppHandle) -> Vec<serde_json::Value> {
+    let groups = all_groups(&app);
+    load_stacks_with(&app, &groups)
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let g = stack_as_group(d, i, &groups);
+            let mut v = serde_json::to_value(d).unwrap_or_default();
+            v["color"] = serde_json::json!(g.color);
+            v["now"] = serde_json::json!(g.members);
+            v
+        })
+        .collect()
+}
+
+/// Save the stacks (the page sends the whole list).
+#[tauri::command]
+pub fn stacks_save(app: AppHandle, stacks: Vec<StackDef>) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    let cleaned: Vec<StackDef> = stacks
+        .into_iter()
+        .filter(|d| !d.id.trim().is_empty() && seen.insert(d.id.clone()))
+        .map(|d| StackDef {
+            name: d.name.trim().chars().take(40).collect(),
+            color: clean_color(d.color),
+            forward_hotkey: d.forward_hotkey.filter(|h| !h.trim().is_empty()),
+            backward_hotkey: d.backward_hotkey.filter(|h| !h.trim().is_empty()),
+            members: d.members.into_iter().take(150).collect(),
+            skipped: d.skipped.into_iter().take(150).collect(),
+            hidden: d.hidden.into_iter().take(150).collect(),
+            order: d.order.into_iter().take(150).collect(),
+            groups: d.groups.into_iter().take(30).collect(),
+            ..d
+        })
+        .collect();
+    save_stacks(&app, &cleaned)
 }
 
 fn load_stack_order(app: &AppHandle) -> Vec<String> {
@@ -1350,7 +1560,10 @@ pub fn stack_order(app: AppHandle) -> Vec<serde_json::Value> {
 /// Patch 120: save the stack order (the page's ▲ ▼).
 #[tauri::command]
 pub fn save_stack_order(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
-    write_json(config_file(&app, "stack-order.json").ok_or("no config folder")?, &ids.into_iter().take(100).collect::<Vec<_>>())?;
+    // 6 Dec: the stacks' own list is the order.
+    let mut stacks = load_stacks(&app);
+    stacks.sort_by_key(|d| ids.iter().position(|id| *id == d.id).unwrap_or(usize::MAX));
+    write_json(stacks_file(&app).ok_or("no config folder")?, &stacks)?;
     crate::previews::refresh_modes(&app);
     Ok(())
 }
@@ -1384,31 +1597,20 @@ pub fn stacks_for(app: &AppHandle, name: &str) -> Vec<serde_json::Value> {
 /// or added at the end of its list); off: switched off in it. With the stack's "remember window
 /// locations", its EVE window moves into the stack's spot and back out (clientwindows.rs).
 pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -> Result<(), String> {
-    let group = stack_groups(app).into_iter().find(|g| g.id == group_id).ok_or("That stack is gone (no pedal key any more?)")?;
-    let toggle = |skipped: &mut Vec<String>| {
-        skipped.retain(|s| s != name);
-        if !on {
-            skipped.push(name.to_string());
+    let group = stack_groups(app).into_iter().find(|g| g.id == group_id).ok_or("That stack is gone")?;
+    let mut stacks = load_stacks(app);
+    let d = stacks.iter_mut().find(|d| d.id == group_id).ok_or("That stack is gone")?;
+    d.skipped.retain(|s| s != name);
+    if on {
+        // 6 Dec: any client can join any stack from its preview (added straight to it).
+        d.hidden.retain(|s| s != name);
+        if !group.members.iter().any(|m| m == name) && !d.members.iter().any(|m| m == name) {
+            d.members.push(name.to_string());
         }
-    };
-    if let Some(seat_id) = group_id.strip_prefix("seat-") {
-        if !group.members.iter().any(|m| m == name) {
-            return Err(format!("{name} isn't in {}: tick that group on {name} in Your accounts first.", group.name));
-        }
-        let mut prefs = load_prefs(app);
-        toggle(&mut prefs.groups.entry(seat_id.to_string()).or_default().skipped);
-        write_json(config_file(app, "seat-group-prefs.json").ok_or("no config folder")?, &prefs)?;
     } else {
-        let mut groups = load(app).groups;
-        let g = groups.iter_mut().find(|g| g.id == group_id).ok_or("That stack is gone")?;
-        // 1 Dec: brought in by a profile / account rule: switched off / on like a listed one.
-        if g.members.iter().any(|m| m == name) || group.members.iter().any(|m| m == name) {
-            toggle(&mut g.skipped);
-        } else if on {
-            g.members.push(name.to_string());
-        }
-        save_launch_groups(app.clone(), groups)?;
+        d.skipped.push(name.to_string());
     }
+    write_json(stacks_file(app).ok_or("no config folder")?, &stacks)?;
     // Stacks it's still cycled in that move windows (for where its window goes on leaving).
     let still_on: Vec<String> = stack_groups(app)
         .into_iter()
@@ -1548,13 +1750,13 @@ mod hotkeys {
             }
         };
         let mut group_keys: HashSet<String> = HashSet::new();
-        for group in all_groups(app) {
-            let keys = [
-                (group.forward_hotkey.as_deref(), group.id.clone(), true),
-                (group.backward_hotkey.as_deref(), group.id.clone(), false),
-                (group.login_forward_hotkey.as_deref(), format!("logins:{}", group.id), true),
-                (group.login_backward_hotkey.as_deref(), format!("logins:{}", group.id), false),
-            ];
+        // 6 Dec: pedal keys belong to the stacks; launch groups keep their login-screen keys.
+        let groups = all_groups(app);
+        let stacks = stack_groups_from(app, &groups);
+        let pedal = stacks.iter().flat_map(|g| [(g.forward_hotkey.clone(), g.id.clone(), true), (g.backward_hotkey.clone(), g.id.clone(), false)]);
+        let login = groups.iter().flat_map(|g| [(g.login_forward_hotkey.clone(), format!("logins:{}", g.id), true), (g.login_backward_hotkey.clone(), format!("logins:{}", g.id), false)]);
+        for keys in [pedal.collect::<Vec<_>>(), login.collect::<Vec<_>>()] {
+            let keys: Vec<(Option<&str>, String, bool)> = keys.iter().map(|(h, b, f)| (h.as_deref(), b.clone(), *f)).collect();
             for (hotkey, binding, forward) in keys {
                 let Some(hotkey) = hotkey.filter(|h| !h.trim().is_empty()) else { continue };
                 if let Some(shortcut) = get(hotkey) {
@@ -1607,7 +1809,10 @@ mod hotkeys {
             crate::clientkeys::bring(app, client);
             return;
         }
-        let groups = all_groups(app);
+        // 6 Dec: the stacks (pedal keys) and the launch groups (login-screen keys).
+        let mut groups = all_groups(app);
+        let stacks = stack_groups_from(app, &groups);
+        groups.extend(stacks);
         // Every open client by name, login screens as "Login N" too (28 Nov).
         let clients = crate::clipboard::open_clients();
         let number_of = |h: isize| clients.iter().find(|(_, c)| *c == h).and_then(|(n, _)| super::login_number(n)).unwrap_or(u32::MAX);
@@ -1862,5 +2067,32 @@ mod tests {
     fn a_missing_members_field_is_an_empty_group() {
         let back: Groups = serde_json::from_str(r#"{"groups":[{"id":"x","name":"Empty"}]}"#).unwrap();
         assert_eq!(back.groups[0].members.len(), 0);
+    }
+
+    #[test]
+    fn a_stack_takes_its_groups_members_after_its_own() {
+        let groups = vec![
+            Group { id: "seat-2".into(), name: "PI 2".into(), members: vec!["Darkness Holder".into(), "Alt A".into(), "Alt B".into()], hidden: vec!["Alt B".into()], ..Default::default() },
+            Group { id: "seat-3".into(), name: "PI 3".into(), members: vec!["Alt C".into()], ..Default::default() },
+        ];
+        let d = super::StackDef { id: "stack-x".into(), name: "Green".into(), groups: vec!["seat-2".into()], members: vec!["Tsawind".into(), "Alt A".into()], skipped: vec!["Alt A".into()], forward_hotkey: Some("F13".into()), ..Default::default() };
+        let g = super::stack_as_group(&d, 1, &groups);
+        assert_eq!(g.members, vec!["Tsawind", "Alt A", "Darkness Holder"]);
+        assert_eq!(g.skipped, vec!["Alt A"]);
+        assert_eq!(g.forward_hotkey.as_deref(), Some("F13"));
+        assert!(g.color.is_some());
+        let ordered = super::StackDef { order: vec!["Darkness Holder".into()], ..d };
+        assert_eq!(super::stack_as_group(&ordered, 0, &groups).members[0], "Darkness Holder");
+    }
+
+    #[test]
+    fn old_pedal_groups_become_stacks() {
+        let seat = Group { id: "seat-2".into(), name: "PI 2".into(), members: vec!["A".into()], forward_hotkey: Some("F13".into()), skipped: vec!["A".into()], ..Default::default() };
+        let d = super::stack_from_group(&seat);
+        assert_eq!((d.id.as_str(), d.groups.clone(), d.members.len(), d.skipped.len()), ("stack-seat-2", vec!["seat-2".to_string()], 0, 1));
+        let local = Group { id: "eveo-1".into(), name: "EVE-O cycle group 1".into(), members: vec!["A".into(), "B".into()], forward_hotkey: Some("F14".into()), ..Default::default() };
+        let d = super::stack_from_group(&local);
+        assert!(d.groups.is_empty());
+        assert_eq!(d.members, vec!["A", "B"]);
     }
 }

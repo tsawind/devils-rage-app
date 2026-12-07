@@ -585,6 +585,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             previews::set_preview_spot,
             previews::preview_settings,
             launch::stack_order,
+            launch::stacks_get,
+            launch::stacks_save,
             launch::save_stack_order,
             launch::seat_assets,
             launch::seat_asset_mode,

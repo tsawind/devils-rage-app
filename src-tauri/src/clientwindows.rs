@@ -399,6 +399,20 @@ fn spot_now(layout: &ClientLayout, name: &str) -> Option<Spot> {
 /// spot in the stack it was in) and moves it to its spot in this stack; leaving keeps its spot
 /// here and moves it back (to another stack it's still in, else its own spot). The first time,
 /// there's no spot in the stack yet: drag the window there, and leaving remembers it.
+/// 6 Dec: a stack got a new id (stacks became their own list): its window spots and who's in it
+/// carry over.
+pub fn rename_stack(app: &AppHandle, old: &str, new: &str) {
+    with(app, |layout| {
+        if let Some(spots) = layout.stacks.remove(old) {
+            layout.stacks.insert(new.to_string(), spots);
+        }
+        for stack in layout.in_stack.values_mut().filter(|s| *s == old) {
+            *stack = new.to_string();
+        }
+    });
+    save(app);
+}
+
 pub fn stack_changed(app: &AppHandle, name: &str, stack: &str, joined: bool, remember: bool, still_on: &[String]) {
     if !keeps_a_spot(name) {
         return;
