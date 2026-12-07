@@ -566,7 +566,7 @@ pub async fn launcher_group_update(app: AppHandle, group: String) -> Result<Stri
     }
     let (wanted, _) = wanted_rows(&app, &group)?;
     let name = group.trim().to_string();
-    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted)).await.map_err(|e| e.to_string())??;
+    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted)).await.map_err(|e| e.to_string())?.inspect_err(|e| log::warn!("launcher update of {group}: {e}"))?;
     remember_launcher_group(&app, &group, Some(&rows));
     Ok(said)
 }

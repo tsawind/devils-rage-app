@@ -1390,13 +1390,15 @@ mod imp {
         if !same_group(&value(&nodes[*u].el), &row.0) {
             return Err(format!("row {} shows {} now", r + 1, value(&nodes[*u].el)));
         }
-        let boxr = rect_of(&nodes[*u].el).ok_or("the row has no place on screen")?;
         let count = rows.len();
         if !focus_on(ua, &nodes[*u].el) {
             return Err("couldn't put the keyboard in its User account box: nothing pressed".into());
         }
         key_ok(keys::escape(hwnd))?;
         std::thread::sleep(Duration::from_millis(500));
+        // 7 Dec (All Omega's bottom row: "Tab didn't land on the box's ✕"): the page scrolls a
+        // row into view when it gets the keyboard, so where the box is is read after that.
+        let boxr = rect_of(&nodes[*u].el).ok_or("the row has no place on screen")?;
         key_ok(keys::tab(hwnd, false))?;
         std::thread::sleep(Duration::from_millis(700));
         let on_x = focused(ua).filter(|f| unsafe { f.CurrentControlType() }.is_ok_and(|t| t == UIA_ButtonControlTypeId)).and_then(|f| rect_of(&f)).is_some_and(|b| b.0 >= boxr.0 && b.2 <= boxr.2 + 4 && ((b.1 + b.3) / 2 - (boxr.1 + boxr.3) / 2).abs() < 20);
@@ -1527,7 +1529,23 @@ mod imp {
             done.push("made the group".into());
         }
         open_group(&ua, &root, group)?;
-        let have = settled_rows(&ua, &root, group);
+        let mut have = settled_rows(&ua, &root, group);
+        // 7 Dec (Update all: Daisy, PI 1 and PI 2 read no rows right after the group before was
+        // updated, though they have 12, 8 and 7): as reading does, close the screen, open it
+        // again and read once more. Still none in a group that was there: stop, nothing typed.
+        if have.is_empty() && done.is_empty() {
+            close_manage(hwnd, &ua, &root);
+            std::thread::sleep(Duration::from_secs(2));
+            if !open_manage(&ua, &root) || !keys::front(hwnd) {
+                return Err("Couldn't open the launcher's Manage launch groups screen again: nothing changed.".into());
+            }
+            open_group(&ua, &root, group)?;
+            have = settled_rows(&ua, &root, group);
+            if have.is_empty() {
+                close_manage(hwnd, &ua, &root);
+                return Err(format!("The launcher shows no rows in \"{group}\" yet (its page is still filling in): nothing changed. Try Update again."));
+            }
+        }
         let label = |r: &Row| if r.1.is_empty() { format!("{} (login screen)", r.0) } else { format!("{} / {}", r.0, r.1) };
         let fail = |e: String, done: &[String]| -> String {
             log::warn!("launcher: {group}: stopped: {e}");

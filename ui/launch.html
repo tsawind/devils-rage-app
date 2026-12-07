@@ -794,7 +794,8 @@
     for (const n of names) {
       allResult.textContent = lines.join("\n") + (lines.length ? "\n" : "") + "Updating " + n + "… hands off the launcher.";
       const st = await updateGroup(n);
-      lines.push((st.text.includes("✓ Matches") ? "✓ " : "⚠ ") + n);
+      const ok = st.text.includes("✓ Matches");
+      lines.push((ok ? "✓ " : "⚠ ") + n + (ok ? "" : ": " + st.text.split("\n")[0]));
     }
     allResult.textContent = lines.join("\n");
     document.getElementById("updateAll").hidden = !launcherGroups().some(n => (checkState.get(n) || {}).fix);
