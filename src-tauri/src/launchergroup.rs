@@ -91,8 +91,17 @@ pub fn read_group(group: &str) -> Result<Option<Vec<(String, String, String)>>, 
 
 /// 30 Nov: make the launcher's group these rows: create it, remove rows not wanted, set wrong
 /// profiles, add missing rows. Returns what was done and the group's rows after.
-pub fn sync_group(group: &str, wanted: &[(String, String, String)]) -> Result<(String, Vec<(String, String, String)>), String> {
-    imp::sync_group(group, wanted)
+/// 7 Dec (Tsa: "it might be easier to just delete an entire group and rebuild from scratch"):
+/// `rebuild` deletes a group that differs and makes it again, rows in order; `ignore_order`
+/// leaves rows that are only out of order where they are.
+pub fn sync_group(group: &str, wanted: &[(String, String, String)], rebuild: bool, ignore_order: bool) -> Result<(String, Vec<(String, String, String)>), String> {
+    imp::sync_group(group, wanted, rebuild, ignore_order)
+}
+
+/// 7 Dec: delete a launch group in the launcher (its trash button, then the launcher's own
+/// "Remove launch group" question, checked to name this group, confirmed).
+pub fn delete_group(group: &str) -> Result<String, String> {
+    imp::delete_group(group)
 }
 
 /// For the PI page's Log in tab (lib.rs): the same, from a thread of the caller's.
@@ -399,7 +408,7 @@ mod imp {
         }
 
         fn send(hwnd: isize, inputs: &[INPUT]) -> bool {
-            if !is_front(hwnd) {
+            if super::lockout::stopped() || !is_front(hwnd) {
                 return false;
             }
             // SAFETY: `inputs` is a slice of fully set up keyboard inputs.
@@ -1362,7 +1371,196 @@ mod imp {
     }
 
     fn key_ok(done: bool) -> Result<(), String> {
-        if done { Ok(()) } else { Err("The launcher lost the front: stopped.".into()) }
+        if done {
+            Ok(())
+        } else if lockout::stopped() {
+            Err("Stopped: you pressed Esc.".into())
+        } else {
+            Err("The launcher lost the front: stopped.".into())
+        }
+    }
+
+    /// 7 Dec (Tsa: "a way to lock out the mouse and keyboard inputs while doing it"): while the
+    /// app types into the launcher, your own keys and mouse are held back (only the app's typed
+    /// keys get through); Esc stops it and gives them back. Ends by itself after `max`.
+    mod lockout {
+        use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL,
+            WH_MOUSE_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+        };
+
+        static STOP: AtomicBool = AtomicBool::new(false);
+        static ON: AtomicBool = AtomicBool::new(false);
+        static UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+        static THREAD: AtomicU32 = AtomicU32::new(0);
+
+        fn now_ms() -> u64 {
+            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+        }
+
+        fn holding() -> bool {
+            ON.load(Ordering::Relaxed) && now_ms() < UNTIL_MS.load(Ordering::Relaxed)
+        }
+
+        /// Esc was pressed since the hold began.
+        pub fn stopped() -> bool {
+            STOP.load(Ordering::Relaxed)
+        }
+
+        unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if code >= 0 && holding() {
+                // SAFETY: for WH_KEYBOARD_LL, lParam points at a KBDLLHOOKSTRUCT.
+                let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+                if k.flags & LLKHF_INJECTED == 0 {
+                    if k.vkCode == u32::from(VK_ESCAPE) && (w as u32 == WM_KEYDOWN || w as u32 == WM_SYSKEYDOWN) {
+                        STOP.store(true, Ordering::Relaxed);
+                        ON.store(false, Ordering::Relaxed);
+                    }
+                    return 1;
+                }
+            }
+            // SAFETY: passing the event on, as every hook must.
+            unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+        }
+
+        unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if code >= 0 && holding() {
+                // SAFETY: for WH_MOUSE_LL, lParam points at an MSLLHOOKSTRUCT.
+                let m = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
+                if m.flags & LLMHF_INJECTED == 0 {
+                    return 1;
+                }
+            }
+            // SAFETY: as above.
+            unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+        }
+
+        /// Hands off until this is dropped (or `max` passes, or Esc).
+        pub struct Hold;
+
+        pub fn hold(max: Duration) -> Hold {
+            STOP.store(false, Ordering::Relaxed);
+            UNTIL_MS.store(now_ms() + max.as_millis() as u64, Ordering::Relaxed);
+            ON.store(true, Ordering::Relaxed);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // SAFETY: low-level hooks on this thread, which pumps messages until WM_QUIT and
+                // then takes them off again.
+                unsafe {
+                    let _ = tx.send(GetCurrentThreadId());
+                    let k = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), std::ptr::null_mut(), 0);
+                    let m = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), std::ptr::null_mut(), 0);
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+                    if !k.is_null() {
+                        UnhookWindowsHookEx(k);
+                    }
+                    if !m.is_null() {
+                        UnhookWindowsHookEx(m);
+                    }
+                }
+            });
+            if let Ok(id) = rx.recv_timeout(Duration::from_secs(2)) {
+                THREAD.store(id, Ordering::Relaxed);
+            }
+            log::info!("launcher: your keyboard and mouse are held back (Esc gives them back)");
+            Hold
+        }
+
+        impl Drop for Hold {
+            fn drop(&mut self) {
+                ON.store(false, Ordering::Relaxed);
+                let id = THREAD.swap(0, Ordering::Relaxed);
+                if id != 0 {
+                    // SAFETY: tells the hook thread to stop pumping and unhook.
+                    unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+                }
+            }
+        }
+    }
+
+    /// 7 Dec: a group's pencil (rename) and trash (delete) buttons: the small buttons on its
+    /// header's line, right of the middle (trash the right-most).
+    fn header_buttons(nodes: &[Node], group: &str) -> Option<(usize, usize)> {
+        let (start, _) = group_range(nodes, group)?;
+        let h = rect_of(&nodes[start].el)?;
+        let mid = (h.1 + h.3) / 2;
+        let mut buttons: Vec<(usize, (i32, i32, i32, i32))> = nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| *i != start && n.kind == UIA_ButtonControlTypeId.0)
+            .filter_map(|(i, n)| rect_of(&n.el).map(|r| (i, r)))
+            .filter(|(_, r)| (((r.1 + r.3) / 2) - mid).abs() < 12 && r.2 - r.0 < 60 && r.0 > h.0 + (h.2 - h.0) / 2)
+            .collect();
+        buttons.sort_by_key(|(_, r)| r.0);
+        let n = buttons.len();
+        (n >= 2).then(|| (buttons[n - 2].0, buttons[n - 1].0))
+    }
+
+    /// 7 Dec (found with Tsa): the launcher's question after the trash button, "Remove launch
+    /// group: Please confirm that you want to remove the launch group 'Roll Fleet'." with CONFIRM
+    /// and CANCEL. Its CONFIRM button, only when the question names this group.
+    fn confirm_remove(nodes: &[Node], group: &str) -> Option<usize> {
+        let titled = nodes.iter().any(|n| n.name.trim().eq_ignore_ascii_case("Remove launch group"));
+        let wanted = group.trim().to_lowercase();
+        let names_it = nodes.iter().any(|n| {
+            let t = n.name.to_lowercase();
+            t.contains("remove the launch group") && (t.contains(&format!("'{wanted}'")) || t.contains(&format!("‘{wanted}’")) || t.contains(&format!("\"{wanted}\"")))
+        });
+        if !titled || !names_it {
+            return None;
+        }
+        nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == "CONFIRM")
+    }
+
+    /// Delete one group on the open Manage screen: its trash button, the launcher's question
+    /// (checked), CONFIRM, and wait until it's gone.
+    fn remove_group(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str) -> Result<(), String> {
+        let nodes = scan(ua, root);
+        let (_, trash) = header_buttons(&nodes, group).ok_or(format!("couldn't find \"{group}\"'s delete button"))?;
+        if !press(&nodes[trash].el) {
+            return Err(format!("couldn't press \"{group}\"'s delete button"));
+        }
+        if !wait_for(ua, root, 6, |n| confirm_remove(n, group).is_some()) {
+            let _ = keys::escape(hwnd);
+            return Err(format!("the launcher didn't ask to remove \"{group}\": nothing confirmed"));
+        }
+        let nodes = scan(ua, root);
+        let confirm = confirm_remove(&nodes, group).ok_or("the question went away")?;
+        if !press(&nodes[confirm].el) {
+            // CONFIRM has the keyboard when the question opens.
+            key_ok(keys::front(hwnd) && keys::enter(hwnd))?;
+        }
+        if !wait_for(ua, root, 10, |n| group_range(n, group).is_none()) {
+            return Err(format!("confirmed, but \"{group}\" is still listed"));
+        }
+        log::info!("launcher: deleted launch group \"{group}\"");
+        std::thread::sleep(Duration::from_millis(800));
+        Ok(())
+    }
+
+    pub fn delete_group(group: &str) -> Result<String, String> {
+        let (hwnd, ua, root) = connect()?;
+        if !open_manage(&ua, &root) {
+            return Err("Couldn't open the launcher's Manage launch groups screen.".into());
+        }
+        if group_range(&scan(&ua, &root), group).is_none() {
+            close_manage(hwnd, &ua, &root);
+            return Ok(format!("The launcher has no group \"{group}\"."));
+        }
+        if !keys::front(hwnd) {
+            return Err("The launcher didn't come to the front, so nothing was pressed.".into());
+        }
+        let hold = lockout::hold(Duration::from_secs(120));
+        let done = remove_group(hwnd, &ua, &root, group);
+        drop(hold);
+        close_manage(hwnd, &ua, &root);
+        done.map(|()| format!("Deleted \"{group}\" in the launcher."))
     }
 
     /// Row `r`'s cells as the launcher shows them now: (account, character, profile).
@@ -1504,7 +1702,7 @@ mod imp {
         Ok(())
     }
 
-    pub fn sync_group(group: &str, wanted: &[Row]) -> Result<(String, Vec<Row>), String> {
+    pub fn sync_group(group: &str, wanted: &[Row], rebuild: bool, ignore_order: bool) -> Result<(String, Vec<Row>), String> {
         let (hwnd, ua, root) = connect()?;
         if !open_manage(&ua, &root) {
             return Err("Couldn't open the launcher's Manage launch groups screen (open an account's row in the launcher first).".into());
@@ -1512,9 +1710,41 @@ mod imp {
         if !keys::front(hwnd) {
             return Err("The launcher didn't come to the front, so nothing was typed.".into());
         }
+        // Hands off while it types (Esc stops); a big group takes a while.
+        let _hold = lockout::hold(Duration::from_secs(60 + 30 * wanted.len() as u64));
         let same = |a: &Row, b: &Row| same_group(&a.0, &b.0) && a.1.trim().eq_ignore_ascii_case(b.1.trim());
         let mut done: Vec<String> = Vec::new();
         let stop = |e: String, done: &[String]| -> String { if done.is_empty() { e } else { format!("{e}\nDone before that: {}", done.join("; ")) } };
+        // 7 Dec (Tsa): rebuild: a group that's there and differs is deleted and made again.
+        if rebuild && group_range(&scan(&ua, &root), group).is_some() {
+            open_group(&ua, &root, group)?;
+            let mut have = settled_rows(&ua, &root, group);
+            if have.is_empty() {
+                close_manage(hwnd, &ua, &root);
+                std::thread::sleep(Duration::from_secs(2));
+                if !open_manage(&ua, &root) || !keys::front(hwnd) {
+                    return Err("Couldn't open the launcher's Manage launch groups screen again: nothing changed.".into());
+                }
+                open_group(&ua, &root, group)?;
+                have = settled_rows(&ua, &root, group);
+            }
+            let matches = |h: &[Row]| {
+                let in_order = h.len() == wanted.len() && h.iter().zip(wanted).all(|(h, w)| same(w, h) && (w.2.is_empty() || h.2.trim().eq_ignore_ascii_case(w.2.trim())));
+                let any_order = h.len() == wanted.len() && wanted.iter().all(|w| h.iter().any(|h| same(w, h) && (w.2.is_empty() || h.2.trim().eq_ignore_ascii_case(w.2.trim()))));
+                in_order || (ignore_order && any_order)
+            };
+            if matches(&have) {
+                let after = have.clone();
+                close_manage(hwnd, &ua, &root);
+                return Ok((format!("\"{group}\" already matched the launcher."), after));
+            }
+            if let Err(e) = remove_group(hwnd, &ua, &root, group) {
+                let _ = keys::escape(hwnd);
+                close_manage(hwnd, &ua, &root);
+                return Err(format!("deleting the old \"{group}\" to rebuild it: {e}"));
+            }
+            done.push("deleted the old group".into());
+        }
         if group_range(&scan(&ua, &root), group).is_none() {
             let add_box = |nodes: &[Node]| nodes.iter().position(|n| n.kind == UIA_EditControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("add launch group"));
             type_pick(hwnd, &ua, &root, &add_box, group, false)?;
@@ -1557,6 +1787,12 @@ mod imp {
         // launcher starts rows top to bottom and only adds at the bottom, so keep the rows that
         // already match from the top, take every row below them off (bottom first), then add the
         // rest in order. All by keyboard, each step read back before the next.
+        // 7 Dec (Tsa: "ignore launch group order"): rows the launcher has stay in its order.
+        let mut wanted: Vec<Row> = wanted.to_vec();
+        if ignore_order {
+            wanted.sort_by_key(|w| have.iter().position(|h| same(w, h)).unwrap_or(usize::MAX));
+        }
+        let wanted = &wanted[..];
         let keep = have.iter().zip(wanted).take_while(|(h, w)| same(w, h)).count();
         for (r, row) in have.iter().enumerate().skip(keep).rev() {
             if let Err(e) = kb_remove_row(hwnd, &ua, &root, group, r, row) {
@@ -1813,7 +2049,10 @@ mod imp {
     pub fn read_group(_group: &str) -> Result<Option<Vec<(String, String, String)>>, String> {
         Err("Only on Windows.".into())
     }
-    pub fn sync_group(_group: &str, _wanted: &[(String, String, String)]) -> Result<(String, Vec<(String, String, String)>), String> {
+    pub fn sync_group(_group: &str, _wanted: &[(String, String, String)], _rebuild: bool, _ignore_order: bool) -> Result<(String, Vec<(String, String, String)>), String> {
+        Err("Only on Windows.".into())
+    }
+    pub fn delete_group(_group: &str) -> Result<String, String> {
         Err("Only on Windows.".into())
     }
     pub fn play_character(_account: &str, _character: &str) -> Result<String, String> {

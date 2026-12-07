@@ -560,14 +560,29 @@ pub async fn launcher_group_check(app: AppHandle, group: String) -> serde_json::
 /// set rows on the wrong profile, add the missing rows. Typed in through the Manage screen with
 /// the launcher in front; it stops at the first thing that doesn't go as expected.
 #[tauri::command]
-pub async fn launcher_group_update(app: AppHandle, group: String) -> Result<String, String> {
+pub async fn launcher_group_update(app: AppHandle, group: String, rebuild: Option<bool>, ignore_order: Option<bool>) -> Result<String, String> {
     if !in_launcher(&app, &group) {
         return Err(format!("“{group}” is set to stay out of the EVE launcher on this PC (switch it on on the Launch groups page first)."));
     }
     let (wanted, _) = wanted_rows(&app, &group)?;
     let name = group.trim().to_string();
-    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted)).await.map_err(|e| e.to_string())?.inspect_err(|e| log::warn!("launcher update of {group}: {e}"))?;
+    let (rebuild, ignore_order) = (rebuild.unwrap_or(false), ignore_order.unwrap_or(false));
+    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted, rebuild, ignore_order)).await.map_err(|e| e.to_string())?.inspect_err(|e| log::warn!("launcher update of {group}: {e}"))?;
     remember_launcher_group(&app, &group, Some(&rows));
+    Ok(said)
+}
+
+/// 7 Dec (Tsa: "let the app delete them with warnings"): delete a group in the EVE launcher. Only
+/// ones this PC doesn't keep there: old groups, or ones switched out of the launcher here.
+#[tauri::command]
+pub async fn launcher_group_delete(app: AppHandle, group: String) -> Result<String, String> {
+    let ours = load_seat(&app).groups.iter().any(|g| g.name.eq_ignore_ascii_case(group.trim()));
+    if ours && in_launcher(&app, &group) {
+        return Err(format!("“{group}” is one of your launch groups kept in the EVE launcher here: switch it out of the launcher first."));
+    }
+    let name = group.trim().to_string();
+    let said = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::delete_group(&name)).await.map_err(|e| e.to_string())?.inspect_err(|e| log::warn!("launcher delete of {group}: {e}"))?;
+    remember_launcher_group(&app, &group, None);
     Ok(said)
 }
 

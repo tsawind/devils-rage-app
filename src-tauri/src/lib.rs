@@ -667,6 +667,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::launcher_board,
             launch::launcher_group_check,
             launch::launcher_group_update,
+            launch::launcher_group_delete,
             pctune::pc_tune_status,
             clientkeys::client_keys_get,
             clientkeys::client_keys_open,

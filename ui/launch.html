@@ -118,6 +118,15 @@
     <button class="btn" id="editSeat">Edit in Your accounts</button>
     <span class="muted" id="seatWhen" style="font-size:12px;color:var(--muted)"></span>
   </div>
+  <div class="add" style="margin:0 0 8px">
+    <span class="lbl">When a group differs, Update</span>
+    <select id="updMode">
+      <option value="rebuild">deletes it in the launcher and makes it again</option>
+      <option value="edit">edits its rows in place</option>
+    </select>
+    <label class="lbl" style="display:inline-flex;gap:5px;align-items:center" title="Rows that are only out of order count as matching (and stay where they are)"><input type="checkbox" id="ignoreOrder"> Ignore row order</label>
+    <span class="lbl" style="font-size:11px">While it types, your keyboard and mouse are held back · Esc stops</span>
+  </div>
   <div class="warn" id="pendingBox" hidden></div>
   <div class="warn" id="extraBox" hidden></div>
   <pre class="result" id="allResult"></pre>
@@ -190,6 +199,12 @@
   // it unless switched off; corp groups are out unless switched on.
   const inLauncher = (x) => x.prefs.in_launcher ?? (x.group.kind === "own");
   const launcherGroups = () => seat.groups.filter(inLauncher).map(x => x.group.name);
+  // 7 Dec (Tsa: "delete everything and then start over" / "ignore launch group order").
+  const updMode = document.getElementById("updMode"), ignoreOrderBox = document.getElementById("ignoreOrder");
+  updMode.value = localStorage.getItem("launcherUpdMode") || "rebuild";
+  ignoreOrderBox.checked = localStorage.getItem("launcherIgnoreOrder") === "1";
+  updMode.addEventListener("change", () => localStorage.setItem("launcherUpdMode", updMode.value));
+  ignoreOrderBox.addEventListener("change", () => { localStorage.setItem("launcherIgnoreOrder", ignoreOrderBox.checked ? "1" : "0"); checkState.clear(); render(); });
   function markPending(name) {
     const x = seat.groups.find(y => y.group.name === name);
     if (x && !inLauncher(x)) return;
@@ -215,9 +230,23 @@
     // And ones here that are kept out of the launcher but still in it.
     const out = seat.groups.filter(x => !inLauncher(x) && launcherNames.some(n => n.toLowerCase() === x.group.name.toLowerCase())).map(x => x.group.name);
     ex.hidden = !extra.length && !out.length;
-    if (extra.length) ex.append("In the EVE launcher but not here: " + extra.join(", ") + ". Delete them in the launcher (Manage launch groups → the group → Delete), or add them here in Your accounts.");
+    // 7 Dec: each with a two-click Delete (the app presses the launcher's trash and confirms
+    // the launcher's own question for that group).
+    const delBtn = (n) => {
+      const b = el("button", "btn small", "🗑 " + n);
+      b.title = "Delete “" + n + "” in the EVE launcher (click twice). Hands off for a few seconds.";
+      b.style.margin = "2px 4px 2px 0";
+      armed(b, "Click again: delete “" + n + "” in the launcher", async () => {
+        status("Deleting " + n + " in the launcher… hands off.");
+        try { status(await invoke("launcher_group_delete", { group: n })); launcherNames = launcherNames.filter(x => x.toLowerCase() !== n.toLowerCase()); }
+        catch (e) { status("Couldn't delete " + n + ": " + e); }
+        invoke("launcher_group_names").then(x => { launcherNames = x || launcherNames; render(); }).catch(() => render());
+      });
+      return b;
+    };
+    if (extra.length) { ex.append("In the EVE launcher but not here (old groups): "); extra.forEach(n => ex.append(delBtn(n))); }
     if (extra.length && out.length) ex.append(el("br"));
-    if (out.length) ex.append("Kept out of the EVE launcher here but still in it: " + out.join(", ") + ". Delete them in the launcher, or switch them back on (the group → “Not in the EVE launcher”).");
+    if (out.length) { ex.append("Kept out of the EVE launcher here but still in it: "); out.forEach(n => ex.append(delBtn(n))); ex.append(" (or switch them back on: the group → “Not in the EVE launcher”)."); }
   }
 
   // ---- Stacks --------------------------------------------------------------------------------
@@ -347,10 +376,10 @@
     if (r.missing.length) parts.push("To add:\n" + r.missing.map(line).join("\n"));
     if (r.extra.length) parts.push("To remove:\n" + r.extra.map(line).join("\n"));
     if (r.profile.length) parts.push("Wrong profile:\n" + r.profile.map(x => "  " + x.account + " · " + (x.character || "login screen") + " · " + (x.has || "none") + " → " + x.wants).join("\n"));
-    if (r.order) parts.push("Rows are out of launch order: Update re-adds them in account order.");
+    if (r.order && !ignoreOrderBox.checked) parts.push("Rows are out of launch order: Update puts them in account order.");
     if (r.unknown.length) parts.push("Don't know the launcher account of: " + r.unknown.join(", "));
     const ok = !parts.length;
-    return { text: ok ? "✓ Matches the launcher" : parts.join("\n"), fix: !ok && !(r.unknown.length && !r.missing.length && !r.extra.length && !r.profile.length && !r.order && r.in_launcher) };
+    return { text: ok ? "✓ Matches the launcher" : parts.join("\n"), fix: !ok && !(r.unknown.length && !r.missing.length && !r.extra.length && !r.profile.length && !(r.order && !ignoreOrderBox.checked) && r.in_launcher) };
   }
   async function checkGroup(name) {
     const r = await invoke("launcher_group_check", { group: name }).catch(e => ({ error: String(e) }));
@@ -360,7 +389,7 @@
     return st;
   }
   async function updateGroup(name) {
-    const done = await invoke("launcher_group_update", { group: name }).catch(e => "✗ " + e);
+    const done = await invoke("launcher_group_update", { group: name, rebuild: updMode.value === "rebuild", ignoreOrder: ignoreOrderBox.checked }).catch(e => "✗ " + e);
     await new Promise(res => setTimeout(res, 5000));
     const st = await checkGroup(name);
     st.text = done + "\n" + st.text; checkState.set(name, st);
@@ -796,6 +825,7 @@
       const st = await updateGroup(n);
       const ok = st.text.includes("✓ Matches");
       lines.push((ok ? "✓ " : "⚠ ") + n + (ok ? "" : ": " + st.text.split("\n")[0]));
+      if (st.text.includes("you pressed Esc")) { lines.push("Stopped (Esc): the rest weren't touched."); break; }
     }
     allResult.textContent = lines.join("\n");
     document.getElementById("updateAll").hidden = !launcherGroups().some(n => (checkState.get(n) || {}).fix);
