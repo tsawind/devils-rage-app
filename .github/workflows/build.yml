@@ -117,6 +117,10 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_STRIP: none
+          # 7 Dec (Tsa: faster to test while in dev mode): dev builds skip the slow whole-program
+          # optimising (about half the build time); beta and stable keep it.
+          CARGO_PROFILE_RELEASE_LTO: ${{ needs.version.outputs.channel == 'dev' && 'off' || 'true' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.version.outputs.channel == 'dev' && '16' || '1' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -143,6 +147,10 @@ jobs:
           # spot from Windows can be named (uploaded to the release below).
           CARGO_PROFILE_RELEASE_DEBUG: ${{ matrix.platform == 'windows-latest' && 'line-tables-only' || '0' }}
           CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.platform == 'windows-latest' && 'none' || 'symbols' }}
+          # 7 Dec (Tsa: faster to test while in dev mode): dev builds skip the slow whole-program
+          # optimising (about half the build time); beta and stable keep it.
+          CARGO_PROFILE_RELEASE_LTO: ${{ needs.version.outputs.channel == 'dev' && 'off' || 'true' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.version.outputs.channel == 'dev' && '16' || '1' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

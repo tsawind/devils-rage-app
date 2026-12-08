@@ -381,6 +381,67 @@ pub fn run_peepshow(context: tauri::Context<tauri::Wry>) {
     run(context)
 }
 
+/// 7 Dec (Tsa: "faster to make changes and test new setup, features, bugs"): on dev builds
+/// only, a page in %LOCALAPPDATA%\com.tsawind.devilsrage\dev-ui is used instead of the one
+/// built in (both programs), so a page change is tried with Reload instead of a new build.
+/// Delete the folder (or update) to go back to the built-in pages. Beta and stable never look.
+struct DevPages {
+    dir: std::path::PathBuf,
+    built_in: Box<dyn tauri::Assets<tauri::Wry>>,
+}
+
+impl tauri::Assets<tauri::Wry> for DevPages {
+    fn get(&self, key: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let rel = key.as_ref().trim_start_matches('/');
+        let safe = !rel.is_empty() && !rel.split('/').any(|part| part.is_empty() || part == ".." || part.contains(':') || part.contains('\\'));
+        if safe {
+            if let Ok(bytes) = std::fs::read(self.dir.join(rel)) {
+                return Some(std::borrow::Cow::Owned(bytes));
+            }
+        }
+        self.built_in.get(key)
+    }
+
+    fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> {
+        self.built_in.iter()
+    }
+
+    fn csp_hashes(&self, html_path: &tauri::utils::assets::AssetKey) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> {
+        self.built_in.csp_hashes(html_path)
+    }
+
+    fn setup(&self, app: &tauri::App<tauri::Wry>) {
+        self.built_in.setup(app)
+    }
+}
+
+/// Stands in for a moment while the built-in pages are taken out to be wrapped.
+struct NoPages;
+
+impl tauri::Assets<tauri::Wry> for NoPages {
+    fn get(&self, _key: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> {
+        None
+    }
+
+    fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> {
+        Box::new(std::iter::empty())
+    }
+
+    fn csp_hashes(&self, _html_path: &tauri::utils::assets::AssetKey) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> {
+        Box::new(std::iter::empty())
+    }
+}
+
+fn with_dev_pages(mut context: tauri::Context<tauri::Wry>) -> tauri::Context<tauri::Wry> {
+    if !context.package_info().version.pre.as_str().starts_with("dev") {
+        return context;
+    }
+    let Some(dir) = shared::app_local("dev-ui").filter(|d| d.is_dir()) else { return context };
+    let built_in = context.set_assets(Box::new(NoPages));
+    context.set_assets(Box::new(DevPages { dir, built_in }));
+    context
+}
+
 /// 23 Nov: Peepshow's own identity on the taskbar, so Windows shows its own (DP) icon and never
 /// files its windows under the Devils app's button or an old cached icon.
 fn own_taskbar_identity(id: &str) {
@@ -406,6 +467,7 @@ fn own_taskbar_identity(id: &str) {
 /// The Devils app (src/main.rs), or Peepshow when `run_peepshow` set it.
 pub fn run(context: tauri::Context<tauri::Wry>) {
     mainthread::log_panics();
+    let context = with_dev_pages(context);
     let tools = clienttools::on();
     // 21 Nov: one copy of the app at a time (two copies drew two sets of client bars that
     // fought over the same spot). A second start brings the running app forward instead.
@@ -772,6 +834,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             let s = settings::load(&handle);
             let version = app.package_info().version.to_string();
             log::info!("Devil's Rage {version} starting");
+            if app.package_info().version.pre.as_str().starts_with("dev") && shared::app_local("dev-ui").is_some_and(|d| d.is_dir()) {
+                log::info!("dev pages: pages in the dev-ui folder are used instead of the built-in ones");
+            }
             let channel = s.channel(&handle);
 
             // Stable builds show just the name; test builds show which build it
