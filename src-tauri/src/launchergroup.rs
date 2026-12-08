@@ -1374,6 +1374,25 @@ mod imp {
         focused(ua).is_some_and(|f| unsafe { ua.CompareElements(&f, el) }.is_ok_and(|b| b.as_bool()))
     }
 
+    /// 7 Dec (All Omega's 6th row: "couldn't put the keyboard in the Client profile box"): a box
+    /// below the visible part of the screen is scrolled into view first.
+    fn focus_seen(ua: &IUIAutomation, el: &IUIAutomationElement) -> bool {
+        if focus_on(ua, el) {
+            return true;
+        }
+        for _ in 0..3 {
+            if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(el, UIA_ScrollItemPatternId) {
+                // SAFETY: a plain call on a launcher element.
+                let _ = unsafe { p.ScrollIntoView() };
+            }
+            std::thread::sleep(Duration::from_millis(600));
+            if focus_on(ua, el) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Put the keyboard in one box (the only step that isn't a key) and check it's there.
     fn focus_on(ua: &IUIAutomation, el: &IUIAutomationElement) -> bool {
         for _ in 0..3 {
@@ -1720,8 +1739,9 @@ mod imp {
     /// says how far off the count was: the next try corrects it (from where the list starts, or
     /// from the profile now picked). Only the exact name counts; three tries at most.
     fn kb_profile(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, profile: &str, profiles: &[String]) -> Result<(), String> {
-        let place = |name: &str| profiles.iter().position(|p| p.trim().eq_ignore_ascii_case(name.trim()));
-        let want = place(profile).ok_or(format!("there's no client profile \"{profile}\" on this PC: stopped"))? as i64;
+        let mut list: Vec<String> = profiles.to_vec();
+        let place = |list: &[String], name: &str| list.iter().position(|p| p.trim().eq_ignore_ascii_case(name.trim()));
+        let mut want = place(&list, profile).ok_or(format!("there's no client profile \"{profile}\" on this PC: stopped"))? as i64;
         let shows = |nodes: &[Node]| row_text(nodes, group, r).map(|t| t.2).unwrap_or_default();
         let exact = |s: &str| s.trim().eq_ignore_ascii_case(profile.trim());
         // Moves to try, Down positive / Up negative.
@@ -1738,15 +1758,28 @@ mod imp {
             }
             let nodes = scan(ua, root);
             let p = row_nodes(&nodes, group).get(r).and_then(|x| x.2).ok_or("no Client profile box on the row")?;
-            if !is_focused(ua, &nodes[p].el) && !focus_on(ua, &nodes[p].el) {
+            if !is_focused(ua, &nodes[p].el) && !focus_seen(ua, &nodes[p].el) {
                 return Err("couldn't put the keyboard in the Client profile box: nothing picked".into());
             }
             std::thread::sleep(Duration::from_millis(900));
             if attempt == 0 {
-                // 7 Dec (Tsa: "can't it read the dropdown list too?"): what the open list shows
-                // to the app, to learn whether it can read the options.
-                let seen: Vec<String> = scan(ua, root).iter().filter(|n| n.kind == UIA_ListItemControlTypeId.0 && !n.name.trim().is_empty()).map(|n| n.name.trim().chars().take(24).collect()).take(40).collect();
-                log::info!("launcher: the open profile list shows {} item(s): {}", seen.len(), seen.join(" | "));
+                // 7 Dec (Tsa: "can't it read the dropdown list too?"): it can, every option in
+                // order. When the open list has the profile, its own order gives the count.
+                let seen: Vec<String> = scan(ua, root)
+                    .iter()
+                    .filter(|n| n.kind == UIA_ListItemControlTypeId.0 && !n.name.trim().is_empty() && !n.name.to_lowercase().contains("start typing"))
+                    .map(|n| n.name.trim().to_string())
+                    .collect();
+                if let Some(i) = seen.iter().position(|x| x.eq_ignore_ascii_case(profile.trim())) {
+                    if i as i64 != want {
+                        log::info!("launcher: the open list has \"{profile}\" {} down, the profile folders said {}", i + 1, want + 1);
+                    }
+                    list = seen;
+                    want = i as i64;
+                    moves = want + 1;
+                } else {
+                    log::info!("launcher: the open list ({} options) has no \"{profile}\": counting from the profile folders", seen.len());
+                }
             }
             for _ in 0..moves.unsigned_abs() {
                 key_ok(if moves > 0 { keys::down(hwnd) } else { keys::up(hwnd) })?;
@@ -1764,7 +1797,7 @@ mod imp {
                 return Ok(());
             }
             tried.push(moves);
-            let Some(got) = place(&now) else {
+            let Some(got) = place(&list, &now) else {
                 return Err(format!("the box shows \"{now}\" instead of \"{profile}\": stopped"));
             };
             let got = got as i64;
