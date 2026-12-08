@@ -1532,6 +1532,7 @@ pub fn close_previews(app: AppHandle) {
     save_soon(&app);
     let all = all_open(&app);
     destroy_all(&app, all);
+    crate::nativepreview::close_all();
     // A preview whose page died (e.g. Windows ran out of memory) is still a window but no
     // longer a webview window: close those by their window too.
     let frames: Vec<tauri::Window> = app.windows().into_iter().filter(|(label, _)| label.starts_with(PREFIX)).map(|(_, w)| w).collect();
