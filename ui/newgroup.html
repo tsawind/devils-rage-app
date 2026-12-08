@@ -682,7 +682,7 @@
   };
   $("kindPi").addEventListener("click", () => startKind({ name: "PI ", preset: "alt", chars: "baseline", window: [1918, 1024] }));
   $("kindStack").addEventListener("click", () => startKind({ name: "", preset: "alt", chars: "baseline", window: [1918, 1024] }));
-  $("kindMain").addEventListener("click", () => startKind({ name: "", preset: "main", chars: "own" }));
+  $("kindMain").addEventListener("click", () => startKind({ name: "", preset: "hq", chars: "own" }));
   $("kindScan").addEventListener("click", () => startKind({ name: "Scan", preset: "main", chars: "own" }));
   $("back").addEventListener("click", () => go(step - 1));
   $("next").addEventListener("click", () => { if (!valid(step)) go(step + 1); });
