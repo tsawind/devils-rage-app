@@ -135,6 +135,12 @@ pub struct Power {
     /// default; `trim` still covers everyone.
     #[serde(default = "yes")]
     pub trim_logins: bool,
+    /// 8 Dec (Tsa: 7 GB in use before any client opened): when clients start launching, every
+    /// other program hands its memory back to Windows (to the page file on the SSD; each pulls
+    /// back what it uses, a short hitch when you go back to it), and again if memory passes 90%
+    /// while they load. EVE, Windows' desktop and sound, and the previews are left alone.
+    #[serde(default = "yes")]
+    pub make_room: bool,
     #[serde(default)]
     pub custom: Option<Rule>,
     /// 28 Nov: the group you're cycling stays awake (no thread limit, no memory handed back)
@@ -160,6 +166,13 @@ pub struct Power {
 
 fn ten() -> u32 {
     10
+}
+
+/// Programs never asked to hand their memory back when making room: EVE, Windows' desktop
+/// compositor (every window's picture, the previews' too), its sound engine, and WebView2 (our
+/// previews and pages).
+pub fn keep_resident(exe: &str) -> bool {
+    matches!(exe, "exefile.exe" | "dwm.exe" | "audiodg.exe" | "msedgewebview2.exe" | "csrss.exe" | "devils-rage-app.exe" | "devils rage.exe" | "devils-peepshow.exe")
 }
 
 /// The thread count "auto" and "target" give parked clients right now (moved by the watcher).
@@ -196,7 +209,7 @@ pub fn next_threads(now: u32, all: u32, level: &str, target: u32, fps: Option<f3
 
 impl Default for Power {
     fn default() -> Self {
-        Power { level: "off".into(), target_fps: 10, trim: false, trim_logins: true, custom: None, awake: true, visible: true, launching: true, minimize: false }
+        Power { level: "off".into(), target_fps: 10, trim: false, trim_logins: true, make_room: true, custom: None, awake: true, visible: true, launching: true, minimize: false }
     }
 }
 
@@ -575,6 +588,9 @@ pub fn start(app: &AppHandle) {
             let mut boosted: std::collections::HashSet<u32> = std::collections::HashSet::new();
             // dev.325: the limiter's last step ("auto" / "target").
             let mut last_step = Instant::now();
+            // 8 Dec: making room (other programs' memory handed back) when a launch starts.
+            let mut was_launching = false;
+            let mut made_room_at: Option<Instant> = None;
             loop {
                 std::thread::sleep(Duration::from_millis(150));
                 if !crate::clienttools::on() && crate::clienttools::peepshow_owns() {
@@ -631,6 +647,18 @@ pub fn start(app: &AppHandle) {
                 }
                 let mut waiting: Vec<u32> = pids.iter().copied().filter(|p| !loaded.contains(p)).collect();
                 waiting.sort_by_key(|p| first_seen.get(p).copied());
+                let launching_now = !waiting.is_empty();
+                if power.make_room && power.launching && launching_now && (!was_launching || (ram_pct > 90.0 && made_room_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)))) {
+                    made_room_at = Some(Instant::now());
+                    let mut skip = pids.clone();
+                    skip.push(std::process::id());
+                    let why = if was_launching { "memory past 90%" } else { "a launch started" };
+                    std::thread::spawn(move || {
+                        let (count, freed) = imp::trim_others(&skip);
+                        log::info!("client power: made room ({why}): {count} other programs handed back {:.1} GB", freed as f32 / 1024.0);
+                    });
+                }
+                was_launching = launching_now;
                 let in_slot = waiting.iter().filter(|p| slot_since.contains_key(p)).count();
                 let slots = if power.launching { launch_slots(in_slot, slot_since.iter().filter(|(p, t)| !loaded.contains(*p) && t.elapsed() < YOUNG).count(), ram_pct, ram_free_mb, imp::threads()) } else { usize::MAX };
                 // One new slot per tick at most, so the memory reading can catch up.
@@ -967,8 +995,11 @@ mod tests {
         let p: Power = serde_json::from_str(r#"{"level":"max","trim":true,"mute":true}"#).unwrap();
         assert_eq!(p.rule(), Some(Rule::threads(1)));
         assert!(p.trim);
-        // A file from before 8 Dec: login screens' memory is handed back by default.
+        // A file from before 8 Dec: login screens' memory is handed back by default, and room
+        // is made when a launch starts.
         assert!(p.trim_logins);
+        assert!(p.make_room);
+        assert!(keep_resident("exefile.exe") && keep_resident("dwm.exe") && !keep_resident("discord.exe"));
     }
 }
 
@@ -1039,6 +1070,8 @@ mod imp {
         fn GetProcessTimes(process: Handle, created: *mut FileTime, exited: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
         fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
         fn K32EmptyWorkingSet(process: Handle) -> i32;
+        fn K32EnumProcesses(pids: *mut u32, bytes: u32, needed: *mut u32) -> i32;
+        fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
         fn K32GetProcessMemoryInfo(process: Handle, counters: *mut MemoryCounters, size: u32) -> i32;
         fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
     }
@@ -1402,6 +1435,59 @@ mod imp {
         }
     }
 
+    /// A process's program file name, lower case ("discord.exe").
+    fn exe_name(pid: u32) -> Option<String> {
+        // SAFETY: a read-only query on a process we open and close here.
+        unsafe {
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if p.is_null() {
+                return None;
+            }
+            let mut buf = [0u16; 520];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(p);
+            if !ok {
+                return None;
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            path.rsplit(['\\', '/']).next().map(|n| n.to_lowercase())
+        }
+    }
+
+    /// 8 Dec: every other program hands its memory back to Windows (EmptyWorkingSet, like
+    /// RAMMap's "Empty working sets"). Left alone: `skip` (EVE clients, us), EVE itself, Windows'
+    /// desktop (dwm: every window's picture) and sound (audiodg), and WebView2 (our previews).
+    /// (programs, MB handed back).
+    pub fn trim_others(skip: &[u32]) -> (u32, u32) {
+        let mut pids = vec![0u32; 4096];
+        let mut needed = 0u32;
+        // SAFETY: a buffer of the size we pass.
+        if unsafe { K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut needed) } == 0 {
+            return (0, 0);
+        }
+        pids.truncate(needed as usize / 4);
+        let (mut count, mut freed) = (0u32, 0u32);
+        for pid in pids {
+            if pid <= 4 || skip.contains(&pid) {
+                continue;
+            }
+            let Some(name) = exe_name(pid) else { continue };
+            if super::keep_resident(&name) {
+                continue;
+            }
+            let before = memory(pid).0;
+            if before < 20 {
+                continue;
+            }
+            trim(pid);
+            let after = memory(pid).0;
+            count += 1;
+            freed += before.saturating_sub(after);
+        }
+        (count, freed)
+    }
+
     /// (in RAM, committed) MB.
     pub fn memory(pid: u32) -> (u32, u32) {
         // SAFETY: a read-only query on a process we open and close here.
@@ -1563,6 +1649,9 @@ mod imp {
         std::collections::HashSet::new()
     }
     pub fn trim(_pid: u32) {}
+    pub fn trim_others(_skip: &[u32]) -> (u32, u32) {
+        (0, 0)
+    }
     pub fn minimize(_handle: isize) {}
     pub fn memory(_pid: u32) -> (u32, u32) {
         (0, 0)
