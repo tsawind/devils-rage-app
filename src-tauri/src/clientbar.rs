@@ -979,6 +979,14 @@ pub fn start(app: AppHandle) {
 /// 7 Dec (Tsa: "make them drawn natively"): one look at every client with the native bars
 /// (nativebar.rs): placed exactly like the web bars, but drawn by us, so no web page per client.
 fn native_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool, i32, i32, i32))>) {
+    // Windows wouldn't make the bars' windows on this PC: back to the web bars (⚙ can try again).
+    if crate::nativebar::broken() {
+        log::warn!("client bars: the drawn bars couldn't be made here, so back to the web bars");
+        change(app, |s| s.native = false);
+        crate::nativebar::close_all();
+        shown.clear();
+        return;
+    }
     let wanted = settings(app);
     let open: HashMap<String, isize> = crate::clipboard::open_clients().into_iter().filter(|(n, _)| wanted.wants(n)).collect();
     // Web bars from before the switch.
@@ -1321,6 +1329,9 @@ fn close_bar_menu_for(app: &AppHandle, name: &str) {
 /// 7 Dec: bars drawn natively (on) or as web pages (off); for trying one against the other.
 #[tauri::command]
 pub fn clientbar_native(app: AppHandle, on: bool) {
+    if on {
+        crate::nativebar::reset();
+    }
     change(&app, |s| s.native = on);
 }
 

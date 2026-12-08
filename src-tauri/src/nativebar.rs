@@ -180,6 +180,35 @@ struct Bar {
     nudge_until: Option<Instant>,
     /// What the window's shape was last set for (content left, width, frame, height).
     shaped: Option<(i32, i32, bool, i32, i32)>,
+    /// When Windows last refused to make this bar's window (tried again after a while, not on
+    /// every look).
+    failed: Option<Instant>,
+}
+
+/// How many times Windows refused to make a bar's window. After a few, clientbar.rs goes back
+/// to the web bars by itself (8 Dec: on Tsa's PC every bar failed and was retried many times a
+/// second, each retry also moving the login screens).
+static FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const GIVE_UP_AFTER: u32 = 3;
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// Whether the native bars can't be made on this PC (go back to the web bars).
+pub fn broken() -> bool {
+    FAILS.load(std::sync::atomic::Ordering::SeqCst) >= GIVE_UP_AFTER
+}
+
+/// Turned back on by hand (⚙): try making the bars again.
+pub fn reset() {
+    FAILS.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn note_failed(name: &str) {
+    FAILS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    with_bars(|b| {
+        if let Some(bar) = b.get_mut(name) {
+            bar.failed = Some(Instant::now());
+        }
+    });
 }
 
 static BARS: Mutex<Option<HashMap<String, Bar>>> = Mutex::new(None);
@@ -201,13 +230,21 @@ pub fn names() -> Vec<String> {
 
 /// Ask for a bar for this client (made on the bars' thread; `hwnd_of` has it a moment later).
 pub fn ensure(name: &str) {
-    let new = with_bars(|b| {
-        if b.contains_key(name) {
-            return false;
+    // (new, try making the window again)
+    let (new, retry) = with_bars(|b| {
+        if let Some(bar) = b.get_mut(name) {
+            if bar.hwnd == 0 && bar.failed.is_some_and(|t| t.elapsed() >= RETRY_AFTER) && !broken() {
+                bar.failed = None;
+                return (false, true);
+            }
+            return (false, false);
         }
         b.insert(name.to_string(), Bar::default());
-        true
+        (true, false)
     });
+    if retry {
+        imp::request(Cmd::Create(name.to_string()));
+    }
     if new {
         imp::request(Cmd::Create(name.to_string()));
         let name = name.to_string();
@@ -318,6 +355,8 @@ mod imp {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -371,7 +410,7 @@ mod imp {
                 lpfnWndProc: Some(proc_),
                 cbClsExtra: 0,
                 cbWndExtra: 0,
-                hInstance: std::ptr::null_mut(),
+                hInstance: GetModuleHandleW(std::ptr::null()),
                 hIcon: std::ptr::null_mut(),
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                 hbrBackground: std::ptr::null_mut(),
@@ -379,7 +418,9 @@ mod imp {
                 lpszClassName: class.as_ptr(),
                 hIconSm: std::ptr::null_mut(),
             };
-            RegisterClassExW(&wc);
+            if RegisterClassExW(&wc) == 0 {
+                log::warn!("client bars: Windows wouldn't take the bar's window class (error {})", GetLastError());
+            }
             // Make sure the thread has a message queue before anyone posts to it.
             let mut msg: MSG = std::mem::zeroed();
             PeekMessageW(&mut msg, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
@@ -403,7 +444,7 @@ mod imp {
             match cmd {
                 Cmd::Create(name) => {
                     // Still wanted? (it may have been taken off while queued)
-                    if !with_bars(|b| b.get(&name).is_some_and(|bar| bar.hwnd == 0)) {
+                    if !with_bars(|b| b.get(&name).is_some_and(|bar| bar.hwnd == 0 && bar.failed.is_none())) {
                         continue;
                     }
                     let title = wide(&format!("{name} · bar"));
@@ -420,13 +461,15 @@ mod imp {
                             34,
                             std::ptr::null_mut(),
                             std::ptr::null_mut(),
-                            std::ptr::null_mut(),
+                            GetModuleHandleW(std::ptr::null()),
                             std::ptr::null(),
                         )
                     } as isize;
                     if hwnd == 0 {
-                        log::warn!("client bar for {name}: Windows wouldn't make its window");
-                        with_bars(|b| b.remove(&name));
+                        // SAFETY: reads this thread's last error, right after the failed call.
+                        let error = unsafe { GetLastError() };
+                        log::warn!("client bar for {name}: Windows wouldn't make its window (error {error})");
+                        super::note_failed(&name);
                         continue;
                     }
                     // SAFETY: a repeating timer on our own new window.
