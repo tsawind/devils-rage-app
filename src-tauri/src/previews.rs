@@ -32,6 +32,191 @@ pub(crate) fn label_for(name: &str) -> String {
     format!("{PREFIX}{}", crate::shared::window_slug(name))
 }
 
+// ---- A preview window: the old web page or the one Peepshow draws (8 Dec) -------------------
+
+#[derive(Clone)]
+pub(crate) enum Pv {
+    Web(WebviewWindow),
+    Native(String),
+}
+
+impl Pv {
+    pub(crate) fn name(&self) -> Option<String> {
+        match self {
+            Pv::Web(w) => name_of_window(w),
+            Pv::Native(n) => Some(n.clone()),
+        }
+    }
+
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Pv::Web(w) => w.label().to_string(),
+            Pv::Native(n) => label_for(n),
+        }
+    }
+
+    /// Its spot on screen (outer), physical px.
+    pub(crate) fn rect(&self) -> Option<crate::clientwindows::Spot> {
+        match self {
+            Pv::Web(w) => crate::previewtools::preview_rect(w),
+            Pv::Native(n) => crate::nativepreview::rect_of(n).map(|(x, y, w, h)| crate::clientwindows::Spot { x, y, w, h }),
+        }
+    }
+
+    pub(crate) fn set_rect(&self, x: i32, y: i32, w: u32, h: u32) {
+        match self {
+            Pv::Web(win) => {
+                let _ = win.set_position(PhysicalPosition::new(x, y));
+                let _ = win.set_size(PhysicalSize::new(w, h));
+            }
+            Pv::Native(n) => crate::nativepreview::set_rect(n, x, y, w as i32, h as i32),
+        }
+    }
+
+    pub(crate) fn set_size(&self, w: u32, h: u32) {
+        match self {
+            Pv::Web(win) => {
+                let _ = win.set_size(PhysicalSize::new(w, h));
+            }
+            Pv::Native(n) => {
+                if let Some(r) = self.rect() {
+                    crate::nativepreview::set_rect(n, r.x, r.y, w as i32, h as i32);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn show(&self) {
+        match self {
+            Pv::Web(w) => {
+                let _ = w.show();
+            }
+            Pv::Native(n) => crate::nativepreview::show(n, true),
+        }
+    }
+
+    pub(crate) fn hide(&self) {
+        match self {
+            Pv::Web(w) => {
+                let _ = w.hide();
+            }
+            Pv::Native(n) => crate::nativepreview::show(n, false),
+        }
+    }
+
+    pub(crate) fn visible(&self) -> bool {
+        match self {
+            Pv::Web(w) => w.is_visible().unwrap_or(false),
+            Pv::Native(n) => crate::nativepreview::visible(n),
+        }
+    }
+
+    pub(crate) fn hwnd(&self) -> Option<isize> {
+        match self {
+            Pv::Web(w) => crate::clientbar::our_hwnd(w),
+            Pv::Native(n) => crate::nativepreview::hwnd_of(n),
+        }
+    }
+
+    /// Place clients: the others fade (Some(alpha)) or come back (None).
+    pub(crate) fn ghost(&self, alpha: Option<f64>) {
+        match self {
+            Pv::Web(w) => {
+                let arg = alpha.map_or("null".to_string(), |a| a.to_string());
+                let _ = w.eval(format!("window.__placeGhost && window.__placeGhost({arg});"));
+            }
+            Pv::Native(n) => crate::nativepreview::update(n, |l| l.ghost = alpha.unwrap_or(1.0)),
+        }
+    }
+}
+
+/// Previews drawn by Peepshow (on by default; Windows only).
+pub(crate) fn native_on(app: &AppHandle) -> bool {
+    cfg!(windows) && with_layout(app, |layout| layout.native)
+}
+
+/// Every open preview, of either kind.
+pub(crate) fn all_open(app: &AppHandle) -> Vec<Pv> {
+    let mut out: Vec<Pv> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(PREFIX)).map(|(_, w)| Pv::Web(w)).collect();
+    out.extend(crate::nativepreview::names().into_iter().map(Pv::Native));
+    out
+}
+
+/// One client's open preview, of either kind.
+pub(crate) fn preview_of(app: &AppHandle, name: &str) -> Option<Pv> {
+    if crate::nativepreview::hwnd_of(name).is_some() {
+        return Some(Pv::Native(name.to_string()));
+    }
+    app.get_webview_window(&label_for(name)).map(Pv::Web)
+}
+
+/// What a drawn preview shows now (from the same settings the page used).
+fn native_look(app: &AppHandle, name: &str) -> crate::nativepreview::Look {
+    let prefs = prefs_for(app, name);
+    let marks = with_layout(app, |layout| layout.group_marks);
+    let login = crate::clipboard::is_login_label(name);
+    let stacks = if marks && !login { crate::launch::stacks_for(app, name) } else { Vec::new() };
+    let stacks = stacks
+        .iter()
+        .map(|s| crate::nativepreview::Square {
+            id: s["id"].as_str().map(str::to_string).or_else(|| s["id"].as_u64().map(|n| n.to_string())).unwrap_or_default(),
+            color: s["color"].as_str().and_then(crate::nativepreview::parse_color).unwrap_or(0xff8c1a),
+            state: s["state"].as_str().unwrap_or("out").to_string(),
+        })
+        .collect();
+    let enter = if login { crate::lastlogin::enter_character(app.clone(), name.to_string()).map(|c| format!(" · ⏎ {c}")).unwrap_or_default() } else { String::new() };
+    let old = crate::nativepreview::look_of(name);
+    let front = LAST_FRONT.lock().unwrap().clone();
+    let no_picture = crate::previewgpu::state(&label_for(name)) == Some(false);
+    crate::nativepreview::Look {
+        name: name.to_string(),
+        enter,
+        login,
+        mark: crate::incognito::character_mark(name.to_string()).map(str::to_string),
+        edit: edit_mode(app),
+        enabled: prefs.enabled,
+        click_through: prefs.click_through,
+        active: front.as_deref() == Some(name),
+        stacks,
+        msg: no_picture.then(|| "No picture from the graphics card".to_string()),
+        ghost: old.map_or(1.0, |l| l.ghost),
+    }
+}
+
+/// 8 Dec: something happened on a drawn preview (nativepreview.rs; on a thread of its own).
+pub fn native_event(ev: crate::nativepreview::Event) {
+    use crate::nativepreview::Event;
+    let Some(app) = crate::mainthread::app().cloned() else { return };
+    match ev {
+        Event::Focus(name) => {
+            crate::capture::focus_client(&name);
+        }
+        Event::Menu(name) => crate::previewtools::preview_menu_open(app, name),
+        Event::Hover(name) => preview_hover(name),
+        Event::Square(name, group, on) => {
+            if let Err(err) = set_preview_group(app.clone(), name.clone(), group, on) {
+                log::info!("previews: {name}'s stack square: {err}");
+                refresh_modes(&app);
+            }
+        }
+        Event::Close(name) => close_preview_named(&app, &name),
+        Event::Placed(name, x, y, w, h) => {
+            if !edit_mode(&app) {
+                return;
+            }
+            with_layout(&app, |layout| {
+                let prefs = layout.clients.entry(name.clone()).or_default();
+                prefs.x = Some(x);
+                prefs.y = Some(y);
+                prefs.w = Some(w.max(1) as u32);
+                prefs.h = Some(h.max(1) as u32);
+            });
+            save_soon(&app);
+            crate::mainthread::run(move |app| crate::previewtools::on_preview_changed(app, &name));
+        }
+    }
+}
+
 // ---- Saved layout --------------------------------------------------------------------------
 
 fn yes() -> bool {
@@ -116,6 +301,10 @@ pub struct Layout {
     /// instead of pictures made by the app.
     #[serde(default = "yes")]
     pub gpu: bool,
+    /// 8 Dec: the previews' top layer (name, marks, squares, frame, clicks) drawn by Peepshow
+    /// itself (nativepreview.rs) instead of a WebView2 page each. Off: the old web previews.
+    #[serde(default = "yes")]
+    pub native: bool,
 }
 
 /// At most this many previews open by themselves (more can still be opened by hand).
@@ -144,6 +333,7 @@ impl Default for Layout {
             snap_rows: 8,
             group_marks: true,
             gpu: true,
+            native: true,
         }
     }
 }
@@ -221,8 +411,15 @@ fn mode_json(app: &AppHandle, name: &str) -> serde_json::Value {
     })
 }
 
-/// Push the mode to one preview window: click-through (locked mode only) and its page.
-pub(crate) fn apply_mode(app: &AppHandle, window: &WebviewWindow, name: &str) {
+/// Push the mode to one preview: click-through (locked mode only) and what it shows.
+pub(crate) fn apply_mode(app: &AppHandle, pv: &Pv, name: &str) {
+    let window = match pv {
+        Pv::Web(w) => w,
+        Pv::Native(_) => {
+            crate::nativepreview::set_look(name, native_look(app, name));
+            return;
+        }
+    };
     let prefs = prefs_for(app, name);
     let edit = edit_mode(app);
     let _ = window.set_ignore_cursor_events(!edit && prefs.click_through);
@@ -278,7 +475,7 @@ pub fn preview_alive(name: String) {
 pub fn set_previews_gpu(app: AppHandle, on: bool) {
     with_layout(&app, |layout| layout.gpu = on);
     save_soon(&app);
-    let windows: Vec<WebviewWindow> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(PREFIX)).map(|(_, w)| w).collect();
+    let windows = all_open(&app);
     destroy_all(&app, windows);
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(800));
@@ -358,8 +555,8 @@ pub fn open_previews(app: AppHandle) -> Result<usize, String> {
         .collect();
     let count = wanted.len();
     for name in &wanted {
-        if let Some(existing) = app.get_webview_window(&label_for(name)) {
-            let _ = existing.show();
+        if let Some(existing) = preview_of(&app, name) {
+            existing.show();
             apply_mode(&app, &existing, name);
         }
     }
@@ -374,7 +571,7 @@ pub fn open_previews(app: AppHandle) -> Result<usize, String> {
             if !BUILDING.lock().unwrap().insert(label.clone()) {
                 continue;
             }
-            if app.get_webview_window(&label).is_none() {
+            if preview_of(&app, &name).is_none() {
                 build_preview(&app, &name);
                 built.push(name);
             }
@@ -400,6 +597,10 @@ pub(crate) fn build_preview(app: &AppHandle, name: &str) {
         Some(character) => prefs_for(app, character),
         None => prefs_for(app, name),
     };
+    if native_on(app) {
+        build_native(app, name, &prefs);
+        return;
+    }
     let init = format!(
         "window.__PREVIEW_NAME__ = {};",
         serde_json::Value::String(name.to_string())
@@ -440,7 +641,7 @@ pub(crate) fn build_preview(app: &AppHandle, name: &str) {
         let _ = window.set_position(PhysicalPosition::new(x, y));
     }
     let _ = window.show();
-    apply_mode(app, &window, name);
+    apply_mode(app, &Pv::Web(window.clone()), name);
     // 28 Nov: the picture from the graphics card (Windows' live thumbnail), made on the main
     // thread right under this window.
     if with_layout(app, |layout| layout.gpu) {
@@ -489,6 +690,41 @@ pub(crate) fn build_preview(app: &AppHandle, name: &str) {
             _ => {}
         }
     });
+}
+
+/// 8 Dec: a preview drawn by Peepshow (nativepreview.rs), with the graphics card's thumbnail under
+/// it. Not on the main thread (it waits a moment for the window).
+fn build_native(app: &AppHandle, name: &str, prefs: &ClientPrefs) {
+    let w = prefs.w.unwrap_or(DEFAULT_SIZE.0 as u32).max(MIN_SIZE.0 as u32) as i32;
+    let h = prefs.h.unwrap_or(DEFAULT_SIZE.1 as u32).max(MIN_SIZE.1 as u32) as i32;
+    // Never placed: a step down and right of the last new one (not all on one spot).
+    let (x, y) = match (prefs.x, prefs.y) {
+        (Some(x), Some(y)) => (x, y),
+        _ => {
+            let n = crate::nativepreview::names().len() as i32;
+            (120 + (n % 12) * 24, 120 + (n % 12) * 24)
+        }
+    };
+    let look = native_look(app, name);
+    let Some(overlay) = crate::nativepreview::open(name, (x, y, w, h), look) else {
+        log::warn!("couldn't open the drawn preview for {name}");
+        return;
+    };
+    crate::nativepreview::show(name, true);
+    let label = label_for(name);
+    let source = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).map(|(_, h)| h);
+    match source {
+        Some(source) => {
+            let (app2, name2) = (app.clone(), name.to_string());
+            let _ = app.run_on_main_thread(move || {
+                crate::previewgpu::attach(&label, overlay, source);
+                if crate::previewgpu::state(&label) == Some(false) {
+                    crate::nativepreview::set_look(&name2, native_look(&app2, &name2));
+                }
+            });
+        }
+        None => crate::previewgpu::no_thumb(&label),
+    }
 }
 
 /// 28 Nov: a preview window Tauri lost track of (closed and opened again in a moment while a
@@ -680,18 +916,15 @@ pub fn set_preview_edit(app: AppHandle, on: bool) -> Result<(), String> {
         // Make sure every open client has a preview to arrange.
         let _ = open_previews(app.clone());
     }
-    for (label, window) in app.webview_windows() {
-        if !label.starts_with(PREFIX) {
-            continue;
-        }
-        let Some(name) = name_of_window(&window) else {
+    for pv in all_open(&app) {
+        let Some(name) = pv.name() else {
             continue;
         };
         if !on && !prefs_for(&app, &name).enabled {
-            destroy_all(&app, vec![window]);
+            destroy_all(&app, vec![pv]);
             continue;
         }
-        apply_mode(&app, &window, &name);
+        apply_mode(&app, &pv, &name);
     }
     Ok(())
 }
@@ -718,11 +951,11 @@ pub fn set_preview_client(
         }
     });
     save_soon(&app);
-    if let Some(window) = app.get_webview_window(&label_for(&name)) {
+    if let Some(pv) = preview_of(&app, &name) {
         if !edit_mode(&app) && !prefs_for(&app, &name).enabled {
-            destroy_all(&app, vec![window]);
+            destroy_all(&app, vec![pv]);
         } else {
-            apply_mode(&app, &window, &name);
+            apply_mode(&app, &pv, &name);
         }
     } else if enabled == Some(true) && crate::clipboard::open_clients().iter().any(|(n, _)| *n == name) {
         // 23 Nov: Shown ticked again: its preview was closed when it was unticked, so open it.
@@ -739,10 +972,10 @@ pub fn set_previews_hide_active(app: AppHandle, on: bool) {
     with_layout(&app, |layout| layout.hide_active = on);
     save_soon(&app);
     if !on {
-        let windows: Vec<WebviewWindow> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(PREFIX)).map(|(_, w)| w).collect();
+        let windows = all_open(&app);
         let _ = app.run_on_main_thread(move || {
             for window in windows {
-                let _ = window.show();
+                window.show();
             }
         });
     } else {
@@ -756,13 +989,7 @@ pub fn set_previews_logins(app: AppHandle, on: bool) {
     with_layout(&app, |layout| layout.login_previews = on);
     save_soon(&app);
     if !on {
-        let gone: Vec<WebviewWindow> = app
-            .webview_windows()
-            .into_iter()
-            .filter(|(l, _)| l.starts_with(PREFIX))
-            .map(|(_, w)| w)
-            .filter(|w| name_of_window(w).is_some_and(|n| crate::clipboard::is_login_label(&n)))
-            .collect();
+        let gone: Vec<Pv> = all_open(&app).into_iter().filter(|p| p.name().is_some_and(|n| crate::clipboard::is_login_label(&n))).collect();
         destroy_all(&app, gone);
     }
 }
@@ -883,6 +1110,13 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
         }
     }
     st.tick += 1;
+    // 8 Dec: drawn previews: the marks and the character Enter logs into, every ~5 s (the page
+    // asked by itself every 5 / 30 s).
+    if st.tick % 60 == 30 {
+        for name in crate::nativepreview::names() {
+            crate::nativepreview::set_look(&name, native_look(app, &name));
+        }
+    }
     hover_square(app);
     sync_gpu(app);
     if st.tick % 40 == 0 {
@@ -902,15 +1136,12 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
         .map(|(name, _)| name)
         .collect();
     if !with_layout(app, |layout| layout.edit) {
-        let gone: Vec<WebviewWindow> = app
-            .webview_windows()
+        let gone: Vec<Pv> = all_open(app)
             .into_iter()
-            .filter(|(label, _)| label.starts_with(PREFIX))
-            .map(|(_, window)| window)
-            .filter(|window| {
+            .filter(|pv| {
                 // 28 Nov (dev.307): by its label, not its title: a dead preview's title can't
                 // be read, and it stayed after its client closed.
-                let label = window.label().to_string();
+                let label = pv.label();
                 !open.iter().chain(st.last_open.iter()).any(|n| label_for(n) == label)
             })
             .collect();
@@ -930,7 +1161,7 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
         let windows: Vec<(String, WebviewWindow)> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(PREFIX)).collect();
         first.retain(|l, _| windows.iter().any(|(w, _)| w == l));
         let last = LAST_FRAME.lock().unwrap().clone().unwrap_or_default();
-        let mut dead: Vec<WebviewWindow> = Vec::new();
+        let mut dead: Vec<Pv> = Vec::new();
         for (label, window) in windows {
             let since = *first.entry(label.clone()).or_insert(now);
             // A hidden preview ("hide the one in front", unticked) doesn't ask: not dead.
@@ -943,7 +1174,7 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
             if now.duration_since(since) > std::time::Duration::from_secs(20) && now.duration_since(asked) > std::time::Duration::from_secs(20) {
                 log::info!("previews: {name}'s preview stopped updating: opening it again");
                 first.remove(&label);
-                dead.push(window);
+                dead.push(Pv::Web(window));
             }
         }
         if !dead.is_empty() {
@@ -988,7 +1219,7 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
             let auto = with_layout(app, |layout| layout.auto_open);
             let app = app.clone();
             // Give a new client a moment to draw something before its preview opens.
-            let open_now = app.webview_windows().keys().filter(|l| l.starts_with(PREFIX)).count();
+            let open_now = all_open(&app).len();
             if paused || !auto {
                 log::info!("no previews for them: {}", if paused { "previews were closed by hand (Open previews starts them again)" } else { "Open by themselves is off" });
             } else if open_now >= AUTO_MAX {
@@ -1018,13 +1249,21 @@ pub fn push_active(app: &AppHandle, name: Option<&str>) {
     let (hide, edit) = with_layout(app, |layout| (layout.hide_active, layout.edit));
     if hide && !edit {
         let front = name.map(str::to_string);
-        let windows: Vec<WebviewWindow> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(PREFIX)).map(|(_, w)| w).collect();
+        let windows = all_open(app);
         let _ = app.run_on_main_thread(move || {
             for window in windows {
-                let is_front = front.is_some() && name_of_window(&window) == front;
-                let _ = if is_front { window.hide() } else { window.show() };
+                let is_front = front.is_some() && window.name() == front;
+                if is_front {
+                    window.hide();
+                } else {
+                    window.show();
+                }
             }
         });
+    }
+    for n in crate::nativepreview::names() {
+        let active = name == Some(n.as_str());
+        crate::nativepreview::update(&n, |l| l.active = active);
     }
     for (label, window) in app.webview_windows() {
         if label.starts_with(PREFIX) {
@@ -1040,9 +1279,9 @@ pub fn push_active(app: &AppHandle, name: Option<&str>) {
 pub fn set_previews_opacity(app: AppHandle, opacity: f64) {
     with_layout(&app, |layout| layout.opacity = opacity.clamp(0.1, 1.0));
     save_soon(&app);
-    for (label, window) in app.webview_windows() {
-        if let (true, Some(name)) = (label.starts_with(PREFIX), name_of_window(&window)) {
-            apply_mode(&app, &window, &name);
+    for pv in all_open(&app) {
+        if let Some(name) = pv.name() {
+            apply_mode(&app, &pv, &name);
         }
     }
 }
@@ -1065,9 +1304,9 @@ pub fn set_previews_group_marks(app: AppHandle, on: bool) {
 
 /// Send every open preview its mode again (after a group or a setting changed).
 pub fn refresh_modes(app: &AppHandle) {
-    for (label, window) in app.webview_windows() {
-        if let (true, Some(name)) = (label.starts_with(PREFIX), name_of_window(&window)) {
-            apply_mode(app, &window, &name);
+    for pv in all_open(app) {
+        if let Some(name) = pv.name() {
+            apply_mode(app, &pv, &name);
         }
     }
 }
@@ -1088,7 +1327,7 @@ pub fn scale_previews(app: AppHandle, factor: f64) {
 
 fn resize_all(app: &AppHandle, size: impl Fn((u32, u32)) -> (u32, u32)) {
     let fit = |(w, h): (u32, u32)| (w.clamp(MIN_SIZE.0 as u32, 4000), h.clamp(MIN_SIZE.1 as u32, 4000));
-    let open: Vec<(String, WebviewWindow)> = app.webview_windows().into_iter().filter(|(l, _)| l.starts_with(PREFIX)).filter_map(|(_, w)| name_of_window(&w).map(|n| (n, w))).collect();
+    let open: Vec<(String, Pv)> = all_open(app).into_iter().filter_map(|p| p.name().map(|n| (n, p))).collect();
     with_layout(app, |layout| {
         for prefs in layout.clients.values_mut() {
             if let (Some(w), Some(h)) = (prefs.w, prefs.h) {
@@ -1099,11 +1338,11 @@ fn resize_all(app: &AppHandle, size: impl Fn((u32, u32)) -> (u32, u32)) {
         }
     });
     for (name, window) in open {
-        let now = window.inner_size().map(|s| (s.width, s.height)).unwrap_or((DEFAULT_SIZE.0 as u32, DEFAULT_SIZE.1 as u32));
+        let now = window.rect().map(|r| (r.w as u32, r.h as u32)).unwrap_or((DEFAULT_SIZE.0 as u32, DEFAULT_SIZE.1 as u32));
         let saved = with_layout(app, |layout| layout.clients.get(&name).and_then(|p| p.w.zip(p.h)));
         // Saved ones were sized above; an open one with no saved size is sized from what it is now.
         let (w, h) = saved.unwrap_or_else(|| fit(size(now)));
-        let _ = window.set_size(PhysicalSize::new(w, h));
+        window.set_size(w, h);
         with_layout(app, |layout| {
             let prefs = layout.clients.entry(name).or_default();
             prefs.w = Some(w);
@@ -1207,9 +1446,8 @@ pub fn set_preview_spot(app: AppHandle, name: String, x: i32, y: i32, w: u32, h:
         prefs.h = Some(h);
     });
     save_soon(&app);
-    if let Some(window) = app.get_webview_window(&label_for(&name)) {
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-        let _ = window.set_size(PhysicalSize::new(w, h));
+    if let Some(pv) = preview_of(&app, &name) {
+        pv.set_rect(x, y, w, h);
     }
 }
 
@@ -1231,9 +1469,9 @@ pub fn preview_settings(app: AppHandle) -> serde_json::Value {
         .map(|name| {
             let prefs = prefs_for(&app, name);
             // Where its preview window really is now, when it's open.
-            let live = app.get_webview_window(&label_for(name)).and_then(|w| Some((w.outer_position().ok()?, w.inner_size().ok()?)));
+            let live = preview_of(&app, name).and_then(|p| p.rect());
             let (x, y, w, h) = match live {
-                Some((p, s)) => (Some(p.x), Some(p.y), Some(s.width), Some(s.height)),
+                Some(r) => (Some(r.x), Some(r.y), Some(r.w as u32), Some(r.h as u32)),
                 None => (prefs.x, prefs.y, prefs.w, prefs.h),
             };
             serde_json::json!({
@@ -1270,7 +1508,18 @@ pub fn close_preview(app: AppHandle, window: WebviewWindow) {
             save_soon(&app);
         }
     }
-    destroy_all(&app, vec![window]);
+    destroy_all(&app, vec![Pv::Web(window)]);
+}
+
+/// A drawn preview's ✕ (edit mode): that client's preview is turned off and closed.
+fn close_preview_named(app: &AppHandle, name: &str) {
+    if edit_mode(app) {
+        with_layout(app, |layout| layout.clients.entry(name.to_string()).or_default().enabled = false);
+        save_soon(app);
+    }
+    if let Some(pv) = preview_of(app, name) {
+        destroy_all(app, vec![pv]);
+    }
 }
 
 /// Close every preview window (and leave edit mode). New clients don't bring previews back
@@ -1281,12 +1530,7 @@ pub fn close_previews(app: AppHandle) {
     with_layout(&app, |layout| layout.edit = false);
     crate::previewtools::show_grid(&app, false);
     save_soon(&app);
-    let all = app
-        .webview_windows()
-        .into_iter()
-        .filter(|(label, _)| label.starts_with(PREFIX))
-        .map(|(_, w)| w)
-        .collect();
+    let all = all_open(&app);
     destroy_all(&app, all);
     // A preview whose page died (e.g. Windows ran out of memory) is still a window but no
     // longer a webview window: close those by their window too.
@@ -1312,36 +1556,66 @@ static AUTO_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 fn sync_gpu(app: &AppHandle) {
     let clients = crate::clipboard::open_clients();
     let (master, clients_prefs) = with_layout(app, |layout| (layout.opacity, layout.clients.clone()));
-    let list: Vec<(String, isize, Option<isize>, f64)> = app
-        .webview_windows()
+    let list: Vec<(String, isize, Option<isize>, f64)> = all_open(app)
         .into_iter()
-        .filter(|(l, _)| l.starts_with(PREFIX))
-        .filter_map(|(label, window)| {
-            let overlay = crate::clientbar::our_hwnd(&window)?;
+        .filter_map(|pv| {
+            let label = pv.label();
+            let overlay = pv.hwnd()?;
             let client = clients.iter().find(|(n, _)| label_for(n) == label);
             let opacity = client
                 .and_then(|(n, _)| clients_prefs.get(n))
                 .map(|p| if p.enabled { p.opacity * master } else { 0.25 })
                 .unwrap_or(master);
-            Some((label, overlay, client.map(|c| c.1), opacity))
+            // A drawn preview's placing ghost fades its picture too.
+            let ghost = match &pv {
+                Pv::Native(n) => crate::nativepreview::look_of(n).map_or(1.0, |l| l.ghost),
+                Pv::Web(_) => 1.0,
+            };
+            Some((label, overlay, client.map(|c| c.1), opacity * ghost))
         })
         .collect();
     crate::previewgpu::sync(&list);
 }
 
-fn destroy_all(app: &AppHandle, windows: Vec<WebviewWindow>) {
+fn destroy_all(app: &AppHandle, windows: Vec<Pv>) {
     if windows.is_empty() {
         return;
     }
     for window in &windows {
-        crate::previewgpu::detach(window.label());
+        crate::previewgpu::detach(&window.label());
     }
-    for window in &windows {
-        let _ = window.hide();
+    let mut web: Vec<WebviewWindow> = Vec::new();
+    for window in windows {
+        match window {
+            Pv::Web(w) => {
+                let _ = w.hide();
+                web.push(w);
+            }
+            Pv::Native(n) => crate::nativepreview::close(&n),
+        }
+    }
+    if web.is_empty() {
+        return;
     }
     let _ = app.run_on_main_thread(move || {
-        for window in windows {
+        for window in web {
             let _ = window.destroy();
+        }
+    });
+}
+
+/// 8 Dec: drawn previews (on) or the old web ones (off): every open preview is opened again the
+/// new way.
+#[tauri::command]
+pub fn set_previews_native(app: AppHandle, on: bool) {
+    with_layout(&app, |layout| layout.native = on);
+    save_soon(&app);
+    let all = all_open(&app);
+    destroy_all(&app, all);
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        if let Some(app) = crate::mainthread::app() {
+            let _ = open_previews(app.clone());
         }
     });
 }

@@ -11,7 +11,7 @@
 //! Only our own windows are touched here.
 
 use crate::clientwindows::Spot;
-use crate::previews::{edit_mode, label_for, name_of_window, prefs_for, save_soon, with_layout, PREFIX};
+use crate::previews::{edit_mode, prefs_for, save_soon, with_layout, PREFIX};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -214,6 +214,7 @@ fn sync_layer(app: &AppHandle) {
                             let _ = p.set_always_on_top(true);
                         }
                     }
+                    crate::nativepreview::raise_all();
                 }
                 Err(e) => log::warn!("couldn't open the snap grid: {e}"),
             }
@@ -253,19 +254,18 @@ pub fn preview_rect(window: &WebviewWindow) -> Option<Spot> {
     Some(Spot { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 })
 }
 
-fn preview_window(app: &AppHandle, name: &str) -> Option<WebviewWindow> {
-    app.get_webview_window(&label_for(name))
+fn preview_window(app: &AppHandle, name: &str) -> Option<crate::previews::Pv> {
+    crate::previews::preview_of(app, name)
 }
 
-/// Every open preview with its name and spot.
-fn all_previews(app: &AppHandle) -> Vec<(String, WebviewWindow, Spot)> {
-    app.webview_windows()
+/// Every open preview with its name and spot (web or drawn).
+fn all_previews(app: &AppHandle) -> Vec<(String, crate::previews::Pv, Spot)> {
+    crate::previews::all_open(app)
         .into_iter()
-        .filter(|(label, _)| label.starts_with(PREFIX))
-        .filter_map(|(_, w)| {
-            let name = name_of_window(&w)?;
-            let r = preview_rect(&w)?;
-            Some((name, w, r))
+        .filter_map(|p| {
+            let name = p.name()?;
+            let r = p.rect()?;
+            Some((name, p, r))
         })
         .collect()
 }
@@ -276,8 +276,7 @@ pub fn set_preview_rect(app: &AppHandle, name: &str, r: Spot) {
     IGNORE.lock().unwrap().get_or_insert_with(HashMap::new).insert(name.to_string(), Instant::now() + Duration::from_millis(500));
     let w = r.w.max(crate::previews::MIN_SIZE.0 as i32) as u32;
     let h = r.h.max(crate::previews::MIN_SIZE.1 as i32) as u32;
-    let _ = window.set_position(PhysicalPosition::new(r.x, r.y));
-    let _ = window.set_size(PhysicalSize::new(w, h));
+    window.set_rect(r.x, r.y, w, h);
     with_layout(app, |layout| {
         let prefs = layout.clients.entry(name.to_string()).or_default();
         prefs.x = Some(r.x);
@@ -314,7 +313,7 @@ pub fn on_preview_changed(app: &AppHandle, name: &str) {
         return;
     }
     let Some(window) = preview_window(app, name) else { return };
-    let Some(r) = preview_rect(&window) else { return };
+    let Some(r) = window.rect() else { return };
     let mons = monitors(app);
     let Some(i) = monitor_of(&mons, r) else { return };
     highlight(app, Some(cell_target(mons[i], cols, rows, r)));
@@ -346,7 +345,7 @@ fn finish_drag(app: &AppHandle, name: &str) {
     highlight(app, None);
     let (on, cols, rows) = grid_size(app);
     let Some(window) = preview_window(app, name) else { return };
-    let Some(r) = preview_rect(&window) else { return };
+    let Some(r) = window.rect() else { return };
     if !on {
         return;
     }
@@ -450,7 +449,7 @@ pub fn preview_menu_state(app: AppHandle) -> serde_json::Value {
     let prefs = prefs_for(&app, &name);
     let (snap_on, cols, rows) = grid_size(&app);
     let mons = monitors(&app);
-    let here = preview_window(&app, &name).and_then(|w| preview_rect(&w)).and_then(|r| monitor_of(&mons, r));
+    let here = preview_window(&app, &name).and_then(|w| w.rect()).and_then(|r| monitor_of(&mons, r));
     let in_stack = !crate::clipboard::is_login_label(&name) && crate::launch::stacks_for(&app, &name).iter().any(|s| s["state"] != "out");
     serde_json::json!({
         "name": name,
@@ -464,7 +463,7 @@ pub fn preview_menu_state(app: AppHandle) -> serde_json::Value {
         "monitors": mons.len(),
         "monitor": here,
         "canUndo": !UNDO.lock().unwrap().is_empty(),
-        "size": preview_window(&app, &name).and_then(|w| preview_rect(&w)).map(|r| [r.w, r.h]),
+        "size": preview_window(&app, &name).and_then(|w| w.rect()).map(|r| [r.w, r.h]),
         "inStack": in_stack,
     })
 }

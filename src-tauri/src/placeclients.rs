@@ -83,7 +83,7 @@ fn handle_of(name: &str) -> Option<isize> {
 
 fn rect_of(app: &AppHandle, previews: bool, name: &str) -> Option<Spot> {
     if previews {
-        return app.get_webview_window(&crate::previews::label_for(name)).and_then(|w| preview_rect(&w));
+        return crate::previews::preview_of(app, name).and_then(|p| p.rect());
     }
     match handle_of(name) {
         Some(h) => crate::clientwindows::window_spot(h),
@@ -351,9 +351,9 @@ fn put_back(app: &AppHandle, st: &mut Placing, keep_minimised: Option<isize>) {
         false
     });
     for name in st.ghosted.drain(..) {
-        if let Some(w) = app.get_webview_window(&crate::previews::label_for(&name)) {
-            let _ = w.show();
-            let _ = w.eval("window.__placeGhost && window.__placeGhost(null);");
+        if let Some(w) = crate::previews::preview_of(app, &name) {
+            w.show();
+            w.ghost(None);
         }
     }
 }
@@ -377,7 +377,7 @@ fn apply(app: &AppHandle, st: &mut Placing) {
         let fixed = mode_of(app, st, &current);
         set_standin(app, &current, at, fixed);
     }
-    if st.previews && app.get_webview_window(&crate::previews::label_for(&current)).is_none() {
+    if st.previews && crate::previews::preview_of(app, &current).is_none() {
         // Its client isn't open: open its preview (empty) so it can be put where it goes; one
         // never placed goes just right of the previous one (not Windows' default corner).
         let next_to = if crate::previews::prefs_for(app, &current).x.is_none() && st.index > 0 {
@@ -395,14 +395,10 @@ fn apply(app: &AppHandle, st: &mut Placing) {
     }
     if st.previews {
         for name in list.iter().filter(|n| **n != current) {
-            let Some(w) = app.get_webview_window(&crate::previews::label_for(name)) else { continue };
+            let Some(w) = crate::previews::preview_of(app, name) else { continue };
             match st.others.as_str() {
-                "hide" => {
-                    let _ = w.hide();
-                }
-                "fade" | "outline" => {
-                    let _ = w.eval("window.__placeGhost && window.__placeGhost(0.12);");
-                }
+                "hide" => w.hide(),
+                "fade" | "outline" => w.ghost(Some(0.12)),
                 _ => continue,
             }
             st.ghosted.push(name.clone());
