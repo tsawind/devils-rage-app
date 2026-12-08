@@ -665,6 +665,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_native,
             youraccounts::your_accounts,
             youraccounts::your_accounts_restore,
+            youraccounts::your_accounts_scan,
+            youraccounts::your_accounts_accept,
             launch::home_launch,
             launch::set_home_launch,
             launch::group_same_account,

@@ -115,6 +115,13 @@ pub fn is_public_name(name: &str) -> bool {
     KNOWN.lock().unwrap().as_ref().is_some_and(|k| !k.hidden.contains(&name) && k.names.contains(&name))
 }
 
+/// 7 Dec: marked as a spy or hidden by hand on this PC (never suggested for Your accounts).
+pub fn held_back(name: &str) -> bool {
+    let name = key(name);
+    let guard = KNOWN.lock().unwrap();
+    guard.as_ref().is_some_and(|k| k.hidden.contains(&name) || k.saved.spies.iter().any(|s| key(s) == name))
+}
+
 /// Whether this character id may be handed to the mapper or SeAT.
 pub fn is_public_id(id: u64) -> bool {
     let guard = KNOWN.lock().unwrap();

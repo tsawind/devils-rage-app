@@ -1001,6 +1001,16 @@ pub fn store_seat(app: &AppHandle, data: &SeatData) -> Result<(), String> {
     Ok(())
 }
 
+/// 7 Dec: Your accounts changed on this PC (an account or characters added): login screens, what's
+/// public and the pedal keys follow.
+pub fn accounts_changed(app: &AppHandle) {
+    let data = load_seat(app);
+    set_account_logins(app, &data);
+    crate::incognito::load(app);
+    #[cfg(desktop)]
+    register_cycle_hotkeys(app);
+}
+
 /// The groups made on this PC, for SeAT to bring in (names only; login screens aren't characters).
 pub fn local_for_import(app: &AppHandle) -> Vec<serde_json::Value> {
     load(app)

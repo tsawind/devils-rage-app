@@ -2187,7 +2187,7 @@ pub fn clientbar_focus_client(name: String) {
 /// Open one of the app's own pages in the main window (from the bar's ⚙).
 #[tauri::command]
 pub fn clientbar_open_page(app: AppHandle, page: String) -> Result<(), String> {
-    const PAGES: &[&str] = &["setups.html", "profiles.html", "tuning.html", "launch.html", "newgroup.html", "index.html"];
+    const PAGES: &[&str] = &["setups.html", "profiles.html", "tuning.html", "launch.html", "newgroup.html", "index.html", "youraccounts.html"];
     if !PAGES.contains(&page.as_str()) {
         return Err("not one of the app's pages".into());
     }

@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your accounts (this PC)</title>
+<style>
+  :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92; --red:#a8181f; --red-hi:#d6242c; --ok:#adff2f; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header .logo { border: 2px solid var(--red); border-radius: 8px; padding: 1px 8px; color: var(--red-hi); font-weight: 700; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .grow { flex: 1; }
+  button { font: inherit; cursor: pointer; }
+  .back { background: none; border: 0; color: var(--muted); }
+  .back:hover { color: var(--text); }
+  main { flex: 1; overflow: auto; padding: 18px 20px; max-width: 980px; width: 100%; margin: 0 auto; }
+  .note { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px 14px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; }
+  .btn { border: 1px solid var(--line); border-radius: 8px; background: #121216; color: var(--text); padding: 5px 12px; }
+  .btn:hover { border-color: var(--red-hi); }
+  .btn.red { border-color: var(--red); background: #1c0d0e; color: #f3c6c6; }
+  .btn.small { padding: 2px 9px; font-size: 13px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  td { padding: 5px 6px; border-bottom: 1px solid #1f1f25; vertical-align: top; }
+  .chip { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; margin: 1px 2px; font-size: 12px; background: #0d0d10; }
+  .omega { color: var(--ok); }
+  .alpha { color: #f0c040; }
+  .muted { color: var(--muted); }
+  .pending { color: #f0c040; font-size: 12px; }
+  .status { color: var(--muted); font-size: 13px; min-height: 1.4em; margin-top: 6px; }
+  .sugg { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #1f1f25; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">DR</span>
+  <h1>Your accounts <span class="muted" style="font-weight:400;font-size:14px">· kept on this PC</span></h1>
+  <span class="grow"></span>
+  <button class="back" id="home">← Home</button>
+</header>
+<main>
+  <p class="note" id="where"></p>
+
+  <div class="card">
+    <h2>From this PC's launcher and clients</h2>
+    <p class="note" style="margin-bottom:8px">Peepshow reads which EVE accounts and characters are on this PC (the launcher's lists, clients seen logged in) and suggests what Your accounts is missing. Nothing changes until you accept it. Characters marked as spies or hidden on this PC are never suggested.</p>
+    <div class="row"><button class="btn red" id="scan">↻ Look at this PC now</button><span class="status" id="scanSay"></span></div>
+    <div id="suggestions"></div>
+  </div>
+
+  <div class="card">
+    <h2>Accounts</h2>
+    <table>
+      <thead><tr><th>#</th><th>Characters</th><th>Clone</th><th>PLEX</th><th>Profile</th><th>Seen here</th></tr></thead>
+      <tbody id="accounts"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Your launch groups</h2>
+    <p class="note" style="margin-bottom:6px">Change them on the Launch groups page. A group marked “not in SeAT yet” was changed on this PC; the Devils app sends it to SeAT when it can reach it.</p>
+    <div id="groups"></div>
+  </div>
+
+  <div class="card">
+    <h2>SeAT</h2>
+    <p class="note" id="seatNote"></p>
+    <div class="row"><button class="btn" id="sync">⇅ Send changes and read SeAT now</button><button class="btn" id="seatPage">Open Your accounts on SeAT</button></div>
+    <div class="status" id="syncSay"></div>
+  </div>
+
+  <div class="card">
+    <h2>Backups</h2>
+    <p class="note" style="margin-bottom:6px">Both programs' settings, saved before big changes. Putting one back keeps a copy of what you have now first; restart Peepshow and the Devils app after.</p>
+    <div id="backups"></div>
+    <div class="status" id="backSay"></div>
+  </div>
+</main>
+<script>
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const when = (t) => t ? new Date(t * 1000).toLocaleString() : "never";
+  const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
+  let data = null;
+
+  async function load() {
+    data = await invoke("your_accounts").catch((e) => { $("where").textContent = String(e); return null; });
+    if (!data) return;
+    $("where").textContent = `This PC's copy is the one Peepshow and the Devils app use, with or without SeAT. Made ${when(data.madeAt)} from ${data.madeFrom || "—"}.`;
+    $("seatNote").textContent = `SeAT's copy last read ${when(data.syncedAt)}.` + (data.pending ? " Changes from this PC are waiting to go to SeAT." : " Nothing waiting to go.");
+    // Accounts.
+    const pcBy = new Map((data.pc || []).map(p => [String(p.user_id), p]));
+    const body = $("accounts"); body.innerHTML = "";
+    [...data.accounts].sort((a, b) => natural(a.nickname, b.nickname)).forEach(a => {
+      const pc = a.launcher_user_id != null ? pcBy.get(String(a.launcher_user_id)) : null;
+      const tr = el("tr");
+      tr.append(el("td", null, a.nickname));
+      const chars = el("td");
+      (a.characters || []).forEach(c => chars.append(el("span", "chip", c.name)));
+      if (a.id >= 4000000000) chars.append(el("span", "pending", " added on this PC"));
+      tr.append(chars);
+      const clone = el("td");
+      if (pc && pc.omega != null) { clone.append(el("span", pc.omega ? "omega" : "alpha", pc.omega ? "Omega" : "Alpha")); if (pc.omega_until) clone.append(el("div", "muted", "to " + pc.omega_until)); }
+      else clone.append(el("span", "muted", "—"));
+      tr.append(clone);
+      tr.append(el("td", null, pc && pc.plex != null ? String(pc.plex) : "—"));
+      tr.append(el("td", null, a.profile ? "settings_" + a.profile : "—"));
+      tr.append(el("td", "muted", pc ? when(pc.seen_at) : "—"));
+      body.append(tr);
+    });
+    // Groups.
+    const gh = $("groups"); gh.innerHTML = "";
+    (data.groups || []).forEach(g => {
+      const row = el("div", "sugg");
+      row.append(el("b", null, g.name));
+      row.append(el("span", "muted", `${(g.members || []).length} characters · ${(g.logins || []).length} login screens`));
+      if (g.dirty) row.append(el("span", "pending", g.seat_id ? "changed here, not in SeAT yet" : "made here, not in SeAT yet"));
+      gh.append(row);
+    });
+    if (data.deleted) gh.append(el("div", "pending", `${data.deleted} deleted here, SeAT not told yet`));
+    (data.corp || []).forEach(g => { const row = el("div", "sugg"); row.append(el("b", null, g.name), el("span", "muted", "corp group (SeAT's)")); gh.append(row); });
+    // Backups.
+    const bh = $("backups"); bh.innerHTML = "";
+    if (!(data.backups || []).length) bh.append(el("div", "muted", "None yet."));
+    (data.backups || []).slice(0, 8).forEach(b => {
+      const row = el("div", "sugg");
+      row.append(el("span", null, b.name.replace(/ \d+$/, "")), el("span", "muted", when(b.at)));
+      const put = el("button", "btn small", "Put back…");
+      put.addEventListener("click", async () => {
+        if (!confirm(`Put back “${b.name}”? Both programs' settings go back to how they were then (what you have now is kept as a backup too).`)) return;
+        try { $("backSay").textContent = await invoke("your_accounts_restore", { name: b.name }); } catch (e) { $("backSay").textContent = String(e); }
+      });
+      row.append(put);
+      bh.append(row);
+    });
+  }
+
+  function showSuggestions(list) {
+    const host = $("suggestions"); host.innerHTML = "";
+    if (!list.length) { host.append(el("div", "muted", "Nothing missing: Your accounts has every account and character this PC knows.")); return; }
+    list.forEach(s => {
+      const row = el("div", "sugg");
+      const what = s.kind === "account"
+        ? `New EVE account here${s.profile ? " (its own profile settings_" + s.profile + ")" : ""}: `
+        : `Account ${s.nickname}: characters not listed: `;
+      row.append(el("span", null, what));
+      s.characters.forEach(([id, name]) => row.append(el("span", "chip", name)));
+      const ok = el("button", "btn small red", s.kind === "account" ? "Add the account" : "Add them");
+      ok.addEventListener("click", async () => {
+        ok.disabled = true;
+        try { $("scanSay").textContent = await invoke("your_accounts_accept", { userId: s.user_id, characters: s.characters }); row.remove(); load(); }
+        catch (e) { $("scanSay").textContent = String(e); ok.disabled = false; }
+      });
+      row.append(ok);
+      host.append(row);
+    });
+  }
+
+  $("scan").addEventListener("click", async () => {
+    $("scanSay").textContent = "Looking…";
+    try { const r = await invoke("your_accounts_scan"); showSuggestions(r.suggestions || []); $("scanSay").textContent = ""; load(); }
+    catch (e) { $("scanSay").textContent = String(e); }
+  });
+  $("sync").addEventListener("click", async () => {
+    $("syncSay").textContent = "Working…";
+    try { $("syncSay").textContent = await invoke("seat_refresh"); } catch (e) { $("syncSay").textContent = String(e); }
+    load();
+  });
+  const inPeepshow = (() => { try { return window.__TAURI_INTERNALS__.metadata.currentWindow.label === "peepshow"; } catch (e) { return false; } })();
+  // SeAT's own page opens in the Devils app (Peepshow has no SeAT sign-in).
+  if (inPeepshow) $("seatPage").hidden = true;
+  $("seatPage").addEventListener("click", () => { location.href = "https://seatdevilsrage.duckdns.org/devilsrage/your-accounts"; });
+  $("home").addEventListener("click", () => { location.href = inPeepshow ? "peepshow.html" : "index.html"; });
+  load();
+  setInterval(load, 5000);
+</script>
+</body>
+</html>

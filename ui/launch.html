@@ -947,7 +947,8 @@
     try { status(await invoke("seat_import_local")); groups = await invoke("launch_groups").catch(() => []); } catch (e) { status(String(e)); }
     await refreshSeat(true);
   });
-  document.getElementById("editSeat").addEventListener("click", () => { location.href = (seat.seat || "https://seatdevilsrage.duckdns.org") + "/devilsrage/your-accounts"; });
+  // 7 Dec: Your accounts is kept on this PC now (its own page in both programs).
+  document.getElementById("editSeat").addEventListener("click", () => { location.href = "youraccounts.html"; });
   // 7 Dec: the wizard, Client settings and tuning are the Devils app's pages (they write to Your
   // accounts); from Peepshow they open in the app's window. Setups is Peepshow's own.
   const openPage = (page) => {

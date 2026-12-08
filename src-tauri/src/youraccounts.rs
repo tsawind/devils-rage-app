@@ -21,7 +21,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::launch::{SeatAccount, SeatData, SeatGroup, SeatLogin, SeatMember};
+use crate::launch::{SeatAccount, SeatCharacter, SeatData, SeatGroup, SeatLogin, SeatMember};
 
 /// Ids from here up are this PC's own (SeAT's ids are far smaller).
 pub const LOCAL_BASE: u64 = 4_000_000_000;
@@ -71,6 +71,33 @@ pub struct Store {
     pub made_at: i64,
     #[serde(default)]
     pub made_from: String,
+    /// Characters this PC added to accounts (kept when SeAT's copy comes in without them).
+    #[serde(default)]
+    pub local_chars: Vec<(u64, SeatCharacter)>,
+    /// What this PC's launcher and clients say about each EVE account (by its launcher account
+    /// number): Omega, PLEX, its own profile, when seen. Never sent anywhere but SeAT's allowlist.
+    #[serde(default)]
+    pub pc: Vec<PcAccount>,
+}
+
+/// One EVE account as this PC sees it (phase 2: the launcher scan).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PcAccount {
+    pub user_id: u64,
+    #[serde(default)]
+    pub omega: Option<bool>,
+    /// "2027-02-13", as the launcher shows it.
+    #[serde(default)]
+    pub omega_until: Option<String>,
+    #[serde(default)]
+    pub plex: Option<u64>,
+    /// Its own profile folder ("3" → settings_3).
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub characters: Vec<SeatCharacter>,
+    #[serde(default)]
+    pub seen_at: i64,
 }
 
 impl Store {
@@ -116,6 +143,15 @@ pub fn merge_from_seat(store: &mut Store, seat: &SeatData) {
     for a in local_accounts {
         if !store.accounts.iter().any(|x| x.nickname == a.nickname) {
             store.accounts.push(a);
+        }
+    }
+    // Characters this PC added: kept until SeAT has them too.
+    store.local_chars.retain(|(acct, ch)| !seat.accounts.iter().any(|a| a.id == *acct && a.characters.iter().any(|c| c.id == ch.id)));
+    for (acct, ch) in &store.local_chars {
+        if let Some(a) = store.accounts.iter_mut().find(|a| a.id == *acct) {
+            if !a.characters.iter().any(|c| c.id == ch.id) {
+                a.characters.push(ch.clone());
+            }
         }
     }
     store.corp = seat.groups.iter().filter(|g| g.kind != "own").cloned().collect();
@@ -200,6 +236,144 @@ pub fn delete_in(store: &mut Store, id: u64) -> Result<String, String> {
         store.deleted.push(seat_id);
     }
     Ok(g.group.name)
+}
+
+// ---- Phase 2: what this PC's launcher and clients say ----
+
+/// A change the launcher scan suggests (accepted on the Your accounts page; never by itself).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Suggestion {
+    /// "account" (an EVE account here that Your accounts doesn't have) or "characters" (an
+    /// account's characters it doesn't list).
+    pub kind: String,
+    pub user_id: u64,
+    /// The account in Your accounts it belongs to ("characters").
+    pub account_id: Option<u64>,
+    pub nickname: Option<String>,
+    pub characters: Vec<(u64, String)>,
+    pub profile: Option<String>,
+}
+
+/// The Your accounts account an EVE account here is: by launcher account number, else by its own
+/// profile number.
+fn account_for<'a>(store: &'a Store, pc: &PcAccount) -> Option<&'a SeatAccount> {
+    store
+        .accounts
+        .iter()
+        .find(|a| a.launcher_user_id == Some(pc.user_id))
+        .or_else(|| pc.profile.as_ref().and_then(|p| store.accounts.iter().find(|a| a.launcher_user_id.is_none() && a.profile.as_deref() == Some(p.as_str()))))
+}
+
+/// What to suggest from what this PC saw. Characters marked as spies or hidden by hand on this PC
+/// never: they stay off Your accounts (`allowed` says which may be suggested).
+pub fn suggestions(store: &Store, allowed: &dyn Fn(u64, &str) -> bool) -> Vec<Suggestion> {
+    let mut out = Vec::new();
+    for pc in &store.pc {
+        let chars: Vec<(u64, String)> = pc.characters.iter().filter(|c| c.id > 0 && allowed(c.id, &c.name)).map(|c| (c.id, c.name.clone())).collect();
+        match account_for(store, pc) {
+            Some(a) => {
+                let missing: Vec<(u64, String)> = chars.into_iter().filter(|(id, _)| !a.characters.iter().any(|c| c.id == *id)).collect();
+                if !missing.is_empty() {
+                    out.push(Suggestion { kind: "characters".into(), user_id: pc.user_id, account_id: Some(a.id), nickname: Some(a.nickname.clone()), characters: missing, profile: pc.profile.clone() });
+                }
+            }
+            None if !chars.is_empty() || pc.profile.is_some() => {
+                out.push(Suggestion { kind: "account".into(), user_id: pc.user_id, account_id: None, nickname: None, characters: chars, profile: pc.profile.clone() });
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// The next free account number ("34" after "33").
+fn next_nickname(store: &Store) -> String {
+    let top = store.accounts.iter().filter_map(|a| a.nickname.trim().parse::<u64>().ok()).max().unwrap_or(0);
+    format!("{:02}", top + 1)
+}
+
+/// Accept a suggestion: a new account (with its characters), or characters onto an account.
+pub fn accept_in(store: &mut Store, user_id: u64, characters: &[(u64, String)]) -> Result<String, String> {
+    let pc = store.pc.iter().find(|p| p.user_id == user_id).cloned().ok_or("That EVE account isn't on this PC's list any more: scan again.")?;
+    let chars: Vec<SeatCharacter> = characters.iter().map(|(id, name)| SeatCharacter { id: *id, name: name.clone(), ..Default::default() }).collect();
+    if let Some(acct_id) = account_for(store, &pc).map(|a| a.id) {
+        let a = store.accounts.iter_mut().find(|a| a.id == acct_id).ok_or("no such account")?;
+        if a.launcher_user_id.is_none() {
+            a.launcher_user_id = Some(user_id);
+        }
+        let mut added = 0;
+        for ch in chars {
+            if !a.characters.iter().any(|c| c.id == ch.id) {
+                a.characters.push(ch.clone());
+                store.local_chars.push((acct_id, ch));
+                added += 1;
+            }
+        }
+        let nick = store.accounts.iter().find(|a| a.id == acct_id).map(|a| a.nickname.clone()).unwrap_or_default();
+        return Ok(format!("{added} character(s) added to account {nick}."));
+    }
+    let id = store.accounts.iter().map(|a| a.id).chain(std::iter::once(LOCAL_BASE)).max().unwrap_or(LOCAL_BASE) + 1;
+    let nickname = next_nickname(store);
+    let order = store.accounts.iter().map(|a| a.order).max().unwrap_or(0) + 1;
+    store.accounts.push(SeatAccount { id, nickname: nickname.clone(), profile: pc.profile.clone(), order, launcher_user_id: Some(user_id), characters: chars });
+    Ok(format!("Account {nickname} added (this PC; it goes to SeAT when SeAT takes accounts from the app)."))
+}
+
+/// Read this PC's launcher scan and clients (seatsync::pc_detail and the launcher survey) into
+/// `store.pc`. What changed comes back as suggestions.
+pub async fn scan(app: &tauri::AppHandle) -> Result<Vec<Suggestion>, String> {
+    let detail = crate::seatsync::pc_detail(app).await;
+    // The launcher's Account Settings / PLEX / Clone State pages, by login name.
+    let survey: serde_json::Value = crate::shared::app_config(app, "launcher-survey.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let info = detail["info"].as_object().cloned().unwrap_or_default();
+    let mut found: Vec<PcAccount> = Vec::new();
+    for a in detail["accounts"].as_array().into_iter().flatten() {
+        let Some(user_id) = a["user_id"].as_u64() else { continue };
+        let i = info.get(&user_id.to_string()).cloned().unwrap_or_default();
+        let login = i["login"].as_str().unwrap_or_default().to_lowercase();
+        let panel: Vec<String> = survey["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| !login.is_empty() && s["account"].as_str().is_some_and(|n| n.to_lowercase() == login))
+            .map(|s| s["tabs"].as_object().into_iter().flat_map(|t| t.values()).flat_map(|t| t["panel"].as_array().cloned().unwrap_or_default()).filter_map(|v| v.as_str().map(|x| x.split_once(':').map_or(x, |(_, t)| t).to_string())).collect())
+            .unwrap_or_default();
+        let plex = panel.iter().find_map(|t| t.strip_prefix("PLEX ").and_then(|n| n.trim().replace(',', "").parse::<u64>().ok()));
+        let omega = panel.iter().find_map(|t| t.strip_prefix("Clone State ").map(|s| s.trim().eq_ignore_ascii_case("omega"))).or_else(|| i["tier"].as_str().map(|t| t.eq_ignore_ascii_case("omega")));
+        let omega_until = panel.iter().position(|t| t.contains("OMEGA STATUS EXPIRES")).and_then(|k| panel.get(k + 1)).cloned();
+        let characters: Vec<SeatCharacter> = a["characters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| Some(SeatCharacter { id: c["id"].as_u64()?, name: c["name"].as_str().unwrap_or_default().to_string(), ..Default::default() }))
+            .filter(|c| !c.name.is_empty())
+            .collect();
+        let profile = i["own"].as_str().map(str::to_string).or_else(|| i["profile"].as_str().map(str::to_string));
+        found.push(PcAccount { user_id, omega, omega_until, plex, profile, characters, seen_at: now() });
+    }
+    let store = edit(|s| {
+        for f in &found {
+            match s.pc.iter_mut().find(|p| p.user_id == f.user_id) {
+                Some(p) => *p = f.clone(),
+                None => s.pc.push(f.clone()),
+            }
+        }
+        Ok(s.clone())
+    })?;
+    Ok(suggestions(&store, &|_, name| !crate::incognito::held_back(name)))
+}
+
+#[tauri::command]
+pub async fn your_accounts_scan(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let list = scan(&app).await?;
+    Ok(serde_json::json!({ "suggestions": list, "pc": load().pc }))
+}
+
+#[tauri::command]
+pub fn your_accounts_accept(app: tauri::AppHandle, user_id: u64, characters: Vec<(u64, String)>) -> Result<String, String> {
+    let said = edit(|s| accept_in(s, user_id, &characters))?;
+    crate::launch::accounts_changed(&app);
+    Ok(said)
 }
 
 // ---- The file ----
@@ -433,6 +607,7 @@ pub fn your_accounts() -> serde_json::Value {
         "madeAt": s.made_at,
         "madeFrom": s.made_from,
         "pending": !s.deleted.is_empty() || s.groups.iter().any(|g| g.dirty),
+        "pc": s.pc,
         "backups": backups().into_iter().map(|(name, at)| serde_json::json!({ "name": name, "at": at })).collect::<Vec<_>>(),
     })
 }
@@ -534,6 +709,30 @@ mod tests {
         rename_in(&mut s, 31, "PI One").unwrap();
         assert_eq!(s.groups[0].group.name, "PI One");
         assert!(s.groups[0].dirty);
+    }
+
+    #[test]
+    fn the_launcher_scan_suggests_new_accounts_and_characters_but_never_spies() {
+        let mut s = Store::from_seat(&seat(), "test");
+        s.accounts[1].launcher_user_id = Some(7002);
+        let ch = |id: u64, n: &str| SeatCharacter { id, name: n.into(), ..Default::default() };
+        s.pc = vec![
+            PcAccount { user_id: 7002, characters: vec![ch(21, "WickedWrench"), ch(23, "BryceAroni"), ch(99, "Spy Guy")], ..Default::default() },
+            PcAccount { user_id: 7034, profile: Some("34".into()), characters: vec![ch(341, "New Alt")], ..Default::default() },
+        ];
+        let list = suggestions(&s, &|id, _| id != 99);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].kind, "characters");
+        assert_eq!(list[0].characters, vec![(23, "BryceAroni".to_string())]);
+        assert_eq!(list[1].kind, "account");
+        accept_in(&mut s, 7002, &[(23, "BryceAroni".into())]).unwrap();
+        accept_in(&mut s, 7034, &[(341, "New Alt".into())]).unwrap();
+        assert!(s.accounts.iter().any(|a| a.nickname == "03" && a.launcher_user_id == Some(7034) && a.id > LOCAL_BASE));
+        assert!(suggestions(&s, &|id, _| id != 99).is_empty());
+        // SeAT's copy without BryceAroni: kept (this PC added it).
+        merge_from_seat(&mut s, &seat());
+        assert!(s.accounts.iter().any(|a| a.characters.iter().any(|c| c.id == 23)));
+        assert!(s.accounts.iter().any(|a| a.nickname == "03"));
     }
 
     #[test]
