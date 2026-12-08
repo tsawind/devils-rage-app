@@ -1772,9 +1772,9 @@ pub fn clientbar_open_page(app: AppHandle, page: String) -> Result<(), String> {
         crate::mailbox::send(crate::mailbox::To::Peepshow, serde_json::json!({ "do": "show", "page": "setups.html" }));
         return Ok(());
     }
-    let base = app.get_webview(crate::PAGES_VIEW).and_then(|v| v.url().ok()).ok_or("the app's pages aren't loaded")?;
-    let url = base.join(&page).map_err(|e| e.to_string())?;
-    crate::go(&app, url);
+    // 7 Dec (Tsa: Client tuning "404 not found"): the app's own page, whatever site its window
+    // shows now (it was joined onto the current address, so from SeAT it asked SeAT for it).
+    crate::go(&app, crate::app_url(&page));
     if let Some(window) = app.get_window(crate::MAIN_WINDOW) {
         let _ = window.show();
         let _ = window.unminimize();

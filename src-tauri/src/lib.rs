@@ -8,7 +8,8 @@ use tauri_plugin_opener::OpenerExt;
 
 mod appconfig;
 mod blue;
-// 20 Nov: lossless .dat reading and writing, for seats and templates (not used by the app yet).
+// 20 Nov: lossless .dat reading and writing; 7 Dec: adding, changing, removing and copying
+// values with shared objects kept right (the settings-file writer; not used by pages yet).
 #[allow(dead_code)]
 mod blueraw;
 mod arrange;
