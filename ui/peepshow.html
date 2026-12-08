@@ -173,6 +173,7 @@
       <h3>Previews</h3>
       <label title="Hide the preview of the client you're looking at; the rest stay"><input type="checkbox" id="pHide"> Hide the one in front</label>
       <label title="Previews drawn by the graphics card with Windows' own live thumbnails (smooth, almost no CPU). Untick to go back to pictures made by Peepshow."><input type="checkbox" id="pGpu"> Drawn by the graphics card</label>
+      <label title="The name, marks, stack squares and frame on each preview drawn by Peepshow itself, not a web page each (lighter: they keep working when the memory is full during a big launch). Untick to go back to the web previews."><input type="checkbox" id="pNative"> Name and frame drawn by Peepshow (no web pages)</label>
       <label title="A square on every preview: ticked = that client is in the pedal / hotkey cycle. Click the square to take it in or out."><input type="checkbox" id="pGroup"> Hotkey group squares</label>
       <label title="See-through-ness of every preview at once (each client's own opacity still applies)">Opacity <input type="range" id="pOpacity" min="10" max="100" step="5" value="100"> <span id="pOpacityVal">100%</span></label>
       <div class="line" title="Width × height in pixels for every preview">Size <input type="number" id="pW" min="80" max="4000" step="10"> × <input type="number" id="pH" min="45" max="4000" step="10">
@@ -276,8 +277,9 @@
   invoke("preview_layout").then(l => { pAuto.checked = !l || l.auto_open !== false; }).catch(() => {});
   pAuto.addEventListener("change", () => invoke("set_previews_auto", { on: pAuto.checked }).catch(() => {}));
   const pHide = document.getElementById("pHide"), cwAuto = document.getElementById("cwAuto");
-  const pGpu = document.getElementById("pGpu");
-  invoke("preview_layout").then(l => { pHide.checked = !!(l && l.hide_active); pGpu.checked = !(l && l.gpu === false); }).catch(() => {});
+  const pGpu = document.getElementById("pGpu"), pNative = document.getElementById("pNative");
+  invoke("preview_layout").then(l => { pHide.checked = !!(l && l.hide_active); pGpu.checked = !(l && l.gpu === false); pNative.checked = !(l && l.native === false); }).catch(() => {});
+  pNative.addEventListener("change", () => invoke("set_previews_native", { on: pNative.checked }).catch(() => {}));
   pGpu.addEventListener("change", () => invoke("set_previews_gpu", { on: pGpu.checked }).catch(() => {}));
   document.getElementById("pSettings").addEventListener("click", () => { location.href = "previews.html"; });
   const pLogins = document.getElementById("pLogins");
