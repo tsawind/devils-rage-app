@@ -115,6 +115,10 @@ fn worth_remembering(url: &Url) -> bool {
             || path.starts_with("/devilsrage/launch-groups")
             || path.starts_with("/devilsrage/accounts/")
             || path.ends_with(".json")
+            // 8 Dec: one of the app's own pages put on SeAT's address (the 7 Dec Client tuning
+            // bug left "/devilsrage/tuning.html" remembered: SeAT answered 404 every time).
+            || path.ends_with(".html")
+            || path.starts_with("/devilsrage/app/")
             || ["/delete", "/order", "/groups", "/corp-group", "/share", "/view-mode", "/import", "/move", "/remove", "/name", "/fits"]
                 .iter()
                 .any(|end| path.ends_with(end));
@@ -231,5 +235,8 @@ mod remember_tests {
         assert!(!seat("/devilsrage/launch-groups.json"));
         assert!(!seat("/devilsrage/accounts/order"));
         assert!(!seat("/devilsrage/your-accounts"));
+        // The app's own page on SeAT's address (8 Dec: 404 on every SeAT press).
+        assert!(!seat("/devilsrage/tuning.html"));
+        assert!(!seat("/devilsrage/app/launch-groups.json"));
     }
 }
