@@ -31,6 +31,8 @@ mod mfrec;
 mod youraccounts;
 // 7 Dec: one save file of everything, to carry to another PC.
 mod savefile;
+// 7 Dec: the Devils app's own key for SeAT and what it does with it.
+mod seatapi;
 mod windowfix;
 mod startline;
 mod clientwindows;
@@ -674,6 +676,12 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             savefile::save_file_list,
             savefile::save_file_load,
             savefile::save_file_folder,
+            seatapi::seat_key_state,
+            seatapi::seat_key_make,
+            seatapi::seat_key_forget,
+            seatapi::save_file_upload,
+            seatapi::save_file_remote,
+            seatapi::save_file_fetch,
             launch::home_launch,
             launch::set_home_launch,
             launch::group_same_account,

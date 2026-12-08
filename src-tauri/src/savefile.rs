@@ -32,6 +32,7 @@ pub fn leave_out(name: &str, include: Include) -> bool {
     (!include.spies && lower == "incognito.json")
         || (!include.logins && (lower == "pc-account-info.json" || lower == "login-accounts.json" || lower == "last-logins.json"))
         || lower.starts_with("assets-snapshot")
+        || lower == "seat-app-key.json"
         || lower.ends_with(".log")
         || lower.ends_with(".lock")
         || lower.ends_with(".saving")
@@ -277,6 +278,7 @@ mod tests {
         assert!(!leave_out("pc-account-info.json", all));
         assert!(leave_out("assets-snapshot.json", all));
         assert!(leave_out("peepshow.log", all));
+        assert!(leave_out("seat-app-key.json", all));
     }
 
     #[test]

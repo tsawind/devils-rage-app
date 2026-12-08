@@ -72,6 +72,7 @@
     <h2>SeAT</h2>
     <p class="note" id="seatNote"></p>
     <div class="row"><button class="btn" id="sync">⇅ Send changes and read SeAT now</button><button class="btn" id="seatPage">Open Your accounts on SeAT</button></div>
+    <div class="row" id="keyRow" style="margin-top:6px"><span class="muted" id="keyNote"></span><button class="btn small" id="keyMake">Make the app's key</button><button class="btn small" id="keyForget">Forget it</button></div>
     <div class="status" id="syncSay"></div>
   </div>
 
@@ -85,6 +86,7 @@
     </div>
     <div class="row" style="margin-top:6px"><button class="btn red" id="saveNow">💾 Save everything</button><span class="muted" id="saveWhere"></span></div>
     <div id="saves"></div>
+    <div id="remoteBox"><b style="font-size:13px">Kept on SeAT (only you see them)</b> <button class="btn small" id="remoteLoad">Show</button><div id="remote"></div></div>
     <div class="status" id="saveSay"></div>
   </div>
 
@@ -99,6 +101,7 @@
   const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const inPeepshow = (() => { try { return window.__TAURI_INTERNALS__.metadata.currentWindow.label === "peepshow"; } catch (e) { return false; } })();
   const when = (t) => t ? new Date(t * 1000).toLocaleString() : "never";
   const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
   let data = null;
@@ -189,9 +192,39 @@
         $("saveSay").textContent = "Loading…";
         try { $("saveSay").textContent = await invoke("save_file_load", { name: f.name }); } catch (e) { $("saveSay").textContent = String(e); }
       });
-      row.append(b); host.append(row);
+      row.append(b);
+      if (!inPeepshow) {
+        const up = el("button", "btn small", "⬆ Keep on SeAT");
+        up.addEventListener("click", async () => { $("saveSay").textContent = "Sending…"; try { $("saveSay").textContent = await invoke("save_file_upload", { name: f.name }); } catch (e) { $("saveSay").textContent = String(e); } });
+        row.append(up);
+      }
+      host.append(row);
     });
   }
+  async function loadRemote() {
+    const host = $("remote"); host.innerHTML = "";
+    try {
+      const r = await invoke("save_file_remote");
+      const saves = (r.files || []).filter(f => f.kind === "save" && f.mine);
+      if (!saves.length) host.append(el("div", "muted", "None yet."));
+      saves.forEach(f => {
+        const row = el("div", "sugg");
+        row.append(el("span", null, f.name), el("span", "muted", `${(f.bytes / 1048576).toFixed(1)} MB · ${when(f.at)}`));
+        const get = el("button", "btn small", "⬇ Get it");
+        get.addEventListener("click", async () => { $("saveSay").textContent = "Getting it…"; try { $("saveSay").textContent = await invoke("save_file_fetch", { id: f.id, name: f.name }); loadSaves(); } catch (e) { $("saveSay").textContent = String(e); } });
+        row.append(get); host.append(row);
+      });
+    } catch (e) { host.append(el("div", "muted", String(e))); }
+  }
+  async function keyState() {
+    const k = await invoke("seat_key_state").catch(() => null);
+    if (!k || k.peepshow) { $("keyRow").hidden = true; return; }
+    $("keyNote").textContent = k.has ? `The app has its own key for SeAT (${k.name || "this PC"}, made ${when(k.madeAt)}).` : "No key yet: one is made the next time the app reads SeAT while you're signed in.";
+    $("keyForget").hidden = !k.has;
+  }
+  $("keyMake").addEventListener("click", async () => { try { $("syncSay").textContent = await invoke("seat_key_make"); } catch (e) { $("syncSay").textContent = String(e); } keyState(); });
+  $("keyForget").addEventListener("click", async () => { $("syncSay").textContent = await invoke("seat_key_forget").catch(e => String(e)); keyState(); });
+  $("remoteLoad").addEventListener("click", loadRemote);
   $("saveNow").addEventListener("click", async () => {
     $("saveSay").textContent = "Saving…";
     try {
@@ -199,8 +232,12 @@
       $("saveSay").textContent = "Saved " + p;
     } catch (e) { $("saveSay").textContent = String(e); }
     loadSaves();
+  keyState();
+  if (inPeepshow) $("remoteBox").hidden = true;
   });
   loadSaves();
+  keyState();
+  if (inPeepshow) $("remoteBox").hidden = true;
 
   $("scan").addEventListener("click", async () => {
     $("scanSay").textContent = "Looking…";
@@ -212,7 +249,6 @@
     try { $("syncSay").textContent = await invoke("seat_refresh"); } catch (e) { $("syncSay").textContent = String(e); }
     load();
   });
-  const inPeepshow = (() => { try { return window.__TAURI_INTERNALS__.metadata.currentWindow.label === "peepshow"; } catch (e) { return false; } })();
   // SeAT's own page opens in the Devils app (Peepshow has no SeAT sign-in).
   if (inPeepshow) $("seatPage").hidden = true;
   $("seatPage").addEventListener("click", () => { location.href = "https://seatdevilsrage.duckdns.org/devilsrage/your-accounts"; });

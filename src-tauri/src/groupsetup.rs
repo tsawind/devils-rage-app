@@ -459,6 +459,14 @@ async fn push_inner(app: &AppHandle) -> Result<usize, String> {
 /// One of SeAT's group calls (rename, delete) with a fresh session. A group SeAT no longer has
 /// counts as done.
 async fn seat_group_call(app: &AppHandle, path: &str, body: serde_json::Value) -> Result<(), String> {
+    if crate::seatapi::key(app).is_some() {
+        let rest = format!("launch-groups/{}", path.replace("/app-delete", "/delete").replace("/app-rename", "/rename"));
+        let (status, said) = crate::seatapi::post_json(app, &rest, body).await?;
+        if status < 300 || status == 404 {
+            return Ok(());
+        }
+        return Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
+    }
     let (cookies, xsrf) = crate::launch::seat_write_session(app).await?;
     let response = crate::http_client()
         .post(format!("{}/devilsrage/launch-groups/{path}", crate::SEAT_URL))
@@ -480,6 +488,14 @@ async fn seat_group_call(app: &AppHandle, path: &str, body: serde_json::Value) -
 }
 
 async fn save_seat_group(app: &AppHandle, name: &str, ids: &[u64], logins: &[u64]) -> Result<u64, String> {
+    // 7 Dec: with the app's own key when it has one.
+    if crate::seatapi::key(app).is_some() {
+        let (status, body) = crate::seatapi::post_json(app, "launch-groups", serde_json::json!({ "name": name, "character_ids": ids, "login_account_ids": logins })).await?;
+        if status >= 300 {
+            return Err(body["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
+        }
+        return body["id"].as_u64().ok_or_else(|| "SeAT didn't say which group it made".to_string());
+    }
     // 28 Nov: a fresh session (SeAT's save token expires; the remembered login renews it).
     let (cookies, xsrf) = crate::launch::seat_write_session(app).await?;
     let response = crate::http_client()

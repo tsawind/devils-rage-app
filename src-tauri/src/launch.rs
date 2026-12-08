@@ -1407,6 +1407,30 @@ pub async fn group_accounts_from_launcher(app: AppHandle) -> Result<String, Stri
 }
 
 pub(crate) async fn fetch_seat(app: &AppHandle) -> Result<SeatData, String> {
+    // 7 Dec: with the app's own key when it has one (no SeAT page or session needed).
+    if crate::seatapi::key(app).is_some() {
+        match crate::seatapi::get_json(app, "launch-groups.json").await {
+            Ok(v) => match serde_json::from_value::<SeatData>(v) {
+                Ok(data) => return Ok(data),
+                Err(e) => log::info!("SeAT (app key): Your accounts unreadable ({e}); trying the sign-in"),
+            },
+            Err(e) => log::info!("SeAT (app key): {e}; trying the sign-in"),
+        }
+    }
+    let data = fetch_seat_signed_in(app).await?;
+    // Signed in: make the app's own key for next time.
+    if crate::seatapi::key(app).is_none() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = crate::seatapi::ensure_key(&app).await {
+                log::info!("SeAT: no app key yet ({e})");
+            }
+        });
+    }
+    Ok(data)
+}
+
+async fn fetch_seat_signed_in(app: &AppHandle) -> Result<SeatData, String> {
     let (cookies, _) = seat_session(app)?;
     let response = crate::http_client()
         .get(format!("{}/devilsrage/launch-groups.json", crate::SEAT_URL))
@@ -1437,6 +1461,12 @@ pub async fn seat_refresh(app: AppHandle) -> Result<String, String> {
     let sent = if crate::youraccounts::pending() { Some(crate::groupsetup::push_your_accounts(&app).await) } else { None };
     let data = fetch_seat(&app).await?;
     store_seat(&app, &data)?;
+    // Omega and PLEX this PC's launcher shows (the allowlist), with the app's key.
+    if crate::seatapi::key(&app).is_some() {
+        if let Err(e) = crate::seatapi::send_accounts_info(&app).await {
+            log::info!("SeAT: Omega / PLEX not sent ({e})");
+        }
+    }
     let note = match sent {
         Some(Ok(n)) if n > 0 => format!(" {n} change(s) from this PC sent first."),
         Some(Err(e)) => format!(" This PC's changes not sent yet ({e})."),
