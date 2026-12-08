@@ -1250,7 +1250,40 @@ pub async fn seat_asset_mode(app: AppHandle, scope: String, mode: Option<String>
     if !status.is_success() {
         return Err(body["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
     }
+    // 7 Dec (Tsa: "I remove the Being evicted but it comes back"): the page opens on this PC's
+    // saved copy, which still had the old mode. The copy gets the new mode too.
+    if let Some(path) = config_file(&app, "assets-snapshot.json") {
+        if let Some(mut saved) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
+            let key = if scope == "corp" { "corp_mode" } else { "my_mode" };
+            saved[key] = match &mode {
+                Some(m) if scope == "corp" => serde_json::json!({ "mode": m, "since": chrono_now_iso() }),
+                Some(m) => serde_json::json!({ "mode": m }),
+                None => serde_json::Value::Null,
+            };
+            let _ = write_json(path, &saved);
+        }
+    }
     Ok(body["message"].as_str().unwrap_or("Saved.").to_string())
+}
+
+/// Now as an ISO time (UTC), for the saved copy's "since".
+fn chrono_now_iso() -> String {
+    iso_of(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
+}
+
+fn iso_of(secs: i64) -> String {
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
 /// Patch 125: which characters the EVE launcher loaded for each account, from its logs on this
@@ -2523,6 +2556,13 @@ mod tests {
         groups[0].stack_order = vec!["stack-dps".into(), "stack-logi".into()];
         let placed = super::place_in_stacks(&defs, &groups, &["Main".to_string(), "PI 1".to_string()]);
         assert_eq!(placed["Tsawind"], "stack-dps");
+    }
+
+    #[test]
+    fn iso_times_for_the_saved_assets_copy() {
+        assert_eq!(super::iso_of(0), "1970-01-01T00:00:00Z");
+        assert_eq!(super::iso_of(1_796_701_838), "2026-12-08T03:50:38Z");
+        assert_eq!(super::iso_of(951_782_400), "2000-02-29T00:00:00Z");
     }
 
     #[test]
