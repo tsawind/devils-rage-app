@@ -23,6 +23,8 @@ mod soundcheck;
 mod capture;
 mod chatlog;
 mod clientbar;
+// 7 Dec: the client bars drawn natively (no web page per client).
+mod nativebar;
 mod windowfix;
 mod startline;
 mod clientwindows;
@@ -652,6 +654,11 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::stacks_save,
             launch::save_group_order,
             launch::group_order,
+            clientbar::clientbar_title,
+            clientbar::clientbar_cam_prefs,
+            clientbar::clientbar_cam_prefs_set,
+            clientbar::clientbar_menu_pending,
+            clientbar::clientbar_native,
             launch::home_launch,
             launch::set_home_launch,
             launch::group_same_account,

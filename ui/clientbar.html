@@ -118,6 +118,9 @@
   .popB .key { color: #ffcf5a; }
   .dlg .row button.main { border-color: var(--red-hi); background: #1c0d0e; }
   .dlg label { display: flex; gap: 5px; align-items: center; color: var(--muted); font-size: 11px; margin-top: 4px; cursor: pointer; }
+  /* 7 Dec: the native bars' shared menu window: just the menu, at the window's top. */
+  body.menumode .bar, body.menumode .ring { display: none !important; }
+  body.menumode .menu { top: 0 !important; left: 0 !important; right: auto !important; }
 </style>
 </head>
 <body class="right nogrip">
@@ -192,6 +195,7 @@
       <button data-c="left">Left</button><button data-c="center">Middle</button><button data-c="right">Right</button>
     </div>
     <button class="it" id="hide">Take the bar off this client</button>
+    <button class="it" id="nativeToggle"></button>
   </details>
   <details id="dEve"><summary>EVE's own display mode (its Esc menu)</summary>
     <div class="m" id="eveNote"></div>
@@ -214,7 +218,10 @@
 <script>
   const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
   const $ = (id) => document.getElementById(id);
-  const NAME = window.__CLIENT_NAME__ || "";
+  let NAME = window.__CLIENT_NAME__ || "";
+  // 7 Dec: the native bars' menus: this page, one for every bar, shows only the menu asked for.
+  const MENU_MODE = !!window.__BAR_MENU__;
+  const EXTRA = MENU_MODE ? 2 : 44;
   const LOCKED_SVG = '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
   const OPEN_SVG = '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.8-1.2"/></svg>';
   let locked = false, menu = null, closeArmed = null, state = null, info = null, profileHint = null, modeArmed = false, sharers = null;
@@ -247,10 +254,10 @@
     closeMenus();
     menu = which;
     $(which).classList.add("on");
-    invoke("clientbar_menu", { height: $(which).offsetHeight + 44 }).catch(() => {});
+    invoke("clientbar_menu", { height: $(which).offsetHeight + EXTRA }).catch(() => {});
   }
   function closeMenus() {
-    if (!menu) return;
+    if (!menu) { if (MENU_MODE) invoke("clientbar_menu", { height: null }).catch(() => {}); return; }
     $(menu).classList.remove("on");
     menu = null;
     invoke("clientbar_menu", { height: null }).catch(() => {});
@@ -288,6 +295,7 @@
   let profileLabel = "";
   const titleText = () => NAME + (loginLabel ? " · " + loginLabel : "") + (profileLabel ? " · " + profileLabel : "");
   $("title").textContent = titleText();
+  if (!MENU_MODE) {
   const loadProfile = () => invoke("clientbar_login_profile", { name: NAME }).then((p) => {
     if (!p) return;
     profileLabel = "Profile " + p;
@@ -321,6 +329,7 @@
       if (acct) invoke("clientbar_place_like", { name: NAME, like: (acct.characters || []).map(c => c.name) }).catch(() => {});
     })();
   }
+  }
   $("grip").addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     closeMenus();
@@ -333,7 +342,7 @@
   }).catch(() => {});
   // 30 Nov: 👁 turns into a recording eye while this client's cameras are on.
   const camState = () => invoke("clientbar_camera_on", { name: NAME }).then(on => $("watch").classList.toggle("rec", !!on)).catch(() => {});
-  camState(); setInterval(camState, 3000);
+  if (!MENU_MODE) { camState(); setInterval(camState, 3000); }
   // 30 Nov: 👁 Watch: the map's "what to watch" list opens just below this button.
   $("watch").addEventListener("click", async () => {
     const r = $("watch").getBoundingClientRect();
@@ -372,9 +381,16 @@
   const mmss = (t) => `${Math.floor(t / 3600) ? Math.floor(t / 3600) + ":" + String(Math.floor(t / 60) % 60).padStart(2, "0") : Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
   const FPS = { intel: [[1, "1 (many hours)"], [2, "2"], [5, "5"]], gameplay: [[15, "15"], [30, "30"], [60, "60"]] };
   const DEFAULT_FPS = { intel: 2, gameplay: 30 };
-  const camPref = (k, d) => { try { return localStorage.getItem("cam." + k) ?? d; } catch { return d; } };
-  const setCamPref = (k, v) => { try { localStorage.setItem("cam." + k, v); } catch {} };
-  let camMode = camPref("mode", "intel");
+  // 7 Dec: 📹's settings live in a file (the native bars read them too).
+  let camPrefs = { mode: "intel", fps: { intel: 2, gameplay: 30 } };
+  const camPref = (k, d) => k === "mode" ? (camPrefs.mode ?? d) : k.startsWith("fps.") ? String(camPrefs.fps?.[k.slice(4)] ?? d) : d;
+  const setCamPref = (k, v) => {
+    if (k === "mode") camPrefs.mode = v;
+    else if (k.startsWith("fps.")) { camPrefs.fps = camPrefs.fps || {}; camPrefs.fps[k.slice(4)] = Number(v); }
+    invoke("clientbar_cam_prefs_set", { prefs: camPrefs }).catch(() => {});
+  };
+  let camMode = "intel";
+  invoke("clientbar_cam_prefs").then(p => { if (p) { camPrefs = p; camMode = p.mode || "intel"; } }).catch(() => {});
   let mapperOn = false;
   async function videoState() {
     const all = await invoke("camrec_status").catch(() => []);
@@ -453,7 +469,7 @@
   });
 
   // ⚙ This client.
-  $("gear").addEventListener("click", async () => {
+  async function openGear() {
     if (menu === "gearMenu") { closeMenus(); back(); return; }
     $("who").textContent = NAME;
     info = await invoke("clientbar_info", { name: NAME }).catch(() => null);
@@ -472,7 +488,8 @@
     say("gearSay", "");
     hidePop();
     openMenu("gearMenu");
-  });
+  }
+  $("gear").addEventListener("click", openGear);
   document.querySelectorAll("#corners button").forEach(b => b.addEventListener("click", async () => {
     await invoke("clientbar_corner", { corner: b.dataset.c, name: NAME }).catch(() => {});
     applyState(await invoke("clientbar_state").catch(() => null));
@@ -503,7 +520,7 @@
   const segOf = (style) => (style || "windows").replace("eve-", "");
   const eveFixed = () => (info?.style || "").startsWith("eve-");
   const sizeNow = () => ({ width: Math.round(+$("mw").value), height: Math.round(+$("mh").value) });
-  const fitMenu = () => { if (menu) invoke("clientbar_menu", { height: $(menu).offsetHeight + 44 }).catch(() => {}); };
+  const fitMenu = () => { if (menu) invoke("clientbar_menu", { height: $(menu).offsetHeight + EXTRA }).catch(() => {}); };
   document.querySelectorAll(".menu details").forEach(d => d.addEventListener("toggle", fitMenu));
   const seen = (key) => { try { return localStorage.getItem("dr-explained-" + key) === "1"; } catch { return false; } };
   const setSeen = (key) => { try { localStorage.setItem("dr-explained-" + key, "1"); } catch {} };
@@ -669,16 +686,36 @@
     document.body.classList.toggle("right", st.corner === "right");
     document.body.classList.toggle("center", st.corner === "center");
     $("fold").title = mini ? "Show the whole bar" : "Shrink the bar to just ⚙ and ✕";
+    $("nativeToggle").textContent = st.native === false ? "Bars are web pages: switch to bars drawn by Peepshow (lighter)" : "Bars are drawn by Peepshow: switch back to web pages";
   }
+  $("nativeToggle").addEventListener("click", async () => {
+    await invoke("clientbar_native", { on: state?.native === false }).catch(() => {});
+    applyState(await invoke("clientbar_state").catch(() => null));
+  });
   const refreshState = () => invoke("clientbar_state").then(applyState).catch(() => {});
-  setInterval(() => { if (!menu) refreshState(); }, 2000);
+  if (!MENU_MODE) setInterval(() => { if (!menu) refreshState(); }, 2000);
   refreshState();
 
-  invoke("clientbar_info", { name: NAME }).then(i => {
+  if (!MENU_MODE) invoke("clientbar_info", { name: NAME }).then(i => {
     locked = !!i?.locked; showLock();
     if (i?.titleBar) window.setMode(i.titleBar.on, i.titleBar.top);
   }).catch(showLock);
   showLock();
+
+  // 7 Dec: the native bars' menu window: which client and menu to show (asked on load and
+  // whenever a bar opens it).
+  window.takeMenu = async () => {
+    const p = await invoke("clientbar_menu_pending").catch(() => null);
+    if (!p) return;
+    NAME = p.name;
+    const t = await invoke("clientbar_title", { name: NAME }).catch(() => null);
+    loginLabel = t?.login || ""; profileHint = t?.profile || profileHint;
+    menu = null;
+    document.querySelectorAll(".menu.on").forEach(m => m.classList.remove("on"));
+    if (p.which === "camera") await openCamera(); else await openGear();
+    if (p.notice) window.notice("eve-frame");
+  };
+  if (MENU_MODE) { document.body.classList.add("menumode"); window.takeMenu(); }
 </script>
 </body>
 </html>

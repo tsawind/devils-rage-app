@@ -68,6 +68,9 @@ pub struct BarSettings {
     pub buttons: Vec<String>,
     #[serde(default)]
     pub version: u32,
+    /// 7 Dec: bars drawn by the program itself (nativebar.rs) instead of a web page each.
+    #[serde(default = "yes")]
+    pub native: bool,
 }
 
 fn yes() -> bool {
@@ -93,7 +96,7 @@ pub fn bar_width(buttons: &[String]) -> f64 {
 
 impl Default for BarSettings {
     fn default() -> Self {
-        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), framed: BTreeSet::new(), corner: default_corner(), buttons: default_buttons(), version: 1 }
+        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), framed: BTreeSet::new(), corner: default_corner(), buttons: default_buttons(), version: 1, native: true }
     }
 }
 
@@ -488,6 +491,38 @@ mod win {
         unsafe { IsWindowVisible(handle as HWND) != 0 }
     }
 
+    /// 7 Dec (native bars): a window's screen's scale (1.0 = 100 %).
+    pub fn dpi_scale(handle: isize) -> f64 {
+        use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+        // SAFETY: a plain query on a window handle; 0 for a stale one.
+        let dpi = unsafe { GetDpiForWindow(handle as HWND) };
+        if dpi == 0 {
+            1.0
+        } else {
+            dpi as f64 / 96.0
+        }
+    }
+
+    /// Moves and sizes our own window (no focus, stacking order kept).
+    pub fn set_rect(handle: isize, x: i32, y: i32, w: i32, h: i32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        // SAFETY: moves our own window.
+        unsafe { SetWindowPos(handle as HWND, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+
+    /// Shows our own window without taking the focus.
+    pub fn show_quiet(handle: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+        // SAFETY: shows our own window.
+        unsafe { ShowWindow(handle as HWND, SW_SHOWNOACTIVATE) };
+    }
+
+    pub fn hide(handle: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+        // SAFETY: hides our own window.
+        unsafe { ShowWindow(handle as HWND, SW_HIDE) };
+    }
+
     pub fn stack_above(ours: isize, client: isize) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, SetWindowPos, GW_HWNDPREV, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
         // SAFETY: z-order queries / changes on our own window and the client's handle.
@@ -627,6 +662,12 @@ mod win {
         None
     }
     pub fn set_pairs(_pairs: Vec<(isize, isize)>) {}
+    pub fn dpi_scale(_h: isize) -> f64 {
+        1.0
+    }
+    pub fn set_rect(_h: isize, _x: i32, _y: i32, _w: i32, _hh: i32) {}
+    pub fn show_quiet(_h: isize) {}
+    pub fn hide(_h: isize) {}
     pub fn window_rect(_h: isize) -> Option<Spot> {
         None
     }
@@ -890,12 +931,21 @@ pub fn start(app: AppHandle) {
             // label -> (shown, place, region key); client modes; login screens being watched.
             let state: Arc<Mutex<BarsState>> = Arc::new(Mutex::new(BarsState::default()));
             let mut noted = std::time::Instant::now();
+            let mut status_at = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_millis(150));
                 // Which EVE account each logged-in client is on (pcaccounts.rs), every few seconds.
                 if noted.elapsed() >= Duration::from_secs(3) {
                     noted = std::time::Instant::now();
                     crate::pcaccounts::note_running(&app);
+                }
+                let native = settings(&app).native;
+                // 7 Dec: the native bars' 📹 / 👁 show recording and cameras on (once a second).
+                if native && status_at.elapsed() >= Duration::from_secs(1) {
+                    status_at = std::time::Instant::now();
+                    let recording: Vec<String> = crate::camrec::camrec_status().iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect();
+                    let watching = CAMERA_ON.lock().unwrap().clone();
+                    crate::nativebar::set_recording(&recording, &watching);
                 }
                 // The windows themselves are handled on the main thread (mainthread.rs: Tauri's
                 // window handles must not be cloned on this thread).
@@ -905,17 +955,373 @@ pub fn start(app: AppHandle) {
                     let BarsState { shown, modes, logins } = &mut *guard;
                     follow_switches(app, modes);
                     remember_moved_logins(app, logins);
-                    bars_tick(app, shown)
+                    if native {
+                        native_tick(app, shown);
+                        Vec::new()
+                    } else {
+                        crate::nativebar::close_all();
+                        bars_tick(app, shown)
+                    }
                 });
                 // New bars are made here, not on the main thread (building a window from the main
                 // thread's own work can lock up on Windows); the next look places them.
                 for name in missing.unwrap_or_default() {
                     build_bar(&app, &name);
                 }
-                retry_dead_bars(&app);
+                if !native {
+                    retry_dead_bars(&app);
+                }
             }
         })
         .ok();
+}
+
+/// 7 Dec (Tsa: "make them drawn natively"): one look at every client with the native bars
+/// (nativebar.rs): placed exactly like the web bars, but drawn by us, so no web page per client.
+fn native_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool, i32, i32, i32))>) {
+    let wanted = settings(app);
+    let open: HashMap<String, isize> = crate::clipboard::open_clients().into_iter().filter(|(n, _)| wanted.wants(n)).collect();
+    // Web bars from before the switch.
+    for (label, window) in app.webview_windows() {
+        if label.starts_with(PREFIX) {
+            let _ = window.destroy();
+        }
+    }
+    let names: Vec<String> = open.keys().cloned().collect();
+    crate::nativebar::keep_only(&names);
+    shown.retain(|label, _| open.keys().any(|n| label_for(n) == *label));
+    load_locked(app);
+    let mut pairs: Vec<(isize, isize)> = Vec::new();
+    for (name, handle) in &open {
+        crate::nativebar::ensure(name);
+        let Some(ours) = crate::nativebar::hwnd_of(name) else { continue };
+        let label = label_for(name);
+        let scale = win::dpi_scale(*handle);
+        let Some(frame) = win::frame(*handle) else {
+            if shown.get(&label).is_none_or(|s| s.0) {
+                win::hide(ours);
+                if let Some(entry) = shown.get_mut(&label) {
+                    entry.0 = false;
+                }
+            }
+            continue;
+        };
+        let mini = wanted.mini.contains(name);
+        let width = bar_width(&wanted.buttons).max(BAR_MINI_W);
+        let captioned = win::captioned(*handle);
+        let floating = wanted.floating.contains(name);
+        let mut place = place_for(frame, captioned, floating, win::work_area(frame), &wanted.corner, scale, width, BAR_H);
+        let grip = !place.frame && !captioned && floating;
+        if !place.frame && !captioned && !floating && first_sight(*handle) {
+            if let Some(work) = win::work_area(frame) {
+                if let Some(to) = nudge_for_title_bar(frame, work, scale) {
+                    crate::clientwindows::place_window(*handle, to);
+                    continue;
+                }
+            }
+        }
+        if grip {
+            if let Some((dx, dy)) = wanted.offsets.get(name) {
+                place.x = frame.x + dx;
+                place.y = frame.y + dy;
+            }
+        }
+        if mini {
+            place = folded(place, scale);
+        }
+        if BAR_MOVING.lock().unwrap().as_deref() == Some(label.as_str()) {
+            continue;
+        }
+        pairs.push((*handle, ours));
+        win::stack_above(ours, *handle);
+        let before = shown.get(&label).copied();
+        let moved = {
+            let mut guard = CLIENT_FRAMES.lock().unwrap();
+            let frames = guard.get_or_insert_with(HashMap::new);
+            let was = frames.insert(label.clone(), (frame.x, frame.y));
+            was.is_some_and(|w| w != (frame.x, frame.y))
+        };
+        if moved && DRAGGING.lock().unwrap().is_none() {
+            close_bar_menu_for(app, name);
+        }
+        if before.is_none_or(|b| b.1 != place) {
+            win::set_rect(ours, place.x, place.y, place.w.max(1), place.h.max(1));
+        }
+        let (title, mark) = crate::nativebar::title_of(name).unwrap_or_else(|| (name.clone(), String::new()));
+        crate::nativebar::set_view(
+            name,
+            crate::nativebar::View { frame: place.frame, top: place.top, grip, corner: wanted.corner.clone(), mini, buttons: wanted.buttons.clone(), locked: locked(name), title, mark, scale },
+        );
+        MODES.lock().unwrap().get_or_insert_with(HashMap::new).insert(name.clone(), (place.frame, place.top as f64 / scale, grip));
+        if before.is_none_or(|b| !b.0) || !win::visible(ours) {
+            win::show_quiet(ours);
+        }
+        shown.insert(label, (true, place, (place.frame, place.w, place.h, 0)));
+    }
+    win::set_pairs(pairs);
+}
+
+/// A client's title on its native bar: its name, the account of a login screen, the profile it
+/// runs ("WickedWrench · Profile PI1"). Also what the login screen's account characters are.
+fn title_parts(app: &AppHandle, name: &str) -> (String, String, Option<String>, Vec<String>) {
+    let handle = handle_of(name);
+    let profile = handle.and_then(crate::startline::profile_of_window);
+    let mut login = String::new();
+    let mut chars: Vec<String> = Vec::new();
+    if name.starts_with("Login ") {
+        let user = handle.and_then(crate::startline::account_of_window);
+        let seat = crate::launch::load_seat(app);
+        let by_user = user.and_then(|u| seat.accounts.iter().find(|a| a.launcher_user_id == Some(u)));
+        // By profile only when that account isn't known to be another EVE account than this one.
+        let by_profile = profile.as_ref().and_then(|p| seat.accounts.iter().find(|a| a.profile.as_deref() == Some(p.as_str())));
+        let profile_ok = by_profile.filter(|a| !(user.is_some() && a.launcher_user_id.is_some() && a.launcher_user_id != user));
+        if let Some(a) = by_user.or(profile_ok) {
+            chars = a.characters.iter().map(|c| c.name.clone()).collect();
+            login = format!("Account {} ({})", a.nickname, chars.join(", "));
+        } else if let Some(u) = user {
+            login = format!("EVE account {u} (not in Your accounts)");
+        }
+    }
+    let mut title = name.to_string();
+    if !login.is_empty() {
+        title.push_str(&format!(" · {login}"));
+    }
+    if let Some(p) = &profile {
+        title.push_str(&format!(" · Profile {p}"));
+    }
+    (title, login, profile, chars)
+}
+
+/// For the ⚙ menu: a client's title, its login screen's account and its profile.
+#[tauri::command]
+pub async fn clientbar_title(app: AppHandle, name: String) -> serde_json::Value {
+    let (title, login, profile, _) = title_parts(&app, &name);
+    serde_json::json!({ "title": title, "login": login, "profile": profile })
+}
+
+/// Fills a new native bar's title and mark (slow reads: off every UI thread), again after 5 and
+/// 20 s (the profile can take a while to read), and the mark every 30 s after. A login screen is
+/// put where one of its account's characters is remembered, once.
+pub fn fill_native_title(name: &str) {
+    let Some(app) = crate::mainthread::app().cloned() else { return };
+    let mut placed = false;
+    let mut waited = 0u64;
+    for wait in [0u64, 5, 15, 30, 30, 30, 30, 30, 30, 30, 30] {
+        std::thread::sleep(Duration::from_secs(wait));
+        waited += wait;
+        if !crate::nativebar::names().iter().any(|n| n == name) {
+            return;
+        }
+        let (title, _, _, chars) = title_parts(&app, name);
+        let mark = if name.starts_with("Login ") { "" } else { crate::incognito::character_mark(name.to_string()).unwrap_or("") };
+        crate::nativebar::set_title(name, title, mark.to_string());
+        if !placed && name.starts_with("Login ") && !chars.is_empty() && waited < 30 {
+            placed = true;
+            let _ = tauri::async_runtime::block_on(clientbar_place_like(app.clone(), name.to_string(), chars));
+        }
+    }
+}
+
+/// What a click on a native bar does (on a thread of its own).
+pub fn native_action(name: &str, bar: isize, action: crate::nativebar::Action) {
+    use crate::nativebar::Action;
+    let Some(app) = crate::mainthread::app().cloned() else { return };
+    let name = name.to_string();
+    let note = |what: &str, r: Result<String, String>| match r {
+        Ok(text) => log::info!("{name}: {what}: {text}"),
+        Err(e) => log::info!("{name}: {what}: {e}"),
+    };
+    match action {
+        Action::Drag => {
+            if let Err(e) = clientbar_drag(app, name.clone()) {
+                log::info!("{name}: move: {e}");
+            }
+        }
+        Action::MoveBar => move_native_bar(&app, &name, bar),
+        Action::Fold(on) => {
+            clientbar_mini(app, name.clone(), on);
+            clientbar_focus_client(name);
+        }
+        Action::Lock(on) => {
+            clientbar_lock(app, name.clone(), on);
+            clientbar_focus_client(name);
+        }
+        Action::CamToggle => cam_toggle(&app, &name),
+        Action::CamMenu => open_bar_menu(&app, &name, "camera", false),
+        Action::Gear => open_bar_menu(&app, &name, "gear", false),
+        Action::Watch(x, y) => note("watch", clientbar_watch(app, name.clone(), Some(x), Some(y))),
+        Action::Pop => {
+            let id = crate::launch::load_seat(&app).accounts.iter().flat_map(|a| a.characters.iter()).find(|c| c.name == name).map(|c| c.id as i64);
+            match id {
+                Some(id) => note("pop out", clientbar_popout(app, id, name.clone())),
+                None => log::info!("{name}: pop out: not in SeAT, so the mapper can't pop it out"),
+            }
+        }
+        Action::Minimize => {
+            let _ = clientbar_minimize(name);
+        }
+        Action::Close => {
+            let _ = clientbar_close(name);
+        }
+    }
+}
+
+/// ⋮⋮ held on a native small bar: it follows the mouse; let go and it keeps that spot.
+fn move_native_bar(app: &AppHandle, name: &str, bar: isize) {
+    let Some(handle) = handle_of(name) else { return };
+    let (Some(frame), Some(start), Some(mouse0)) = (win::frame(handle), win::window_rect(bar), win::cursor()) else { return };
+    let scale = win::dpi_scale(handle);
+    *BAR_MOVING.lock().unwrap() = Some(label_for(name));
+    let mut at = (start.x, start.y);
+    for _ in 0..(10 * 60 * 125) {
+        if !win::button_down() {
+            break;
+        }
+        if let Some(now) = win::cursor() {
+            let to = (start.x + now.0 - mouse0.0, start.y + now.1 - mouse0.1);
+            if to != at {
+                at = to;
+                win::set_rect(bar, to.0, to.1, start.w, start.h);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let name = name.to_string();
+    change(app, |s| {
+        let shift = if s.mini.contains(&name) { ((bar_width(&s.buttons).max(BAR_MINI_W) - BAR_MINI_W) * scale).round() as i32 } else { 0 };
+        s.offsets.insert(name, (at.0 - frame.x - shift, at.1 - frame.y));
+    });
+    *BAR_MOVING.lock().unwrap() = None;
+}
+
+/// 📹's settings (what it records and how many pictures a second), kept in a file so the native
+/// bar and the camera menu agree: { mode: intel | gameplay | mapper, fps: { intel: 2, ... } }.
+fn cam_prefs_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join("cam-prefs.json"))
+}
+
+#[tauri::command]
+pub fn clientbar_cam_prefs(app: AppHandle) -> serde_json::Value {
+    cam_prefs_path(&app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({ "mode": "intel", "fps": { "intel": 2, "gameplay": 30 } }))
+}
+
+#[tauri::command]
+pub fn clientbar_cam_prefs_set(app: AppHandle, prefs: serde_json::Value) -> Result<(), String> {
+    let path = cam_prefs_path(&app).ok_or("no settings folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+/// Clients streaming to the mapper's cameras, started from a native bar.
+static MAPPER_STREAMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 📹 clicked twice: stop a recording, or start one (or the mapper stream) as 📹's settings say.
+fn cam_toggle(app: &AppHandle, name: &str) {
+    let recording = crate::camrec::camrec_status().iter().any(|r| r["name"].as_str() == Some(name));
+    if recording {
+        log::info!("{name}: camera: {}", crate::camrec::camrec_stop(name.to_string()));
+        return;
+    }
+    let prefs = clientbar_cam_prefs(app.clone());
+    let mode = prefs["mode"].as_str().unwrap_or("intel").to_string();
+    if mode == "mapper" {
+        let on = !MAPPER_STREAMS.lock().unwrap().iter().any(|n| n == name);
+        match clientbar_camera(app.clone(), name.to_string(), on) {
+            Ok(text) => {
+                let mut streams = MAPPER_STREAMS.lock().unwrap();
+                streams.retain(|n| n != name);
+                if on {
+                    streams.push(name.to_string());
+                }
+                log::info!("{name}: camera: {text}");
+            }
+            Err(e) => log::info!("{name}: camera: {e}"),
+        }
+        return;
+    }
+    let fps = prefs["fps"][mode.as_str()].as_u64().map(|f| f as u32).unwrap_or(if mode == "gameplay" { 30 } else { 2 });
+    match crate::camrec::camrec_start(app.clone(), name.to_string(), Some(fps), Some(mode)) {
+        Ok(text) => log::info!("{name}: camera: {text}"),
+        Err(e) => log::info!("{name}: camera: {e}"),
+    }
+}
+
+/// 7 Dec: the ⚙ and camera menus of the native bars: one web page for every bar, made the first
+/// time one is opened and hidden (not closed) when it's done with.
+const MENU: &str = "barmenu";
+static MENU_PENDING: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+static MENU_FOR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Open a native bar's menu ("gear" or "camera") under its bar. `notice`: EVE put Windows' frame
+/// back (the ⚙ menu explains). Not from the main thread (it waits for it).
+pub fn open_bar_menu(app: &AppHandle, name: &str, which: &str, notice: bool) {
+    let Some(rect) = crate::nativebar::hwnd_of(name).and_then(win::window_rect) else { return };
+    let handle = handle_of(name);
+    let scale = handle.map(win::dpi_scale).unwrap_or(1.0);
+    let mode = MODES.lock().unwrap().as_ref().and_then(|m| m.get(name).copied());
+    let frame_mode = mode.is_some_and(|m| m.0);
+    let top = mode.map_or(0, |m| (m.1 * scale).round() as i32);
+    let corner = settings(app).corner;
+    let menu_w = (300.0 * scale).round() as i32;
+    let x = if frame_mode || corner != "left" { rect.x + rect.w - menu_w } else { rect.x };
+    let y = if frame_mode { rect.y + top } else { rect.y + rect.h } + 2;
+    *MENU_PENDING.lock().unwrap() = Some(serde_json::json!({ "name": name, "which": which, "notice": notice }));
+    *MENU_FOR.lock().unwrap() = Some(name.to_string());
+    let exists = crate::mainthread::run(|app| app.get_webview_window(MENU).is_some()).unwrap_or(false);
+    if !exists {
+        let init = format!("window.__BAR_MENU__ = true; window.__CLIENT_NAME__ = \"\"; window.__CLIENT_TOOLS__ = {};", crate::clienttools::on());
+        let built = WebviewWindowBuilder::new(app, MENU, WebviewUrl::App("clientbar.html".into()))
+            .initialization_script(init)
+            .title("Client bar menu")
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .shadow(false)
+            .resizable(false)
+            .focused(true)
+            .inner_size(300.0, 420.0)
+            .visible(false)
+            .build();
+        match built {
+            Ok(window) => tool_window(&window),
+            Err(err) => {
+                log::warn!("couldn't open the bar menu: {err}");
+                return;
+            }
+        }
+    }
+    crate::mainthread::run(move |app| {
+        if let Some(window) = app.get_webview_window(MENU) {
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+            let _ = window.eval("window.takeMenu && window.takeMenu()");
+        }
+    });
+}
+
+/// The menu page's question on load / when told: which client and menu to show.
+#[tauri::command]
+pub fn clientbar_menu_pending() -> Option<serde_json::Value> {
+    MENU_PENDING.lock().unwrap().take()
+}
+
+/// A native bar's client moved or closed: its open menu goes (main thread).
+fn close_bar_menu_for(app: &AppHandle, name: &str) {
+    let mut open_for = MENU_FOR.lock().unwrap();
+    if open_for.as_deref() == Some(name) {
+        *open_for = None;
+        if let Some(window) = app.get_webview_window(MENU) {
+            let _ = window.hide();
+        }
+    }
+}
+
+/// 7 Dec: bars drawn natively (on) or as web pages (off); for trying one against the other.
+#[tauri::command]
+pub fn clientbar_native(app: AppHandle, on: bool) {
+    change(&app, |s| s.native = on);
 }
 
 #[derive(Default)]
@@ -1060,7 +1466,7 @@ pub fn clientbar_state(app: AppHandle) -> serde_json::Value {
     let s = settings(&app);
     let mut open: Vec<String> = crate::clipboard::open_clients().into_iter().map(|(n, _)| n).filter(|n| crate::clientwindows::keeps_a_spot(n)).collect();
     open.sort();
-    serde_json::json!({ "every": s.every, "off": s.off, "clients": s.clients, "mini": s.mini, "corner": s.corner, "buttons": s.buttons, "open": open })
+    serde_json::json!({ "every": s.every, "off": s.off, "clients": s.clients, "mini": s.mini, "corner": s.corner, "buttons": s.buttons, "open": open, "native": s.native })
 }
 
 /// Give a client a bar, or take it away.
@@ -1514,6 +1920,21 @@ pub fn clientbar_js_error(name: String, text: String) {
 #[tauri::command]
 pub fn clientbar_menu(window: tauri::WebviewWindow, height: Option<f64>) {
     let label = window.label().to_string();
+    // 7 Dec: the native bars' shared menu: sized to fit and shown, or hidden.
+    if label == MENU {
+        match height {
+            Some(h) => {
+                let _ = window.set_size(LogicalSize::new(300.0, h.clamp(40.0, 900.0)));
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            None => {
+                let _ = window.hide();
+                *MENU_FOR.lock().unwrap() = None;
+            }
+        }
+        return;
+    }
     let mut guard = TALL.lock().unwrap();
     let map = guard.get_or_insert_with(HashMap::new);
     match height {
@@ -1565,7 +1986,7 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
     let frame0 = win::frame(handle).ok_or("that client is minimised")?;
     let mouse0 = win::cursor().ok_or("no mouse position")?;
     // A Fixed Window client snaps with our title bar and edge round it (1918×1024 → 1920×1056).
-    let scale = app.get_webview_window(&label_for(&name)).and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
+    let scale = app.get_webview_window(&label_for(&name)).and_then(|w| w.scale_factor().ok()).unwrap_or_else(|| win::dpi_scale(handle));
     let framed = !win::captioned(handle) && !settings(&app).floating.contains(&name);
     let outer0 = if framed { outer_of(frame0, scale) } else { frame0 };
     *DRAGGING.lock().unwrap() = Some(name.clone());
@@ -2382,6 +2803,9 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
             log::info!("{name}: EVE put Windows' frame back");
             if let Some(bar) = app.get_webview_window(&label_for(name)) {
                 let _ = bar.eval("window.notice && window.notice('eve-frame')");
+            } else if crate::nativebar::hwnd_of(name).is_some() {
+                let (app, name) = (app.clone(), name.clone());
+                std::thread::spawn(move || open_bar_menu(&app, &name, "gear", true));
             }
             AUTO_DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert((handle, name.clone()));
             continue;
