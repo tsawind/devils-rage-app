@@ -1216,6 +1216,20 @@ pub async fn seat_assets(app: AppHandle, offline: bool, system: Option<String>, 
         return saved().ok_or_else(|| "Nothing saved on this PC yet: load from SeAT once.".to_string());
     }
     let fresh: Result<serde_json::Value, String> = async {
+        // 7 Dec: with the app's own key when it has one (no SeAT page or session needed).
+        if crate::seatapi::key(&app).is_some() {
+            let mut rest = String::from("assets.json?");
+            if let Some(sys) = &system {
+                rest.push_str(&format!("system={}&", sys.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "")));
+            }
+            if let Some(u) = as_user {
+                rest.push_str(&format!("as={u}"));
+            }
+            match crate::seatapi::get_json(&app, &rest).await {
+                Ok(data) => return Ok(data),
+                Err(e) => log::info!("Assets (app key): {e}; trying the sign-in"),
+            }
+        }
         let (cookies, _) = seat_session(&app)?;
         let response = crate::http_client()
             .get(format!("{}/devilsrage/assets.json", crate::SEAT_URL))
@@ -1248,23 +1262,7 @@ pub async fn seat_assets(app: AppHandle, offline: bool, system: Option<String>, 
 /// "me" (Vacation, the others' directors see it).
 #[tauri::command]
 pub async fn seat_asset_mode(app: AppHandle, scope: String, mode: Option<String>, threat: Option<u8>, days: Option<u32>) -> Result<String, String> {
-    let (cookies, xsrf) = crate::launch::seat_write_session(&app).await?;
-    let response = crate::http_client()
-        .post(format!("{}/devilsrage/assets/mode", crate::SEAT_URL))
-        .header("Accept", "application/json")
-        .header("Cookie", cookies)
-        .header("X-XSRF-TOKEN", xsrf)
-        .header("X-Requested-With", "XMLHttpRequest")
-        .json(&serde_json::json!({ "scope": scope, "mode": mode, "threat": threat, "days": days }))
-        .timeout(std::time::Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    let status = response.status();
-    let body: serde_json::Value = response.json().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(body["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
-    }
+    let said = asset_mode_on_seat(&app, &scope, &mode, threat, days).await?;
     // 7 Dec (Tsa: "I remove the Being evicted but it comes back"): the page opens on this PC's
     // saved copy, which still had the old mode. The copy gets the new mode too.
     if let Some(path) = config_file(&app, "assets-snapshot.json") {
@@ -1278,7 +1276,52 @@ pub async fn seat_asset_mode(app: AppHandle, scope: String, mode: Option<String>
             let _ = write_json(path, &saved);
         }
     }
-    Ok(body["message"].as_str().unwrap_or("Saved.").to_string())
+    Ok(said)
+}
+
+/// The plan on SeAT: with the app's key when it has one, else the sign-in.
+async fn asset_mode_on_seat(app: &AppHandle, scope: &str, mode: &Option<String>, threat: Option<u8>, days: Option<u32>) -> Result<String, String> {
+    let body = serde_json::json!({ "scope": scope, "mode": mode, "threat": threat, "days": days });
+    if crate::seatapi::key(app).is_some() {
+        let (status, said) = crate::seatapi::post_json(app, "assets/mode", body.clone()).await?;
+        if status >= 300 {
+            return Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
+        }
+        return Ok(said["message"].as_str().unwrap_or("Saved.").to_string());
+    }
+    let (cookies, xsrf) = crate::launch::seat_write_session(app).await?;
+    let response = crate::http_client()
+        .post(format!("{}/devilsrage/assets/mode", crate::SEAT_URL))
+        .header("Accept", "application/json")
+        .header("Cookie", cookies)
+        .header("X-XSRF-TOKEN", xsrf)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    let said: serde_json::Value = response.json().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
+    }
+    Ok(said["message"].as_str().unwrap_or("Saved.").to_string())
+}
+
+/// 7 Dec (Tsa: Assets "should be easy"): the Devils app keeps this PC's Assets copy fresh in the
+/// background (every 30 minutes, with its key), so the page opens current and works offline.
+pub fn start_assets_refresh(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
+            if crate::seatapi::key(&app).is_some() {
+                if let Err(e) = seat_assets(app.clone(), false, None, None).await {
+                    log::info!("Assets: background refresh failed ({e})");
+                }
+            }
+        }
+    });
 }
 
 /// Now as an ISO time (UTC), for the saved copy's "since".

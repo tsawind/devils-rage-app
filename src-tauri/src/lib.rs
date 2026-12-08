@@ -869,6 +869,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             let _ = youraccounts::load();
             if !clienttools::on() {
                 youraccounts::start_sending(handle.clone());
+                launch::start_assets_refresh(handle.clone());
             }
             if app.package_info().version.pre.as_str().starts_with("dev") && shared::app_local("dev-ui").is_some_and(|d| d.is_dir()) {
                 log::info!("dev pages: pages in the dev-ui folder are used instead of the built-in ones");
