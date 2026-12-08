@@ -137,6 +137,13 @@ pub fn now() -> i64 {
 
 /// SeAT's copy arrived: merged in (see the top of this file).
 pub fn merge_from_seat(store: &mut Store, seat: &SeatData) {
+    // A copy with no accounts at all while this PC has some (signed in as someone else, or SeAT
+    // half-way through a restart): only its corp groups are taken; nothing of yours is removed.
+    if seat.accounts.is_empty() && !store.accounts.is_empty() {
+        log::warn!("Your accounts: SeAT's copy had no accounts; kept this PC's (only corp groups taken)");
+        store.corp = seat.groups.iter().filter(|g| g.kind != "own").cloned().collect();
+        return;
+    }
     store.synced_at = seat.synced_at;
     let local_accounts: Vec<SeatAccount> = store.accounts.drain(..).filter(|a| a.id >= LOCAL_BASE).collect();
     store.accounts = seat.accounts.clone();
@@ -733,6 +740,16 @@ mod tests {
         merge_from_seat(&mut s, &seat());
         assert!(s.accounts.iter().any(|a| a.characters.iter().any(|c| c.id == 23)));
         assert!(s.accounts.iter().any(|a| a.nickname == "03"));
+    }
+
+    #[test]
+    fn an_empty_copy_from_seat_removes_nothing() {
+        let mut s = Store::from_seat(&seat(), "test");
+        let empty = SeatData { synced_at: 200, accounts: vec![], groups: vec![] };
+        merge_from_seat(&mut s, &empty);
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.accounts.len(), 2);
+        assert_eq!(s.synced_at, 100);
     }
 
     #[test]
