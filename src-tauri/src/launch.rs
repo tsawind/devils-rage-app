@@ -524,19 +524,43 @@ fn remember_launcher_group(app: &AppHandle, group: &str, rows: Option<&[Launcher
 /// the launcher and rows on the wrong client profile.
 #[tauri::command]
 pub async fn launcher_group_check(app: AppHandle, group: String) -> serde_json::Value {
-    let (wanted, unknown) = match wanted_rows(&app, &group) {
+    let name = group.trim().to_string();
+    let live = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::read_group(&name)).await.map_err(|e| e.to_string()).and_then(|r| r);
+    check_against(&app, &group, live)
+}
+
+/// 7 Dec (Tsa: "it could just check the entire in-game launch groups at once"): every named
+/// group read in one visit to the launcher's Manage screen; group name -> the same answer as
+/// `launcher_group_check`.
+#[tauri::command]
+pub async fn launcher_groups_check(app: AppHandle, groups: Vec<String>) -> serde_json::Value {
+    let names: Vec<String> = groups.iter().map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).take(60).collect();
+    let asked = names.clone();
+    let live = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::read_groups(&asked)).await.map_err(|e| e.to_string()).and_then(|r| r);
+    let mut out = serde_json::Map::new();
+    for group in &names {
+        let one = match &live {
+            Ok(all) => Ok(all.iter().find(|(n, _)| n == group).and_then(|(_, rows)| rows.clone())),
+            Err(e) => Err(e.clone()),
+        };
+        out.insert(group.clone(), check_against(&app, group, one));
+    }
+    serde_json::Value::Object(out)
+}
+
+/// One group's wanted rows against what the launcher has (`live`: read now, or why it couldn't).
+fn check_against(app: &AppHandle, group: &str, live: Result<Option<Vec<LauncherRow>>, String>) -> serde_json::Value {
+    let (wanted, unknown) = match wanted_rows(app, group) {
         Ok(x) => x,
         Err(e) => return serde_json::json!({ "error": e }),
     };
-    let name = group.trim().to_string();
-    let live = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::read_group(&name)).await.map_err(|e| e.to_string()).and_then(|r| r);
     let (have, source): (Option<Vec<LauncherRow>>, String) = match live {
         Ok(rows) => {
-            remember_launcher_group(&app, &group, rows.as_deref());
+            remember_launcher_group(app, group, rows.as_deref());
             (rows, "live".into())
         }
         Err(e) => {
-            let survey = read_survey(&app);
+            let survey = read_survey(app);
             let launcher = survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(group.trim())));
             let rows = launcher.map(|x| {
                 x["members"]
@@ -568,9 +592,21 @@ pub async fn launcher_group_update(app: AppHandle, group: String, rebuild: Optio
     let name = group.trim().to_string();
     let (rebuild, ignore_order, force) = (rebuild.unwrap_or(false), ignore_order.unwrap_or(false), force.unwrap_or(false));
     let profiles = profile_folders();
-    let (said, rows) = tauri::async_runtime::spawn_blocking(move || crate::launchergroup::sync_group(&name, &wanted, rebuild || force, ignore_order, force, &profiles))
-        .await
-        .map_err(|e| e.to_string())?
+    let (said, rows) = tauri::async_runtime::spawn_blocking(move || {
+        let first = crate::launchergroup::sync_group(&name, &wanted, rebuild || force, ignore_order, force, &profiles);
+        // 7 Dec (Tsa: Daisy2 "could have just restarted itself"): one more go after a hiccup,
+        // unless you pressed Esc. A rebuild starts the group over; an edit carries on.
+        match first {
+            Err(e) if !crate::launchergroup::esc_pressed() => {
+                log::warn!("launcher update of {name}: {e}; trying once more");
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                crate::launchergroup::sync_group(&name, &wanted, rebuild || force, ignore_order, force, &profiles).map_err(|again| format!("{again} (and before that: {e})"))
+            }
+            other => other,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
         // 7 Dec: whatever stopped it after Esc, say Esc (the page stops "Update all" on it).
         .map_err(|e| if crate::launchergroup::esc_pressed() && !e.contains("you pressed Esc") { format!("{e} (Stopped: you pressed Esc.)") } else { e })
         .inspect_err(|e| log::warn!("launcher update of {group}: {e}"))?;

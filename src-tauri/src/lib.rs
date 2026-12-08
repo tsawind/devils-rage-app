@@ -666,6 +666,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::launch_character_named,
             launch::launcher_board,
             launch::launcher_group_check,
+            launch::launcher_groups_check,
             launch::launcher_group_update,
             launch::launcher_group_delete,
             launch::launcher_group_rename,

@@ -89,6 +89,12 @@ pub fn read_group(group: &str) -> Result<Option<Vec<(String, String, String)>>, 
     imp::read_group(group)
 }
 
+/// 7 Dec: several groups in one visit to the Manage screen (None: the launcher hasn't it).
+#[allow(clippy::type_complexity)]
+pub fn read_groups(groups: &[String]) -> Result<Vec<(String, Option<Vec<(String, String, String)>>)>, String> {
+    imp::read_groups(groups)
+}
+
 /// 30 Nov: make the launcher's group these rows: create it, remove rows not wanted, set wrong
 /// profiles, add missing rows. Returns what was done and the group's rows after.
 /// 7 Dec (Tsa: "it might be easier to just delete an entire group and rebuild from scratch"):
@@ -1072,6 +1078,8 @@ mod imp {
         if read(&scan(ua, root)).is_some_and(|v| same_group(&v, text)) {
             return Ok(());
         }
+        // 7 Dec (Daisy2: "Lost the box to type into"): the box may not be drawn yet.
+        wait_for(ua, root, 8, |n| find(n).is_some());
         let tries: &[usize] = if pick { &[1, 0, 2, 3, 4, 5, 6] } else { &[0] };
         let mut shown = String::new();
         for &downs in tries {
@@ -1319,6 +1327,40 @@ mod imp {
             last = n;
         }
         Ok(())
+    }
+
+    /// 7 Dec (Tsa: "it could just check the entire in-game launch groups at once"): read every
+    /// named group in one visit to the Manage screen. A group that reads empty is read again
+    /// once at the end, after the screen is opened anew (the page fills in slowly).
+    pub fn read_groups(groups: &[String]) -> Result<Vec<(String, Option<Vec<Row>>)>, String> {
+        let (hwnd, ua, root) = connect()?;
+        if !open_manage(&ua, &root) {
+            return Err("couldn't open the launcher's Manage launch groups screen".into());
+        }
+        let mut out: Vec<(String, Option<Vec<Row>>)> = Vec::new();
+        for group in groups {
+            if group_range(&scan(&ua, &root), group).is_none() {
+                out.push((group.clone(), None));
+                continue;
+            }
+            open_group(&ua, &root, group)?;
+            out.push((group.clone(), Some(settled_rows(&ua, &root, group))));
+        }
+        if out.iter().any(|(_, rows)| rows.as_ref().is_some_and(Vec::is_empty)) {
+            close_manage(hwnd, &ua, &root);
+            std::thread::sleep(Duration::from_secs(2));
+            if open_manage(&ua, &root) {
+                for (group, rows) in out.iter_mut().filter(|(_, rows)| rows.as_ref().is_some_and(Vec::is_empty)) {
+                    if group_range(&scan(&ua, &root), group).is_some() {
+                        open_group(&ua, &root, group)?;
+                        *rows = Some(settled_rows(&ua, &root, group));
+                    }
+                }
+            }
+        }
+        close_manage(hwnd, &ua, &root);
+        log::info!("launcher: read {} group(s) in one visit", out.len());
+        Ok(out)
     }
 
     pub fn read_group(group: &str) -> Result<Option<Vec<Row>>, String> {
@@ -1732,21 +1774,26 @@ mod imp {
         if gone { Ok(()) } else { Err("pressed its ✕ but the row stayed".into()) }
     }
 
-    /// Row `r`'s client profile. 7 Dec (Tsa: "we know the entire Client profile list … logically
-    /// know how many times to hit the down arrow"): the list is the profile folders in
-    /// `launcher_order`, so the box gets the keyboard (its list opens), Down × (place + 1), Enter,
-    /// Tab away (that commits it), then the box is read. If it shows another profile, the miss
-    /// says how far off the count was: the next try corrects it (from where the list starts, or
-    /// from the profile now picked). Only the exact name counts; three tries at most.
+    /// Row `r`'s client profile. 7 Dec (Tsa): the box gets the keyboard (its list opens), the
+    /// profile is typed so the list shrinks to the ones holding it ("8": 18, 28, 8), the open list
+    /// is read (the app can read every option, in order) and Down is pressed up to the profile's
+    /// place in it, then Enter, Tab away (that commits it) and the box is read. If the list can't
+    /// be read, the count comes from the profile folders (`launcher_order`), and a miss says how
+    /// far off it was. Only the exact name counts; three tries at most.
+    #[allow(clippy::too_many_arguments)]
     fn kb_profile(hwnd: isize, ua: &IUIAutomation, root: &IUIAutomationElement, group: &str, r: usize, profile: &str, profiles: &[String]) -> Result<(), String> {
-        let mut list: Vec<String> = profiles.to_vec();
         let place = |list: &[String], name: &str| list.iter().position(|p| p.trim().eq_ignore_ascii_case(name.trim()));
-        let mut want = place(&list, profile).ok_or(format!("there's no client profile \"{profile}\" on this PC: stopped"))? as i64;
+        let folder_place = place(profiles, profile);
         let shows = |nodes: &[Node]| row_text(nodes, group, r).map(|t| t.2).unwrap_or_default();
         let exact = |s: &str| s.trim().eq_ignore_ascii_case(profile.trim());
-        // Moves to try, Down positive / Up negative.
-        let mut moves: i64 = want + 1;
-        let mut tried: Vec<i64> = Vec::new();
+        let open_list = |nodes: &[Node]| -> Vec<String> {
+            nodes
+                .iter()
+                .filter(|n| n.kind == UIA_ListItemControlTypeId.0 && !n.name.trim().is_empty() && !n.name.to_lowercase().contains("start typing"))
+                .map(|n| n.name.trim().to_string())
+                .collect()
+        };
+        let mut last_moves: Option<(i64, i64)> = None;
         for attempt in 0..3 {
             if lockout::stopped() {
                 return Err("Stopped: you pressed Esc.".into());
@@ -1761,26 +1808,22 @@ mod imp {
             if !is_focused(ua, &nodes[p].el) && !focus_seen(ua, &nodes[p].el) {
                 return Err("couldn't put the keyboard in the Client profile box: nothing picked".into());
             }
-            std::thread::sleep(Duration::from_millis(900));
+            std::thread::sleep(Duration::from_millis(700));
             if attempt == 0 {
-                // 7 Dec (Tsa: "can't it read the dropdown list too?"): it can, every option in
-                // order. When the open list has the profile, its own order gives the count.
-                let seen: Vec<String> = scan(ua, root)
-                    .iter()
-                    .filter(|n| n.kind == UIA_ListItemControlTypeId.0 && !n.name.trim().is_empty() && !n.name.to_lowercase().contains("start typing"))
-                    .map(|n| n.name.trim().to_string())
-                    .collect();
-                if let Some(i) = seen.iter().position(|x| x.eq_ignore_ascii_case(profile.trim())) {
-                    if i as i64 != want {
-                        log::info!("launcher: the open list has \"{profile}\" {} down, the profile folders said {}", i + 1, want + 1);
-                    }
-                    list = seen;
-                    want = i as i64;
-                    moves = want + 1;
-                } else {
-                    log::info!("launcher: the open list ({} options) has no \"{profile}\": counting from the profile folders", seen.len());
-                }
+                key_ok(keys::type_slow(hwnd, profile, 70))?;
             }
+            std::thread::sleep(Duration::from_millis(900));
+            let list = open_list(&scan(ua, root));
+            let moves = match place(&list, profile) {
+                Some(i) => i as i64 + 1,
+                None => match (last_moves, folder_place) {
+                    // The list couldn't be read: correct the last count by how far off it was.
+                    (Some((moved, off)), _) => moved + off,
+                    (None, Some(i)) => i as i64 + 1,
+                    (None, None) => return Err(format!("there's no client profile \"{profile}\" in the launcher's list: stopped")),
+                },
+            };
+            log::info!("launcher: {group} row {}: the list shows {} option(s), {moves} Down(s) to \"{profile}\"", r + 1, list.len());
             for _ in 0..moves.unsigned_abs() {
                 key_ok(if moves > 0 { keys::down(hwnd) } else { keys::up(hwnd) })?;
                 std::thread::sleep(Duration::from_millis(220));
@@ -1792,24 +1835,15 @@ mod imp {
             key_ok(keys::tab(hwnd, false))?;
             std::thread::sleep(Duration::from_millis(900));
             let now = shows(&scan(ua, root));
-            log::info!("launcher: {group} row {}: {} key(s) → profile \"{now}\" (wanted \"{profile}\")", r + 1, moves);
             if exact(&now) {
                 return Ok(());
             }
-            tried.push(moves);
-            let Some(got) = place(&list, &now) else {
-                return Err(format!("the box shows \"{now}\" instead of \"{profile}\": stopped"));
+            log::info!("launcher: {group} row {}: the box shows \"{now}\", not \"{profile}\"; trying again", r + 1);
+            let off = match (place(profiles, profile), place(profiles, &now)) {
+                (Some(w), Some(g)) => w as i64 - g as i64,
+                _ => 0,
             };
-            let got = got as i64;
-            // Try 2: the list opens on the profile now picked, so move from there. Try 3: it
-            // opens at the top, the count off by however far this miss was.
-            moves = if attempt == 0 { want - got } else { tried[0] + (want - got) };
-            if moves == 0 || tried.contains(&moves) {
-                moves = tried[0] + (want - got);
-            }
-            if moves == 0 {
-                break;
-            }
+            last_moves = Some((moves, off));
         }
         let now = shows(&scan(ua, root));
         Err(format!("the box shows \"{now}\" instead of \"{profile}\": stopped"))
@@ -2237,6 +2271,10 @@ mod imp {
         Err("Only on Windows.".into())
     }
     pub fn read_group(_group: &str) -> Result<Option<Vec<(String, String, String)>>, String> {
+        Err("Only on Windows.".into())
+    }
+    #[allow(clippy::type_complexity)]
+    pub fn read_groups(_groups: &[String]) -> Result<Vec<(String, Option<Vec<(String, String, String)>>)>, String> {
         Err("Only on Windows.".into())
     }
     pub fn esc_pressed() -> bool {

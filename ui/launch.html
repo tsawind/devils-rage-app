@@ -807,9 +807,19 @@
   document.getElementById("checkAll").addEventListener("click", async () => {
     const names = launcherGroups();
     const lines = [];
+    // 7 Dec (Tsa): every group read in one visit to the launcher's Manage screen.
+    allResult.textContent = "Looking at " + names.length + " group(s) in the launcher…";
+    const all = await invoke("launcher_groups_check", { groups: names }).catch(() => null);
     for (const n of names) {
-      allResult.textContent = lines.join("\n") + (lines.length ? "\n" : "") + "Looking at " + n + "…";
-      const st = await checkGroup(n);
+      let st;
+      if (all && all[n]) {
+        st = describeCheck(n, all[n]);
+        checkState.set(n, st);
+        if (st.text.startsWith("✓")) clearPending(n);
+      } else {
+        allResult.textContent = lines.join("\n") + (lines.length ? "\n" : "") + "Looking at " + n + "…";
+        st = await checkGroup(n);
+      }
       lines.push((st.text.startsWith("✓") ? "✓ " : "⚠ ") + n + (st.text.startsWith("✓") ? "" : ": differs (open the group for what)"));
     }
     allResult.textContent = lines.join("\n") || "No launch groups yet.";
@@ -836,11 +846,21 @@
       const ok = st.text.includes("✓ Matches");
       lines.push((ok ? "✓ " : "⚠ ") + n + (ok ? "" : ": " + st.text.split("\n")[0]));
       if (st.text.includes("you pressed Esc")) { lines.push("Stopped (Esc): the rest weren't touched."); break; }
+      // 7 Dec (Tsa: "it should have probably just stopped"): when rebuilding, the order depends
+      // on each group in turn, so stop at the first one that didn't come out right.
+      if (!ok && updMode.value === "rebuild") { lines.push(byHand(n)); break; }
     }
     allResult.textContent = lines.join("\n");
     document.getElementById("updateAll").hidden = !launcherGroups().some(n => (checkState.get(n) || {}).fix);
     render();
   });
+
+  // 7 Dec (Tsa: "give instructions on how to do it manually if it fails, then how to continue").
+  function byHand(name) {
+    return "Stopped at “" + name + "” (the app already tried it twice). To finish it by hand: in the EVE launcher, the gear → EVE Online → Launch Groups → "
+      + name + " (CREATE it if it's missing): one row per account in the order this page shows, each with the profile on its pill"
+      + " (in a Client profile box: type the profile, then Down to it and Enter). Then press Check launcher (all groups) and Update again: it carries on with the rest.";
+  }
 
   // 7 Dec (Tsa: "it would have to delete everything to get these in the matching order"): the
   // launcher can't move groups and puts a new one at the top, so rebuild all, bottom first.
@@ -861,7 +881,7 @@
       const ok = st.text.includes("✓ Matches");
       lines.push((ok ? "✓ " : "⚠ ") + n + (ok ? "" : ": " + st.text.split("\n")[0]));
       if (st.text.includes("you pressed Esc")) { lines.push("Stopped (Esc): the rest weren't touched."); break; }
-      if (!ok) { lines.push("Stopped: the next groups would go above a group that isn't right."); break; }
+      if (!ok) { lines.push(byHand(n)); break; }
     }
     allResult.textContent = lines.join("\n");
     render();
