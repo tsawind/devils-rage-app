@@ -1059,9 +1059,10 @@ window.addEventListener('keydown', (e) => {
 // Links to other websites (zKillboard, Dotlan, ...) go to the normal browser. Some of them
 // sit in menus that close on the press, so the browser's own "new window" never comes;
 // the app is asked directly instead (once per press). __DR_LINKS__ lets pip.js do the
-// same in the scanner pop-out's document.
+// same in the scanner pop-out's document. 8 Dec: the app's own pages (tauri.localhost on
+// Windows) are ours too: the Client setups tabs were opening in Chrome.
 (() => {
-    const OURS = /(^|\.)(devilsrage\.duckdns\.org|seatdevilsrage\.duckdns\.org|eveonline\.com|discord\.com|discordapp\.com)$/i;
+    const OURS = /(^|\.)(localhost|devilsrage\.duckdns\.org|seatdevilsrage\.duckdns\.org|eveonline\.com|discord\.com|discordapp\.com)$/i;
     let last = { href: '', at: 0 };
     const external = (target) => {
         const a = target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
@@ -1715,5 +1716,19 @@ mod camera_window_tests {
         assert_eq!(at("/maps/daisy-1"), None);
         assert_eq!(at("/maps/daisy-1/camera-feed"), None);
         assert_eq!(camera_window(&Url::parse("https://example.com/maps/x/cameras").unwrap()), None);
+    }
+}
+
+#[cfg(test)]
+mod link_script_tests {
+    use super::*;
+
+    /// 8 Dec: links between the app's own pages (http://tauri.localhost/... on Windows) stay
+    /// in the app; only other websites go to the normal browser.
+    #[test]
+    fn the_apps_own_pages_count_as_ours_in_the_link_script() {
+        let ours = SHORTCUTS.lines().find(|l| l.contains("const OURS")).expect("the OURS pattern");
+        assert!(ours.contains("(^|\\.)(localhost|"), "{ours}");
+        assert!(!ours.contains("zkillboard"));
     }
 }
