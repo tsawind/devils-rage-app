@@ -105,12 +105,12 @@
     <h2>What kind of group?</h2>
     <p class="lead">Every launch group gets a <b>client profile folder of its own</b>, built from a copy of your settings, so the profiles you already have stay exactly as they are. You go through it one step at a time.</p>
     <div class="kinds">
-      <button class="kind" id="kindDaily"><b>📅 Daily login</b><span>Every account, sitting at the login screen. Daily-login sound &amp; graphics (all off), and every client in one spot at EVE's smallest window (1024×768).</span></button>
-      <button class="kind" id="kindPi"><b>🪐 PI alts</b><span>A PI group's alts on one shared profile: Alts graphics, identical clients (everyone gets the template character's windows and overview), one window spot.</span></button>
-      <button class="kind" id="kindStack"><b>🛰 Alt stack</b><span>A PvP stack's alts on one shared profile, cycled with the pedal: Alts graphics, identical clients, one window spot.</span></button>
-      <button class="kind" id="kindMain"><b>⭐ Main / commander</b><span>One character on a profile of its own: better graphics, keeps its own windows and layout.</span></button>
-      <button class="kind" id="kindScan"><b>🔭 Scanner</b><span>A planet or probe scanner: Shader Low and Texture Medium (the planet scan's picture holds still), its own layout.</span></button>
       <button class="kind" id="kindBlank"><b>＋ Blank</b><span>Pick the characters or login screens, settings and window yourself.</span></button>
+      <button class="kind" id="kindMain"><b>⭐ Main / higher graphics</b><span>Your main, or anyone you play up close: better graphics, keeps its own windows and layout.</span></button>
+      <button class="kind" id="kindPi"><b>🪐 PI alts</b><span>A PI group's alts on one shared profile: Alts graphics, identical clients (everyone gets the template character's windows and overview), one window spot.</span></button>
+      <button class="kind" id="kindScan"><b>🔭 Squad commander / scanner</b><span>A squad commander or a probe / planet scanner: Shader Low and Texture Medium (light on the PC; the planet scan's picture holds still), its own layout.</span></button>
+      <button class="kind" id="kindStack"><b>🛰 Alt stack</b><span>A PvP stack's alts on one shared profile, cycled with the pedal: Alts graphics, identical clients, one window spot.</span></button>
+      <button class="kind" id="kindDaily"><b>📅 Daily login</b><span>Every account, sitting at the login screen. Daily-login sound &amp; graphics (all off), and every client in one spot at EVE's smallest window (1024×768).</span></button>
     </div>
     <p class="muted" style="font-size:12px;margin:8px 0 0">Copying chosen parts of a template character (windows, chat, overview, keys) onto the alts, with save points and drift checks, comes with the settings-file writer.</p>
     <div id="madeCard" hidden style="margin-top: 14px">
@@ -158,6 +158,13 @@
     </details>
   </section>
 
+  <section class="page" data-step="keys">
+    <h2>Pedal / hotkeys</h2>
+    <p class="lead">Keys that bring the group's next or previous client to the front (optional).</p>
+    <div class="row"><span id="keys"></span></div>
+    <label class="choice" style="margin-top: 8px"><input type="checkbox" id="logins"><div>Also cycle clients at the login screen<span>Always on when the group has login screens in it.</span></div></label>
+  </section>
+
   <section class="page" data-step="window">
     <h2>Window</h2>
     <p class="lead">One window for every client of the group: they all open in the same spot and size (they share this profile). Peepshow's previews show which client is which.</p>
@@ -171,13 +178,6 @@
         <button class="btn small" id="hideSpot" hidden>Done placing</button></div>
       <div class="muted" style="font-size: 12px" id="spotHint">“Show it on screen” puts a stand-in EVE window there: drag it where the clients should open (its edges stick to the screen's sides and middle). The numbers follow it.</div>
     </div>
-  </section>
-
-  <section class="page" data-step="keys">
-    <h2>Pedal / hotkeys</h2>
-    <p class="lead">Keys that bring the group's next or previous client to the front (optional).</p>
-    <div class="row"><span id="keys"></span></div>
-    <label class="choice" style="margin-top: 8px"><input type="checkbox" id="logins"><div>Also cycle clients at the login screen<span>Always on when the group has login screens in it.</span></div></label>
   </section>
 
   <section class="page" data-step="review">
@@ -224,7 +224,7 @@
   // EVE's window sizes (the smallest it recommends first).
   const SIZES = [[1024, 768], [1152, 864], [1280, 720], [1280, 768], [1280, 800], [1280, 960], [1280, 1024], [1360, 768], [1366, 768], [1440, 900], [1440, 1080],
     [1600, 900], [1600, 1024], [1600, 1200], [1680, 1050], [1920, 1080], [1920, 1200], [1920, 1440], [2048, 1536], [2560, 1440], [2560, 1600], [3840, 2160]];
-  const STEPS = [["start", "Start"], ["name", "Name"], ["who", "Who's in it"], ["base", "Settings from"], ["sound", "Sound & graphics"], ["window", "Window"], ["keys", "Pedal keys"], ["review", "Create"]];
+  const STEPS = [["start", "Start"], ["name", "Name"], ["who", "Who's in it"], ["base", "Settings from"], ["sound", "Sound & graphics"], ["keys", "Pedal keys"], ["window", "Window"], ["review", "Create"]];
 
   let slotGroups = [];
   let accounts = [], pick = {}, keys = { forward: null, backward: null }, loginNames = {};
@@ -433,10 +433,10 @@
     li(`<b>Settings from:</b> ${esc(b.options[b.selectedIndex]?.text || "—")}; ${document.querySelector("input[name=chars]:checked").value === "own" ? "each character keeps its own windows" : "everyone gets the baseline's windows"}`);
     const p = PRESETS.find(x => x.id === $("preset").value);
     li(`<b>Sound &amp; graphics:</b> ${esc(p ? p.name : "—")}${Object.keys(values).length || Object.keys(prefs).length ? ` (${Object.keys(values).length + Object.keys(prefs).length} settings written)` : ""}`);
-    li(win.on ? `<b>Window:</b> ${win.fixed ? "Fixed" : "Window mode"} ${win.w} × ${win.h}${win.fixed ? "" : ` at ${win.left}, ${win.top}`}, the same for every client` : `<b>Window:</b> as the baseline's profile has it`);
     $("howNone").hidden = !logins.length;
     $("howTo").hidden = !!editing;
     li(`<b>Pedal keys:</b> ${esc(keys.forward || "—")} / ${esc(keys.backward || "—")}${$("logins").checked || logins.length ? "; login screens cycle too" : ""}`);
+    li(win.on ? `<b>Window:</b> ${win.fixed ? "Fixed" : "Window mode"} ${win.w} × ${win.h}${win.fixed ? "" : ` at ${win.left}, ${win.top}`}, the same for every client` : `<b>Window:</b> as the baseline's profile has it`);
   }
 
   function keyButton(label, onSet) {
@@ -467,7 +467,10 @@
   async function loadMade() {
     const made = await invoke("group_setups").catch(() => []);
     const lg = await invoke("seat_launch_groups").catch(() => ({ groups: [] }));
-    const groups = (lg.groups || []).slice().sort((a, b) => (a.group.kind === "own" ? 0 : 1) - (b.group.kind === "own" ? 0 : 1));
+    // 7 Dec: in the Launch groups page's order.
+    const pageOrder = await invoke("group_order").catch(() => []);
+    const at = (g) => { const i = pageOrder.indexOf(g.group.name); return i < 0 ? (g.group.kind === "own" ? 500 : 1000) : i; };
+    const groups = (lg.groups || []).slice().sort((a, b) => at(a) - at(b));
     const host = $("made"); host.innerHTML = "";
     const madeOf = (g) => made.find(m => (m.groupId && m.groupId === g.id) || m.name.toLowerCase() === g.name.toLowerCase());
     const rowFor = (title, kind, line) => {
@@ -478,7 +481,7 @@
       host.append(row);
       return row;
     };
-    const madeButtons = (row, m) => {
+    const madeButtons = (row, m, g, prefs) => {
       // 28 Nov: the launcher steps again, with the table of who goes where.
       const steps = el("button", "btn small", "Launcher steps");
       steps.addEventListener("click", () => {
@@ -492,7 +495,7 @@
         showResult({ profile: m.profile, accounts: rows, window: false }, m.name);
       });
       const edit = el("button", "btn small", "Edit");
-      edit.addEventListener("click", () => startEdit(m));
+      edit.addEventListener("click", () => startEdit(m, g, prefs));
       const del = el("button", "btn small", "Delete");
       del.addEventListener("click", async () => {
         if (!confirm(`Delete “${m.name}”? It leaves Your accounts, and its profile folder is moved aside (not deleted). Your other profiles aren't touched.`)) return;
@@ -508,7 +511,7 @@
       const who = [g.members.length ? `${g.members.length} characters` : "", (g.logins || []).length ? `${g.logins.length} login screens` : ""].filter(Boolean).join(" · ");
       if (m) {
         used.add(m.profile);
-        madeButtons(rowFor(g.name, kind, `client profile “${m.profile}” (made here)${who ? " · " + who : ""}`), m);
+        madeButtons(rowFor(g.name, kind, `client profile “${m.profile}” (made here)${who ? " · " + who : ""}`), m, g, prefs);
         return;
       }
       const prof = prefs && prefs.launcher_profile ? `client profile “${prefs.launcher_profile}”` : "each account's own profile";
@@ -518,8 +521,7 @@
       give.addEventListener("click", () => {
         reset();
         $("name").value = g.name;
-        (g.logins || []).forEach(l => { pick[l.account] = "login"; });
-        g.members.forEach(mem => { const a = accounts.find(x => x.characters.some(c => c.id === mem.character_id)); if (a && pick[a.nickname] !== "login") pick[a.nickname] = mem.character_id; });
+        Object.assign(pick, picksFromGroup(g, prefs));
         status(`Giving “${g.name}” a client profile of its own: check who's in it, then the settings.`);
         reached = 1; go(1);
       });
@@ -588,12 +590,32 @@
     status("");
   }
 
-  async function startEdit(m) {
+  // 7 Dec (Tsa: the wizard "doesn't seem to be totally in sync with the peepshow launch groups"):
+  // who's in a group comes from the group as the Launch groups page has it now: per account the
+  // first one in that page's order (the one the launcher row gets), hidden ones left out. The
+  // wizard's own note of who was in it when it was made is only used for a group that's gone.
+  function picksFromGroup(g, prefs) {
+    prefs = prefs || {};
+    const hidden = new Set(prefs.hidden || []), order = prefs.order || [];
+    const entries = [
+      ...g.members.map(m => ({ key: m.name, account: m.account, id: m.character_id })),
+      ...(g.logins || []).map(l => ({ key: "login:" + l.account, account: l.account, id: "login" })),
+    ].filter(e => !hidden.has(e.key));
+    const rank = (k) => { const i = order.indexOf(k); return i < 0 ? 1e9 : i; };
+    entries.sort((a, b) => rank(a.key) - rank(b.key));
+    const out = {};
+    for (const e of entries) if (!(e.account in out) && accounts.some(a => a.nickname === e.account)) out[e.account] = e.id;
+    return out;
+  }
+  async function startEdit(m, g, prefs) {
     reset();
-    editing = { profile: m.profile, name: m.name };
-    $("name").value = m.name;
-    (m.logins || []).forEach(n => { pick[n] = "login"; });
-    m.characters.forEach((id) => { const a = accounts.find((x) => x.characters.some((c) => c.id === id)); if (a && pick[a.nickname] !== "login") pick[a.nickname] = id; });
+    editing = { profile: m.profile, name: g ? g.name : m.name };
+    $("name").value = editing.name;
+    if (g) Object.assign(pick, picksFromGroup(g, prefs));
+    else {
+      (m.logins || []).forEach(n => { pick[n] = "login"; });
+      m.characters.forEach((id) => { const a = accounts.find((x) => x.characters.some((c) => c.id === id)); if (a && pick[a.nickname] !== "login") pick[a.nickname] = id; });
+    }
     if (m.window) win = { on: true, fixed: !!m.window.fixed, w: m.window.width, h: m.window.height, left: m.window.left, top: m.window.top };
     $("preset").value = "keep"; usePreset("keep");
     $("presetWhy").textContent = "Showing nothing ticked: pick a preset or tick settings to change them in this group.";

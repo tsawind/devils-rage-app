@@ -185,7 +185,16 @@
   function status(t) { document.getElementById("status").textContent = t || ""; }
   const inPeepshow = (() => { try { return window.__TAURI_INTERNALS__.metadata.currentWindow.label === "peepshow"; } catch (e) { return false; } })();
 
+  // 7 Dec (Tsa: "keeps re-organizing itself alphabetically"): the order lives in one file both
+  // programs share (group-order.json), not in each window's own storage, which differed between
+  // the Devils app and Peepshow and overwrote each other's order on every open.
+  let groupOrder = [];
+  const saveOrder = (names) => { groupOrder = names; return invoke("save_group_order", { names }).catch(() => {}); };
+  let homePins = [];
+  const saveHomePins = (names) => { homePins = names; invoke("set_home_launch", { names }).catch(() => {}); };
   async function load() {
+    groupOrder = await invoke("group_order").catch(() => groupOrder);
+    homePins = (await invoke("home_launch").catch(() => null)) || readList("homeLaunch");
     seat = await invoke("seat_launch_groups").catch(() => seat);
     groups = await invoke("launch_groups").catch(() => []);
     stacks = await invoke("stacks_get").catch(() => []);
@@ -410,15 +419,15 @@
     seat = await invoke("seat_launch_groups").catch(() => seat); render();
   }
 
+  // 7 Dec (Tsa): groups not placed yet: your own ones above the corp ones.
+  const sortSeat = (list) => { const rank = (x) => { const i = groupOrder.indexOf(x.group.name); return i < 0 ? (x.group.kind === "own" ? 500 : 1000) : i; }; return list.sort((a, b) => rank(a) - rank(b)); };
   function renderSeat() {
     const host = document.getElementById("seatGroups");
     host.innerHTML = "";
-    const order = readList("groupOrder");
-    // 7 Dec (Tsa): groups not placed yet: your own ones above the corp ones.
-    const rank = (x) => { const i = order.indexOf(x.group.name); return i < 0 ? (x.group.kind === "own" ? 500 : 1000) : i; };
-    seat.groups.sort((a, b) => rank(a) - rank(b));
+    const order = groupOrder;
+    sortSeat(seat.groups);
     const allNames = seat.groups.map(x => x.group.name);
-    if (allNames.some(n => !order.includes(n))) { writeList("groupOrder", allNames); invoke("save_group_order", { names: allNames }).catch(() => {}); }
+    if (allNames.some(n => !order.includes(n))) saveOrder([...allNames, ...order.filter(n => !allNames.includes(n))]);
     document.getElementById("seatEmpty").hidden = seat.groups.length > 0;
     document.getElementById("seatWhen").textContent = seat.syncedAt ? "Your accounts: updated " + new Date(seat.syncedAt * 1000).toLocaleString() : "";
     seat.groups.forEach(({ group: g, prefs }) => {
@@ -443,13 +452,14 @@
       if (st) sum.append(el("span", "sum-meta", st.text.startsWith("✓") ? "✓ launcher" : "⚠ launcher differs"));
       sum.append(el("span", "grow")); sum.lastChild.style.flex = "1";
       const upB = el("button", "btn small", "▲"), dnB = el("button", "btn small", "▼");
-      const move = (dlt) => (e) => { e.preventDefault(); e.stopPropagation(); const names = seat.groups.map(x => x.group.name); const i = names.indexOf(g.name), j = i + dlt; if (j < 0 || j >= names.length) return; [names[i], names[j]] = [names[j], names[i]]; writeList("groupOrder", names); invoke("save_group_order", { names }).then(() => invoke("stacks_get")).then(x => { stacks = x; render(); }).catch(() => render()); };
+      const move = (dlt) => (e) => { e.preventDefault(); e.stopPropagation(); const names = seat.groups.map(x => x.group.name); const i = names.indexOf(g.name), j = i + dlt; if (j < 0 || j >= names.length) return; [names[i], names[j]] = [names[j], names[i]]; saveOrder(names).then(() => invoke("stacks_get")).then(x => { stacks = x; render(); }).catch(() => render()); };
       upB.addEventListener("click", move(-1)); dnB.addEventListener("click", move(1));
-      const pinned = readList("homeLaunch");
-      const pin = el("button", "btn small", pinned.includes(g.name) ? "★ Home" : "☆ Home");
+      // 7 Dec: as many as you like; the Home page shows them in this page's order.
+      const pin = el("button", "btn small", homePins.includes(g.name) ? "★ Home" : "☆ Home");
       pin.title = "A Launch button for this group on the Home page";
-      pin.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const p = readList("homeLaunch"); writeList("homeLaunch", p.includes(g.name) ? p.filter(x => x !== g.name) : [...p, g.name].slice(-4)); render(); });
-      sum.append(upB, dnB, pin);
+      pin.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); saveHomePins(homePins.includes(g.name) ? homePins.filter(x => x !== g.name) : [...homePins, g.name]); render(); });
+      sum.append(upB, dnB);
+      if (inL) sum.append(pin);
       if (inL && launcherNames.some(n => n.toLowerCase() === g.name.toLowerCase())) {
         const go = el("button", "btn small red", "🚀 Launch");
         go.title = "Launch this group in the EVE launcher (open and signed in)";
@@ -707,7 +717,8 @@
         if (!to || to === g.name) { render(); return; }
         try {
           status(await invoke("seat_group_edit", { id: g.id, action: "rename", name: to }));
-          const o = readList("groupOrder").map(n => n === g.name ? to : n); writeList("groupOrder", o); invoke("save_group_order", { names: o }).catch(() => {});
+          saveOrder(groupOrder.map(n => n === g.name ? to : n));
+          if (homePins.includes(g.name)) saveHomePins(homePins.map(n => n === g.name ? to : n));
           clearPending(g.name);
           // 7 Dec: the EVE launcher's copy gets the new name too (hands off a few seconds).
           if (inL && launcherNames.some(n => n.toLowerCase() === g.name.toLowerCase())) {
@@ -926,6 +937,7 @@
   async function refreshSeat(quiet) {
     try { const said = await invoke("seat_refresh"); if (!quiet) status(said); }
     catch (e) { if (!quiet || !seat.groups.length) status("Your accounts: " + e); }
+    groupOrder = await invoke("group_order").catch(() => groupOrder);
     seat = await invoke("seat_launch_groups").catch(() => seat);
     render();
   }
@@ -950,7 +962,7 @@
   document.getElementById("home").addEventListener("click", () => { location.href = inPeepshow ? "peepshow.html" : "index.html#groups"; });
   document.getElementById("setPath").addEventListener("click", () => { location.href = "settings.html"; });
 
-  load().then(() => { refreshSeat(true); loadSameAcct(); const o = readList("groupOrder"); if (o.length) invoke("save_group_order", { names: o }).catch(() => {}); });
+  load().then(() => { refreshSeat(true); loadSameAcct(); });
 
   // Keep "open now" and "in front" live, and pick up changes from preview squares, without
   // redrawing while you type, record a key or drag.
@@ -965,7 +977,10 @@
       if (fresh && JSON.stringify(fresh) !== JSON.stringify(groups)) { groups = fresh; changed = true; }
       const freshStacks = await invoke("stacks_get").catch(() => null);
       if (freshStacks && JSON.stringify(freshStacks) !== JSON.stringify(stacks)) { stacks = freshStacks; changed = true; }
+      const freshOrder = await invoke("group_order").catch(() => null);
+      if (freshOrder && JSON.stringify(freshOrder) !== JSON.stringify(groupOrder)) { groupOrder = freshOrder; changed = true; }
       const freshSeat = await invoke("seat_launch_groups").catch(() => null);
+      if (freshSeat) sortSeat(freshSeat.groups);
       if (freshSeat && JSON.stringify(freshSeat.groups) !== JSON.stringify(seat.groups)) { seat = freshSeat; changed = true; loadSameAcct(); }
     }
     if (changed && !busy()) render();

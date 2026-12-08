@@ -1557,6 +1557,28 @@ fn load_group_order(app: &AppHandle) -> Vec<String> {
     config_file(app, "group-order.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+/// 7 Dec (Tsa: "enough room for all of those launch groups, and more, on the home screen"): the
+/// launch groups with a Launch button on Home, kept in a file both programs share (it was each
+/// window's own storage, so ☆ Home pressed in Peepshow never reached the app's Home). None = never
+/// set (Home then takes what the app's window had).
+#[tauri::command]
+pub fn home_launch(app: AppHandle) -> Option<Vec<String>> {
+    config_file(&app, "home-launch.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok())
+}
+
+#[tauri::command]
+pub fn set_home_launch(app: AppHandle, names: Vec<String>) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    let names: Vec<String> = names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && seen.insert(n.to_lowercase())).take(100).collect();
+    write_json(config_file(&app, "home-launch.json").ok_or("no config folder")?, &names)
+}
+
+/// 7 Dec: the page reads its order from the shared file (both programs show the same order).
+#[tauri::command]
+pub fn group_order(app: AppHandle) -> Vec<String> {
+    load_group_order(&app)
+}
+
 #[tauri::command]
 pub fn save_group_order(app: AppHandle, names: Vec<String>) -> Result<(), String> {
     write_json(config_file(&app, "group-order.json").ok_or("no config folder")?, &names.into_iter().take(100).collect::<Vec<_>>())?;

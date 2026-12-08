@@ -39,6 +39,8 @@
   .quickLaunch button.red { font-size: 15px; padding: 9px 18px; background-image: linear-gradient(90deg, #a8181f 0 var(--hold, 0%), transparent var(--hold, 0%)); }
   .quickLaunch button.red.holding { color: #fff; }
   .quickLaunch select { color-scheme: dark; }
+  .quickLaunch .ql-pins[hidden] { display: none; }
+  .quickLaunch .ql-pins { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 980px; margin: 0 auto 4px; }
   .quickLaunch .ql-break { flex-basis: 100%; height: 0; }
   .quickLaunch input { font: inherit; font-size: 13px; background: #16161a; color: #e6e6ea; border: 1px solid #2c2c33; border-radius: 8px; padding: 5px 10px; }
   .quickLaunch .ql-say { color: #8a8a92; font-size: 12px; flex-basis: 100%; text-align: center; min-height: 1.2em; }
@@ -123,8 +125,8 @@
     </button>
   </div>
   <div class="quickLaunch" id="quickLaunch" hidden>
+    <div class="ql-pins" id="qlPinned" hidden></div>
     <span class="ql-label">Launch</span>
-    <span id="qlPinned"></span>
     <select id="qlAll"><option value="">Any launch group…</option></select>
     <button class="ql red" id="qlGo">🚀 Launch</button>
     <span class="ql-break"></span>
@@ -233,8 +235,16 @@
   (async () => {
     const names = await invoke("launcher_group_names").catch(() => []);
     if (!names.length) return;
-    let pinned = [];
-    try { pinned = JSON.parse(localStorage.getItem("homeLaunch") || "[]"); } catch (e) {}
+    // 7 Dec: the starred groups live in a file both programs share (☆ Home in Peepshow counts),
+    // shown in the Launch groups page's order, as many as are starred.
+    let pinned = await invoke("home_launch").catch(() => null);
+    if (!pinned) {
+      try { pinned = JSON.parse(localStorage.getItem("homeLaunch") || "[]"); } catch (e) { pinned = []; }
+      if (pinned.length) invoke("set_home_launch", { names: pinned }).catch(() => {});
+    }
+    const pageOrder = await invoke("group_order").catch(() => []);
+    const at = (n) => { const i = pageOrder.findIndex(x => x.toLowerCase() === n.toLowerCase()); return i < 0 ? 999 : i; };
+    pinned = [...pinned].sort((a, b) => at(a) - at(b));
     const say = (t) => { document.getElementById("qlSay").textContent = t || ""; };
     const go = async (name) => {
       if (!name) return;
@@ -264,6 +274,7 @@
       b.className = "red"; b.textContent = "🚀 " + name;
       hold(b, () => go(name));
       host.append(b);
+      host.hidden = false;
     }
     const all = document.getElementById("qlAll");
     for (const name of names) { const o = document.createElement("option"); o.value = name; o.textContent = name; all.append(o); }
