@@ -311,7 +311,10 @@ fn open_out(dir: &Path, name: &str, codec: &str, w: u32, h: u32, fps: u32, with_
     }
     let _ = codec;
     let path = dir.join(file_name(name, "avi"));
-    Avi::create(&path, w, h, fps, with_sound).map(|a| (Out::Avi(a), path)).map_err(|e| format!("couldn't write {} ({e})", path.display()))
+    match Avi::create(&path, w, h, fps, with_sound) {
+        Ok(a) => Ok((Out::Avi(a), path)),
+        Err(e) => Err(format!("couldn't write {} ({e})", path.display())),
+    }
 }
 
 fn handle_of(character: &str) -> Option<isize> {
