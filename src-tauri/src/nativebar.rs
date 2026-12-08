@@ -348,6 +348,8 @@ fn act(name: String, hwnd: isize, action: Action) {
 const ARMED_FOR: Duration = Duration::from_millis(2500);
 
 #[cfg(windows)]
+// A message name that isn't imported turns into a catch-all in a match: make that a build error.
+#[deny(unreachable_patterns, unused_variables, non_snake_case)]
 mod imp {
     use super::{act, hit, layout, with_bars, Action, Bar, Btn, Cmd, View, ARMED_FOR};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -364,6 +366,9 @@ mod imp {
     static THREAD: AtomicU32 = AtomicU32::new(0);
     static QUEUE: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
     const WAKE: u32 = WM_APP + 41;
+    /// Not in windows-sys' WindowsAndMessaging (it's in UI::Controls). 8 Dec: without this the
+    /// match arm caught every message, WM_NCCREATE too, so Windows refused to make any bar.
+    const WM_MOUSELEAVE: u32 = 0x02A3;
     const TICK: usize = 7;
 
     fn wide(s: &str) -> Vec<u16> {
