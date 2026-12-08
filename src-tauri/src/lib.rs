@@ -27,6 +27,8 @@ mod clientbar;
 mod nativebar;
 // 7 Dec: recordings as H.265 / H.264 MP4 from the graphics card (Media Foundation).
 mod mfrec;
+// 7 Dec: Your accounts kept on this PC (Peepshow's folder), the master both programs change.
+mod youraccounts;
 mod windowfix;
 mod startline;
 mod clientwindows;
@@ -661,6 +663,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_cam_prefs_set,
             clientbar::clientbar_menu_pending,
             clientbar::clientbar_native,
+            youraccounts::your_accounts,
+            youraccounts::your_accounts_restore,
             launch::home_launch,
             launch::set_home_launch,
             launch::group_same_account,
@@ -843,6 +847,12 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             let s = settings::load(&handle);
             let version = app.package_info().version.to_string();
             log::info!("Devil's Rage {version} starting");
+            // 7 Dec: this PC's Your accounts made (first start: from SeAT's copy, after a backup),
+            // and the Devils app sends what changed here to SeAT.
+            let _ = youraccounts::load();
+            if !clienttools::on() {
+                youraccounts::start_sending(handle.clone());
+            }
             if app.package_info().version.pre.as_str().starts_with("dev") && shared::app_local("dev-ui").is_some_and(|d| d.is_dir()) {
                 log::info!("dev pages: pages in the dev-ui folder are used instead of the built-in ones");
             }

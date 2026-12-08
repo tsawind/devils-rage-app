@@ -206,9 +206,14 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
         return Err("Give the group a name with some letters or numbers in it.".into());
     }
 
-    // Fresh accounts and characters from SeAT (which account each character is on).
-    let seat = crate::launch::fetch_seat(&app).await?;
-    crate::launch::store_seat(&app, &seat)?;
+    // Fresh accounts and characters from SeAT when it can be reached (which account each
+    // character is on); else this PC's Your accounts (7 Dec: works without SeAT).
+    if !crate::clienttools::on() {
+        if let Ok(fresh) = crate::launch::fetch_seat(&app).await {
+            let _ = crate::launch::store_seat(&app, &fresh);
+        }
+    }
+    let seat = crate::launch::load_seat(&app);
     let members = members(&app, &seat, &setup)?;
     if !seat.accounts.iter().any(|a| a.characters.iter().any(|c| c.id == setup.baseline_id)) {
         return Err("Pick the character whose settings to start from (step 4).".into());
@@ -249,7 +254,9 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     }
 
     // The launch group in Your accounts (its characters; login screens are this PC's).
-    let group_id = save_seat_group(&app, &name, &setup.character_ids, &login_ids(&seat, &setup)).await?;
+    let logins = login_ids(&seat, &setup);
+    let group_id = crate::youraccounts::edit(|s| crate::youraccounts::set_members_in(s, &name, &setup.character_ids, &logins))?;
+    crate::youraccounts::changed(&app);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let marker = Marker { name: name.clone(), group_id: Some(group_id), created: stamp, logins: setup.login_accounts.clone(), window: setup.window };
     std::fs::write(building.join(MARKER), serde_json::to_string(&marker).unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -285,39 +292,93 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
 /// your own launch groups' characters and login-screen accounts in Your accounts, from the page.
 #[tauri::command]
 pub async fn seat_group_set_members(app: AppHandle, name: String, character_ids: Vec<u64>, login_account_ids: Vec<u64>) -> Result<String, String> {
-    if crate::clienttools::on() {
-        // Peepshow: the Devils app holds the SeAT sign-in.
-        if !crate::clienttools::held(crate::clienttools::APP_LOCK) {
-            return Err("saving to Your accounts goes through the Devils app: open it, then try again".into());
-        }
-        crate::mailbox::send(crate::mailbox::To::App, serde_json::json!({ "do": "seat-group-members", "name": name, "character_ids": character_ids, "login_account_ids": login_account_ids }));
-        return Ok(format!("{name}: sent to the Devils app to save in Your accounts (the list updates in a few seconds)."));
-    }
-    save_seat_group(&app, &name, &character_ids, &login_account_ids).await?;
-    let _ = crate::launch::seat_refresh(app.clone()).await;
-    Ok(format!("{name}: {} character(s), {} login screen(s) saved in Your accounts.", character_ids.len(), login_account_ids.len()))
+    // 7 Dec: saved on this PC at once (either program); SeAT gets it in the background.
+    crate::youraccounts::edit(|s| crate::youraccounts::set_members_in(s, &name, &character_ids, &login_account_ids))?;
+    crate::youraccounts::changed(&app);
+    Ok(format!("{name}: {} character(s), {} login screen(s) saved.", character_ids.len(), login_account_ids.len()))
 }
 
 /// 7 Dec (Tsa: "how can I delete or rename a launch group?"): rename ("rename" + new name) or
-/// delete ("delete") a launch group in Your accounts. In Peepshow it goes through the app.
+/// delete ("delete") one of your launch groups, on this PC at once; SeAT follows.
 #[tauri::command]
 pub async fn seat_group_edit(app: AppHandle, id: u64, action: String, name: Option<String>) -> Result<String, String> {
-    if crate::clienttools::on() {
-        if !crate::clienttools::held(crate::clienttools::APP_LOCK) {
-            return Err("changing Your accounts goes through the Devils app: open it, then try again".into());
+    let said = match action.as_str() {
+        "rename" => {
+            let to = name.clone().unwrap_or_default();
+            crate::youraccounts::edit(|s| crate::youraccounts::rename_in(s, id, &to))?;
+            format!("Renamed to “{to}”. The EVE launcher still has the old name: Check launcher.")
         }
-        crate::mailbox::send(crate::mailbox::To::App, serde_json::json!({ "do": "seat-group-edit", "id": id, "action": action, "name": name }));
-        return Ok("Sent to the Devils app (the list updates in a few seconds).".into());
-    }
-    let (path, body) = match action.as_str() {
-        "rename" => ("app-rename", serde_json::json!({ "name": name.clone().unwrap_or_default() })),
-        "delete" => ("app-delete", serde_json::json!({})),
+        "delete" => {
+            let was = crate::youraccounts::edit(|s| crate::youraccounts::delete_in(s, id))?;
+            format!("Deleted “{was}”. The EVE launcher still has it: see the list at the top.")
+        }
         _ => return Err("unknown change".into()),
     };
-    // A fresh session (SeAT's save token expires: "CSRF token mismatch").
-    let (cookies, xsrf) = crate::launch::seat_write_session(&app).await?;
+    crate::youraccounts::changed(&app);
+    Ok(said)
+}
+
+/// 7 Dec: send what changed on this PC to SeAT (the Devils app; its SeAT sign-in): deletions,
+/// renames, then each changed group's members. How many changes went.
+pub async fn push_your_accounts(app: &AppHandle) -> Result<usize, String> {
+    if crate::clienttools::on() {
+        return Err("Peepshow doesn't talk to SeAT itself".into());
+    }
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Ok(0);
+    }
+    let result = push_inner(app).await;
+    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    result
+}
+
+async fn push_inner(app: &AppHandle) -> Result<usize, String> {
+    let store = crate::youraccounts::load();
+    let mut sent = 0;
+    for id in store.deleted.clone() {
+        seat_group_call(app, &format!("{id}/app-delete"), serde_json::json!({})).await?;
+        crate::youraccounts::edit(|s| {
+            s.deleted.retain(|x| *x != id);
+            Ok(())
+        })?;
+        sent += 1;
+    }
+    for g in store.groups.iter().filter(|g| g.dirty) {
+        if let (Some(seat_id), Some(old)) = (g.seat_id, g.seat_name.as_ref()) {
+            if !old.eq_ignore_ascii_case(&g.group.name) {
+                seat_group_call(app, &format!("{seat_id}/app-rename"), serde_json::json!({ "name": g.group.name })).await?;
+            }
+        }
+        let ids: Vec<u64> = g.group.members.iter().map(|m| m.character_id).filter(|id| *id > 0).collect();
+        let logins: Vec<u64> = g.group.logins.iter().map(|l| l.account_id).filter(|id| *id > 0 && *id < crate::youraccounts::LOCAL_BASE).collect();
+        let seat_id = save_seat_group(app, &g.group.name, &ids, &logins).await?;
+        let (gid, when) = (g.group.id, g.changed_at);
+        crate::youraccounts::edit(|s| {
+            if let Some(x) = s.groups.iter_mut().find(|x| x.group.id == gid) {
+                x.seat_id = Some(seat_id);
+                x.seat_name = Some(x.group.name.clone());
+                // Changed again while it was being sent: stays to send.
+                if x.changed_at == when {
+                    x.dirty = false;
+                }
+            }
+            Ok(())
+        })?;
+        sent += 1;
+    }
+    if sent > 0 {
+        log::info!("Your accounts: {sent} change(s) from this PC sent to SeAT");
+    }
+    Ok(sent)
+}
+
+/// One of SeAT's group calls (rename, delete) with a fresh session. A group SeAT no longer has
+/// counts as done.
+async fn seat_group_call(app: &AppHandle, path: &str, body: serde_json::Value) -> Result<(), String> {
+    let (cookies, xsrf) = crate::launch::seat_write_session(app).await?;
     let response = crate::http_client()
-        .post(format!("{}/devilsrage/launch-groups/{id}/{path}", crate::SEAT_URL))
+        .post(format!("{}/devilsrage/launch-groups/{path}", crate::SEAT_URL))
         .header("Accept", "application/json")
         .header("Cookie", cookies)
         .header("X-XSRF-TOKEN", xsrf)
@@ -327,12 +388,12 @@ pub async fn seat_group_edit(app: AppHandle, id: u64, action: String, name: Opti
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        let said: serde_json::Value = response.json().await.unwrap_or_default();
-        return Err(said["message"].as_str().unwrap_or("Your accounts said no (only your own groups, or corp groups for directors)").to_string());
+    let status = response.status();
+    if status.is_success() || status.as_u16() == 404 {
+        return Ok(());
     }
-    let _ = crate::launch::seat_refresh(app.clone()).await;
-    Ok(if action == "rename" { format!("Renamed to “{}” in Your accounts. The EVE launcher still has the old name: Check launcher.", name.unwrap_or_default()) } else { "Deleted in Your accounts. The EVE launcher still has it: see the list at the top.".to_string() })
+    let said: serde_json::Value = response.json().await.unwrap_or_default();
+    Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")))
 }
 
 async fn save_seat_group(app: &AppHandle, name: &str, ids: &[u64], logins: &[u64]) -> Result<u64, String> {
@@ -373,8 +434,12 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
     if crate::profiles::clients_open() > 0 {
         return Err("Close the EVE clients first: a running client writes its settings back when it closes.".into());
     }
-    let seat = crate::launch::fetch_seat(&app).await?;
-    crate::launch::store_seat(&app, &seat)?;
+    if !crate::clienttools::on() {
+        if let Ok(fresh) = crate::launch::fetch_seat(&app).await {
+            let _ = crate::launch::store_seat(&app, &fresh);
+        }
+    }
+    let seat = crate::launch::load_seat(&app);
     let members = members(&app, &seat, &setup)?;
 
     // A copy first (small: a few character files).
@@ -415,16 +480,11 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
 
     // 28 Nov: the folder is already changed by now; when SeAT can't be reached the group keeps
     // its id (its keys are still saved here) and the message says Your accounts wasn't updated.
-    let (group_id, seat_note) = match save_seat_group(&app, &marker.name, &setup.character_ids, &login_ids(&seat, &setup)).await {
-        Ok(id) => (id, String::new()),
-        Err(err) => match marker.group_id {
-            Some(id) => {
-                log::warn!("launch group {}: Your accounts not updated: {err}", marker.name);
-                (id, format!(" Your accounts wasn't updated ({err}); Update again later to send it."))
-            }
-            None => return Err(err),
-        },
-    };
+    // 7 Dec: saved on this PC; SeAT follows in the background.
+    let logins = login_ids(&seat, &setup);
+    let group_id = crate::youraccounts::edit(|s| crate::youraccounts::set_members_in(s, &marker.name, &setup.character_ids, &logins))?;
+    crate::youraccounts::changed(&app);
+    let seat_note = String::new();
     marker.group_id = Some(group_id);
     marker.logins = setup.login_accounts.clone();
     if setup.window.is_some() {
@@ -495,16 +555,9 @@ pub async fn group_setup_delete(app: AppHandle, profile: String) -> Result<Strin
     let dir = root.join(format!("settings_{profile}"));
     let marker: Marker = std::fs::read_to_string(dir.join(MARKER)).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or("Only groups made on this page can be removed here.")?;
     if let Some(id) = marker.group_id {
-        let (cookies, xsrf) = crate::launch::seat_session(&app)?;
-        let _ = crate::http_client()
-            .post(format!("{}/devilsrage/launch-groups/{id}/app-delete", crate::SEAT_URL))
-            .header("Accept", "application/json")
-            .header("Cookie", cookies)
-            .header("X-XSRF-TOKEN", xsrf.unwrap_or_default())
-            .header("X-Requested-With", "XMLHttpRequest")
-            .timeout(std::time::Duration::from_secs(20))
-            .send()
-            .await;
+        // 7 Dec: out of this PC's Your accounts at once; SeAT follows.
+        let _ = crate::youraccounts::edit(|s| crate::youraccounts::delete_in(s, id));
+        crate::youraccounts::changed(&app);
     }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let aside = root.join(format!("Devils Rage removed settings_{profile} {stamp}"));

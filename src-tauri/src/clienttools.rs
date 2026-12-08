@@ -584,8 +584,8 @@ fn follow_app_files() {
                 let changed = crate::shared::changed_files(before, &now);
                 if !changed.is_empty() {
                     log::info!("the Devils app changed {}: reloading what they feed", changed.join(", "));
-                    let incognito = changed.iter().any(|f| matches!(*f, "incognito.json" | "seat-groups.json" | "pc-accounts.json"));
-                    let accounts = changed.iter().any(|f| matches!(*f, "pc-account-info.json" | "pc-accounts.json" | "seat-groups.json"));
+                    let incognito = changed.iter().any(|f| matches!(*f, "incognito.json" | "seat-groups.json" | "pc-accounts.json" | "your-accounts.json"));
+                    let accounts = changed.iter().any(|f| matches!(*f, "pc-account-info.json" | "pc-accounts.json" | "seat-groups.json" | "your-accounts.json"));
                     let keys = changed.iter().any(|f| !matches!(*f, "incognito.json" | "pc-accounts.json" | "pc-account-info.json" | "home-launch.json" | "square-order.json" | "square-hide.json" | "square-show.json"));
                     crate::mainthread::run(move |app| {
                         if incognito {

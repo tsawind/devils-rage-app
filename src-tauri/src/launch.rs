@@ -846,8 +846,10 @@ pub fn follow_launcher_survey(app: AppHandle) {
     });
 }
 
+/// 7 Dec: Your accounts as this PC keeps them (youraccounts.rs), the master both programs change.
 pub fn load_seat(app: &AppHandle) -> SeatData {
-    config_file(app, "seat-groups.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let _ = app;
+    crate::youraccounts::load().view()
 }
 
 fn load_prefs(app: &AppHandle) -> SeatPrefs {
@@ -986,8 +988,11 @@ pub(crate) fn seat_group_prefs(app: &AppHandle, id: u64) -> GroupPrefs {
 
 /// The Your accounts page handed us fresh groups (seatsync.rs).
 pub fn store_seat(app: &AppHandle, data: &SeatData) -> Result<(), String> {
+    // SeAT's copy as it came (older Peepshows read it), then merged into this PC's master.
     write_json(config_file(app, "seat-groups.json").ok_or("no config folder")?, data)?;
     log::info!("launch groups from SeAT: {} accounts, {} groups", data.accounts.len(), data.groups.len());
+    crate::youraccounts::take_seat(data);
+    let data = &load_seat(app);
     set_account_logins(app, data);
     crate::incognito::load(app);
     #[cfg(desktop)]
@@ -1418,9 +1423,16 @@ pub async fn seat_refresh(app: AppHandle) -> Result<String, String> {
         crate::mailbox::send(crate::mailbox::To::App, serde_json::json!({ "do": "seat-refresh" }));
         return Ok("Asked the Devils app to read Your accounts (a few seconds).".into());
     }
+    // 7 Dec: what changed on this PC goes to SeAT first, then SeAT's copy comes back.
+    let sent = if crate::youraccounts::pending() { Some(crate::groupsetup::push_your_accounts(&app).await) } else { None };
     let data = fetch_seat(&app).await?;
     store_seat(&app, &data)?;
-    Ok(format!("{} accounts, {} launch groups from Your accounts.", data.accounts.len(), data.groups.len()))
+    let note = match sent {
+        Some(Ok(n)) if n > 0 => format!(" {n} change(s) from this PC sent first."),
+        Some(Err(e)) => format!(" This PC's changes not sent yet ({e})."),
+        _ => String::new(),
+    };
+    Ok(format!("{} accounts, {} launch groups from Your accounts.{note}", data.accounts.len(), data.groups.len()))
 }
 
 /// Bring this PC's groups (e.g. from EVE-O Preview) into Your accounts, then read SeAT again.

@@ -113,18 +113,16 @@ pub const FOLLOWED: [&str; 15] = ["seat-groups.json", "seat-group-prefs.json", "
 /// fingerprint, so a file saved again with the same content isn't a change (it reloaded
 /// everything six times in one launch, re-registering the pedal keys each time).
 pub fn followed_fingerprints(app: &AppHandle) -> Vec<u64> {
-    FOLLOWED
-        .iter()
-        .map(|name| {
-            let bytes = app_config(app, name).and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
-            bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3))
-        })
-        .collect()
+    let print = |bytes: Vec<u8>| bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3));
+    let mut out: Vec<u64> = FOLLOWED.iter().map(|name| print(app_config(app, name).and_then(|p| std::fs::read(p).ok()).unwrap_or_default())).collect();
+    // 7 Dec: and Your accounts, kept in Peepshow's own folder.
+    out.push(print(dirs::config_dir().and_then(|d| std::fs::read(d.join(PEEPSHOW_ID).join("your-accounts.json")).ok()).unwrap_or_default()));
+    out
 }
 
 /// Which of the followed files differ between two fingerprint lists.
 pub fn changed_files(before: &[u64], now: &[u64]) -> Vec<&'static str> {
-    FOLLOWED.iter().zip(before.iter().zip(now)).filter(|(_, (a, b))| a != b).map(|(name, _)| *name).collect()
+    FOLLOWED.iter().chain(std::iter::once(&"your-accounts.json")).zip(before.iter().zip(now)).filter(|(_, (a, b))| a != b).map(|(name, _)| *name).collect()
 }
 
 #[cfg(test)]
