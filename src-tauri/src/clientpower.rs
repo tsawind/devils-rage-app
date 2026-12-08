@@ -130,6 +130,11 @@ pub struct Power {
     /// Hand parked clients' memory back to Windows every few minutes.
     #[serde(default)]
     pub trim: bool,
+    /// 8 Dec (Tsa: trimming every client hitched tabbing through characters in sites): hand back
+    /// the memory of parked login screens only (Daily login), never logged-in characters'. On by
+    /// default; `trim` still covers everyone.
+    #[serde(default = "yes")]
+    pub trim_logins: bool,
     #[serde(default)]
     pub custom: Option<Rule>,
     /// 28 Nov: the group you're cycling stays awake (no thread limit, no memory handed back)
@@ -191,7 +196,7 @@ pub fn next_threads(now: u32, all: u32, level: &str, target: u32, fps: Option<f3
 
 impl Default for Power {
     fn default() -> Self {
-        Power { level: "off".into(), target_fps: 10, trim: false, custom: None, awake: true, visible: true, launching: true, minimize: false }
+        Power { level: "off".into(), target_fps: 10, trim: false, trim_logins: true, custom: None, awake: true, visible: true, launching: true, minimize: false }
     }
 }
 
@@ -246,7 +251,13 @@ pub fn client_power_set(app: AppHandle, power: Power) -> Result<(), String> {
     log::info!(
         "client power: parked clients {}{}",
         power.rule().map(|r| r.describe()).unwrap_or_else(|| "at full speed".into()),
-        if power.trim { ", memory handed back" } else { "" }
+        if power.trim {
+            ", memory handed back"
+        } else if power.trim_logins {
+            ", login screens' memory handed back"
+        } else {
+            ""
+        }
     );
     Ok(())
 }
@@ -586,7 +597,9 @@ pub fn start(app: &AppHandle) {
                         recent.truncate(2);
                     }
                 }
-                let trim_now = power.trim && last_trim.elapsed() > Duration::from_secs(120);
+                let trim_now = (power.trim || power.trim_logins) && last_trim.elapsed() > Duration::from_secs(120);
+                // Whose memory may be handed back: everyone's (trim), or login screens' only.
+                let may_trim = |pid: &u32| power.trim || (power.trim_logins && clients.iter().any(|(n, _, p)| p == pid && crate::clipboard::is_login_label(n)));
                 if trim_now {
                     last_trim = Instant::now();
                 }
@@ -728,12 +741,12 @@ pub fn start(app: &AppHandle) {
                             imp::set(*pid, want.as_ref(), start_cap);
                             // Just parked: hand its memory back now, not in two minutes (not a
                             // client still waiting to load).
-                            if parked && !waiting && power.trim {
+                            if parked && !waiting && may_trim(pid) {
                                 imp::trim(*pid);
                             }
                             state_map.insert(*pid, want);
                         }
-                        if parked && !waiting && trim_now {
+                        if parked && !waiting && trim_now && may_trim(pid) {
                             imp::trim(*pid);
                         }
                     }
@@ -954,6 +967,8 @@ mod tests {
         let p: Power = serde_json::from_str(r#"{"level":"max","trim":true,"mute":true}"#).unwrap();
         assert_eq!(p.rule(), Some(Rule::threads(1)));
         assert!(p.trim);
+        // A file from before 8 Dec: login screens' memory is handed back by default.
+        assert!(p.trim_logins);
     }
 }
 

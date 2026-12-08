@@ -158,6 +158,7 @@
       </select>
       <span id="cpTargetBox" hidden title="The frame rate parked clients aim at. Peepshow gives them more or fewer CPU threads until they're close (sound stays clean either way)."> <input id="cpTarget" type="number" min="1" max="60" step="1" style="width:4em"> fps</span></div>
     <label title="Every 2 minutes, parked clients hand their memory back to Windows; it comes back as they need it (a short hitch when you switch to one)"><input type="checkbox" id="cpTrim"> Hand their memory back to Windows</label>
+    <label title="Login screens (Daily login) hand their memory back to Windows as soon as they've loaded and every 2 minutes after, so the next ones have room. Logged-in characters keep theirs, so tabbing through them in a site never hitches."><input type="checkbox" id="cpTrimLogins"> Login screens only: hand their memory back (Daily login)</label>
     <label title="While you press the pedal / cycle hotkey through a group, its clients aren't parked (no thread limit, no memory handed back), so each one comes up at once. They park again 2 minutes after your last press."><input type="checkbox" id="cpAwake"> Keep the group you're cycling awake</label>
     <label title="Clients you can see on one of your screens (not minimized, not covered by other windows) run at full speed; only clients hidden in a stack or behind other windows are slowed down."><input type="checkbox" id="cpVisible"> Clients you can see on a screen run at full speed</label>
     <label title="When many clients start at once, they take turns loading at full speed: as many at once as your free memory has room for. The rest wait paused (Windows' suspend, as in Task Manager) with their memory handed back, and are unpaused the moment it's their turn. A paused client may show &quot;Not Responding&quot; for a moment: that's normal."><input type="checkbox" id="cpLaunch"> Launching mode: clients take turns loading, as memory allows</label>
@@ -228,12 +229,12 @@
   invoke("peepshow_app_installed").then(yes => { qApp.hidden = !yes; }).catch(() => {});
   qApp.addEventListener("click", async () => { try { soon.textContent = await invoke("open_devils_app"); } catch (e) { soon.textContent = String(e); } });
   // 28 Nov: client power.
-  const cpLevel = document.getElementById("cpLevel"), cpTrim = document.getElementById("cpTrim");
+  const cpLevel = document.getElementById("cpLevel"), cpTrim = document.getElementById("cpTrim"), cpTrimLogins = document.getElementById("cpTrimLogins");
   const cpTarget = document.getElementById("cpTarget"), cpTargetBox = document.getElementById("cpTargetBox");
   let cpCustom = null;
   const cpAwake = document.getElementById("cpAwake"), cpVisible = document.getElementById("cpVisible"), cpLaunch = document.getElementById("cpLaunch"), cpMin = document.getElementById("cpMin");
-  invoke("client_power_get").then(p => { cpCustom = p.custom || null; document.getElementById("cpCustom").hidden = !cpCustom; cpLevel.value = p.level; cpTarget.value = p.target_fps || 10; cpTargetBox.hidden = p.level !== "target"; cpTrim.checked = !!p.trim; cpAwake.checked = p.awake !== false; cpVisible.checked = p.visible !== false; cpLaunch.checked = p.launching !== false; cpMin.checked = false; }).catch(() => {});
-  const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, target_fps: Math.max(1, Math.min(60, parseInt(cpTarget.value, 10) || 10)), trim: cpTrim.checked, custom: cpCustom, awake: cpAwake.checked, visible: cpVisible.checked, launching: cpLaunch.checked, minimize: false } }).catch(e => { soon.textContent = String(e); });
+  invoke("client_power_get").then(p => { cpCustom = p.custom || null; document.getElementById("cpCustom").hidden = !cpCustom; cpLevel.value = p.level; cpTarget.value = p.target_fps || 10; cpTargetBox.hidden = p.level !== "target"; cpTrim.checked = !!p.trim; cpTrimLogins.checked = p.trim_logins !== false; cpAwake.checked = p.awake !== false; cpVisible.checked = p.visible !== false; cpLaunch.checked = p.launching !== false; cpMin.checked = false; }).catch(() => {});
+  const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, target_fps: Math.max(1, Math.min(60, parseInt(cpTarget.value, 10) || 10)), trim: cpTrim.checked, trim_logins: cpTrimLogins.checked, custom: cpCustom, awake: cpAwake.checked, visible: cpVisible.checked, launching: cpLaunch.checked, minimize: false } }).catch(e => { soon.textContent = String(e); });
   cpAwake.addEventListener("change", cpSave);
   cpVisible.addEventListener("change", cpSave);
   cpLaunch.addEventListener("change", cpSave);
@@ -241,6 +242,7 @@
   cpLevel.addEventListener("change", () => { cpTargetBox.hidden = cpLevel.value !== "target"; cpSave(); });
   cpTarget.addEventListener("change", cpSave);
   cpTrim.addEventListener("change", cpSave);
+  cpTrimLogins.addEventListener("change", cpSave);
   document.getElementById("cpLab").addEventListener("click", (e) => { e.preventDefault(); location.href = "powerlab.html"; });
   document.getElementById("cpKeys").addEventListener("click", (e) => { e.preventDefault(); location.href = "clientkeys.html"; });
   document.getElementById("cpTune").addEventListener("click", (e) => { e.preventDefault(); location.href = "tunepc.html"; });
