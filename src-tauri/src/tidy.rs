@@ -396,6 +396,11 @@ pub async fn tidy_keep_snapshots(keep: usize) -> Result<String, String> {
     Ok(format!("Moved {} to the Recycle Bin. Each profile keeps its newest {keep} automatic ones, and every snapshot you took yourself.", plural(gone.len(), "old automatic snapshot")))
 }
 
+/// To the Recycle Bin, for other pages (Client settings' old character files).
+pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
+    imp::recycle(paths)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::path::{Path, PathBuf};

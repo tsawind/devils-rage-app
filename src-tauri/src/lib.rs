@@ -724,6 +724,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             profiles::profiles_backup,
             profiles::profiles_restore,
             profiles::profiles_copy,
+            profiles::profiles_recycle_files,
             profiles::profiles_clone,
             snapshots::profile_snapshot,
             snapshots::profile_snapshots,

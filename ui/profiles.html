@@ -38,6 +38,8 @@
   .who label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
   .who .meta { color: var(--muted); font-size: 11px; margin-left: auto; }
   .who .src { color: var(--ok); font-size: 11px; }
+  .who .warn { color: #f0c040; font-size: 11px; }
+  .who .acts { margin-top: 4px; }
   .muted { color: var(--muted); }
   .status { min-height: 1.5em; margin: 8px 0; color: var(--muted); }
   .status.ok { color: var(--ok); }
@@ -284,9 +286,28 @@
           const row = el("label");
           const box = el("input"); box.type = "checkbox"; box.checked = ticked.has(spec); box.disabled = spec === src.value;
           box.addEventListener("change", () => { box.checked ? ticked.add(spec) : ticked.delete(spec); summary(); });
-          row.append(box, el("span", "muted", who(e)), el("span", "meta", when(e.modified)));
+          row.append(box, el("span", "muted", who(e)));
+          // A character SeAT doesn't know yet looks like an old file: a recent one is flagged.
+          if (Date.now() - e.modified < 30 * 864e5) row.append(el("span", "warn", "⚠ used in the last 30 days"));
+          row.append(el("span", "meta", when(e.modified)));
           inner.append(row);
         });
+        // 8 Dec (Tsa): the ticked old files go to the Recycle Bin, not a copy over them.
+        const specs = others.map(e => `settings_${p.name}/${e.file}`);
+        const bin = el("button", "btn small", "Move the ticked ones to the Recycle Bin");
+        bin.title = "Old files of characters that aren't on this account. EVE ignores them; they only hide which file is live. Needs every EVE client and the launcher closed.";
+        bin.addEventListener("click", async () => {
+          const pick = specs.filter(x => ticked.has(x));
+          if (!pick.length) { status("Tick the old files to move first (in this fold).", "bad"); return; }
+          const names = others.filter(e => pick.includes(`settings_${p.name}/${e.file}`)).map(e => "• " + who(e) + " (" + when(e.modified) + ")");
+          if (!confirm(`Move ${pick.length} old character file${pick.length === 1 ? "" : "s"} out of settings_${p.name} into the Recycle Bin?\n\n${names.join("\n")}`)) return;
+          try {
+            status(await invoke("profiles_recycle_files", { files: pick }), "ok");
+            pick.forEach(x => ticked.delete(x));
+          } catch (err) { status(String(err), "bad"); }
+          await load();
+        });
+        const binRow = el("div", "acts"); binRow.append(bin); inner.append(binRow);
       }
       card.append(h, label, list, profileTools(p));
       host.append(card);

@@ -434,6 +434,45 @@ pub(crate) fn resolve(root: &Path, spec: &str) -> Result<(PathBuf, Kind), String
     }
 }
 
+/// The character files `files` names ("settings_2/core_char_123.dat"), checked: only character
+/// files directly in a profile folder, still there, not links.
+fn character_files(root: &Path, files: &[String]) -> Result<Vec<PathBuf>, String> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for spec in files {
+        if !spec.contains('/') {
+            return Err("only files inside a profile can go from here".into());
+        }
+        let (path, kind) = resolve(root, spec)?;
+        if kind != Kind::Char {
+            return Err(format!("{spec}: only character files can go from here"));
+        }
+        let link_or_gone = std::fs::symlink_metadata(&path).map(|m| !m.file_type().is_file()).unwrap_or(true);
+        if link_or_gone {
+            return Err(format!("{spec} is gone (or a link): look again."));
+        }
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    if out.is_empty() {
+        return Err("Nothing ticked.".into());
+    }
+    Ok(out)
+}
+
+/// 8 Dec (Tsa): old character files of other accounts' characters, left in a profile, to the
+/// Recycle Bin (Client settings, "+n old files of other characters"). EVE ignores them; they only
+/// hide which file is live. Needs every client and the launcher closed.
+#[tauri::command]
+pub async fn profiles_recycle_files(files: Vec<String>) -> Result<String, String> {
+    let root = root()?;
+    let paths = character_files(&root, &files)?;
+    crate::pcaccounts::require_eve_closed()?;
+    crate::tidy::recycle(&paths)?;
+    log::info!("profiles: {} old character file(s) to the Recycle Bin: {}", paths.len(), files.join(", "));
+    Ok(format!("Moved {} old character file{} to the Recycle Bin.", paths.len(), if paths.len() == 1 { "" } else { "s" }))
+}
+
 /// Copy one settings file over others of the same kind (a character's onto characters, an
 /// account's onto accounts). Everything is backed up first.
 /// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
@@ -694,6 +733,27 @@ mod tests {
         assert_eq!(backup_name(1_793_662_380, 0), "Devils Rage backup 2026-11-02 2333");
         assert_eq!(backup_name(0, 0), "Devils Rage backup 1970-01-01 0000");
         assert!(backup_name(1_793_662_380, 0) < backup_name(1_793_662_380 + 3600, 0));
+    }
+
+    #[test]
+    fn only_character_files_in_a_profile_can_be_recycled() {
+        let root = std::env::temp_dir().join(format!("dr-strays-{}", std::process::id()));
+        let dir = root.join("settings_2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("core_char_111.dat"), b"x").unwrap();
+        std::fs::write(dir.join("core_user_222.dat"), b"x").unwrap();
+        std::fs::write(dir.join("prefs.ini"), b"x").unwrap();
+        let one = |s: &str| character_files(&root, &[s.to_string()]);
+        assert_eq!(one("settings_2/core_char_111.dat").unwrap(), vec![dir.join("core_char_111.dat")]);
+        assert!(one("settings_2/core_user_222.dat").is_err());
+        assert!(one("settings_2/prefs.ini").is_err());
+        assert!(one("settings_2/core_char_999.dat").is_err());
+        assert!(one("settings_2/../settings_2/core_char_111.dat").is_err());
+        assert!(one("core_char_111.dat").is_err());
+        assert!(character_files(&root, &[]).is_err());
+        let twice = character_files(&root, &["settings_2/core_char_111.dat".into(), "settings_2/core_char_111.dat".into()]).unwrap();
+        assert_eq!(twice.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
