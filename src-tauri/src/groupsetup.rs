@@ -41,6 +41,17 @@ pub struct NewGroup {
     /// 27 Nov: one window spot for every client of the group (the folder's core_public__.yaml).
     #[serde(default)]
     pub window: Option<WindowSpot>,
+    /// 7 Dec (Tsa: groupings, "multiple groupings ... that are identical"): this grouping's own
+    /// profile folder name (else the group's name).
+    #[serde(default)]
+    pub profile_name: Option<String>,
+    /// The copy-from character's profile folder ("PI1"): its settings there, not its newest.
+    #[serde(default)]
+    pub baseline_profile: Option<String>,
+    /// One grouping of a bigger launch group (that group's name): its members join that group
+    /// beside the other groupings' and launch with this grouping's profile.
+    #[serde(default)]
+    pub seat_group: Option<String>,
 }
 
 /// EVE's window for the whole group: Fixed Window or Window mode, its size as EVE shows it (the
@@ -64,6 +75,9 @@ struct Marker {
     /// 28 Nov: the window picked in step 6, so Edit starts from it.
     #[serde(default)]
     window: Option<WindowSpot>,
+    /// 7 Dec: the launch group this folder is one grouping of (None: the folder is the group's).
+    #[serde(default)]
+    seat_group: Option<String>,
 }
 
 /// 28 Nov: whether a profile folder was made on the New launch group page (its window belongs
@@ -197,11 +211,74 @@ fn login_ids(seat: &crate::launch::SeatData, setup: &NewGroup) -> Vec<u64> {
     seat.accounts.iter().filter(|a| setup.login_accounts.contains(&a.nickname)).map(|a| a.id).collect()
 }
 
+/// 7 Dec: the copy-from character's settings file: in the profile folder picked (its setup
+/// there), else its newest copy anywhere.
+fn baseline_char(root: &Path, setup: &NewGroup, skip: Option<&Path>) -> Option<PathBuf> {
+    let file = format!("core_char_{}.dat", setup.baseline_id);
+    if let Some(p) = setup.baseline_profile.as_deref().filter(|p| crate::profiles::safe_name(p)) {
+        let there = root.join(format!("settings_{p}")).join(&file);
+        if there.is_file() {
+            return Some(there);
+        }
+    }
+    newest_anywhere(root, &file, skip)
+}
+
+/// 7 Dec: who's in it, saved in this PC's Your accounts. A grouping (`seat_group`) adds its
+/// accounts to that group, keeping the other groupings' accounts; else the group is just these.
+fn save_members(seat: &crate::launch::SeatData, setup: &NewGroup, members: &[Member], name: &str) -> Result<u64, String> {
+    let logins = login_ids(seat, setup);
+    let mine: Vec<String> = members.iter().map(|m| m.nickname.clone()).collect();
+    let group = setup.seat_group.clone().filter(|g| !g.trim().is_empty());
+    crate::youraccounts::edit(|s| match &group {
+        Some(g) => {
+            let (mut ids, mut lids): (Vec<u64>, Vec<u64>) = s
+                .groups
+                .iter()
+                .find(|x| x.group.name.eq_ignore_ascii_case(g))
+                .map(|x| {
+                    (
+                        x.group.members.iter().filter(|m| !mine.contains(&m.account)).map(|m| m.character_id).collect(),
+                        x.group.logins.iter().filter(|l| !mine.contains(&l.account)).map(|l| l.account_id).collect(),
+                    )
+                })
+                .unwrap_or_default();
+            ids.extend(&setup.character_ids);
+            lids.extend(&logins);
+            crate::youraccounts::set_members_in(s, g, &ids, &lids)
+        }
+        None => crate::youraccounts::set_members_in(s, name, &setup.character_ids, &logins),
+    })
+}
+
+/// 7 Dec: a grouping's members launch with its profile (the group's per-character profiles).
+fn grouping_profiles(app: &AppHandle, group_id: u64, members: &[Member], folder: &str) -> Result<(), String> {
+    let mut prefs = crate::launch::seat_group_prefs(app, group_id);
+    for m in members {
+        if m.login {
+            prefs.member_profiles.insert(format!("login:{}", m.nickname), folder.to_string());
+        } else {
+            for n in &m.names {
+                prefs.member_profiles.insert(n.clone(), folder.to_string());
+            }
+        }
+    }
+    crate::launch::save_seat_group_prefs(app.clone(), group_id, prefs)
+}
+
+/// 7 Dec (Tsa: "specify when selecting from a character, which profile that character is using
+/// for the Copy from"): the profile folders a character has settings in, newest first, with when
+/// each was last saved (unix seconds).
+#[tauri::command]
+pub fn character_profiles(id: u64) -> Vec<serde_json::Value> {
+    crate::pcaccounts::all_chars().remove(&id).unwrap_or_default().into_iter().map(|(name, at)| serde_json::json!({ "name": name, "at": at })).collect()
+}
+
 /// Make it all. Returns what the EVE launcher needs: the profile name and the accounts.
 #[tauri::command]
 pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde_json::Value, String> {
     let name = setup.name.trim().to_string();
-    let folder = folder_name(&name);
+    let folder = setup.profile_name.as_deref().map(folder_name).filter(|f| !f.is_empty()).unwrap_or_else(|| folder_name(&name));
     if folder.is_empty() {
         return Err("Give the group a name with some letters or numbers in it.".into());
     }
@@ -224,7 +301,7 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     if target.exists() && !target.join(MARKER).is_file() {
         return Err(format!("settings_{folder} already exists and wasn't made by the app: pick another name so nothing of yours is overwritten."));
     }
-    let base_char = newest_anywhere(&root, &format!("core_char_{}.dat", setup.baseline_id), Some(target.as_path())).ok_or("The baseline character has no settings yet: log it in once, set it up, log out, then try again.")?;
+    let base_char = baseline_char(&root, &setup, Some(target.as_path())).ok_or("The baseline character has no settings yet: log it in once, set it up, log out, then try again.")?;
     let base_dir = base_char.parent().map(Path::to_path_buf).ok_or("no folder")?;
     let base_user = newest_user(&base_dir).map(|(p, _)| p);
 
@@ -254,11 +331,10 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     }
 
     // The launch group in Your accounts (its characters; login screens are this PC's).
-    let logins = login_ids(&seat, &setup);
-    let group_id = crate::youraccounts::edit(|s| crate::youraccounts::set_members_in(s, &name, &setup.character_ids, &logins))?;
+    let group_id = save_members(&seat, &setup, &members, &name)?;
     crate::youraccounts::changed(&app);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let marker = Marker { name: name.clone(), group_id: Some(group_id), created: stamp, logins: setup.login_accounts.clone(), window: setup.window };
+    let marker = Marker { name: name.clone(), group_id: Some(group_id), created: stamp, logins: setup.login_accounts.clone(), window: setup.window, seat_group: setup.seat_group.clone() };
     std::fs::write(building.join(MARKER), serde_json::to_string(&marker).unwrap_or_default()).map_err(|e| e.to_string())?;
     if target.exists() {
         let aside = root.join(format!("Devils Rage replaced settings_{folder} {stamp}"));
@@ -266,6 +342,13 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     }
     std::fs::rename(&building, &target).map_err(|e| e.to_string())?;
 
+    // 7 Dec: a grouping: its members launch with its profile; the group's keys are the group's.
+    if setup.seat_group.as_deref().is_some_and(|g| !g.trim().is_empty()) {
+        grouping_profiles(&app, group_id, &members, &folder)?;
+        let _ = crate::launch::seat_refresh(app.clone()).await;
+        log::info!("launch group {}: grouping {name} on settings_{folder}, {} characters, {} login screens", setup.seat_group.clone().unwrap_or_default(), setup.character_ids.len(), setup.login_accounts.len());
+        return Ok(serde_json::json!({ "groupId": group_id, "profile": folder, "accounts": summary(&app, &members), "window": setup.window.is_some() }));
+    }
     // 6 Dec: the pedal keys pick (or make) the stack this group joins.
     crate::launch::join_stack_by_keys(&app, &format!("seat-{group_id}"), &setup.name, setup.forward_hotkey.clone(), setup.backward_hotkey.clone())?;
     // This PC's pedal keys for it, and the fresh list.
@@ -480,10 +563,13 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
 
     // 28 Nov: the folder is already changed by now; when SeAT can't be reached the group keeps
     // its id (its keys are still saved here) and the message says Your accounts wasn't updated.
-    // 7 Dec: saved on this PC; SeAT follows in the background.
-    let logins = login_ids(&seat, &setup);
-    let group_id = crate::youraccounts::edit(|s| crate::youraccounts::set_members_in(s, &marker.name, &setup.character_ids, &logins))?;
+    // 7 Dec: saved on this PC; SeAT follows in the background. A grouping stays one.
+    let setup = NewGroup { seat_group: setup.seat_group.clone().or_else(|| marker.seat_group.clone()), ..setup };
+    let group_id = save_members(&seat, &setup, &members, &marker.name)?;
     crate::youraccounts::changed(&app);
+    if setup.seat_group.as_deref().is_some_and(|g| !g.trim().is_empty()) {
+        grouping_profiles(&app, group_id, &members, &profile)?;
+    }
     let seat_note = String::new();
     marker.group_id = Some(group_id);
     marker.logins = setup.login_accounts.clone();
