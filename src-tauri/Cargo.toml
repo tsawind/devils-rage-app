@@ -63,6 +63,8 @@ features = [
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_Variant",
+    # 7 Dec: recordings as H.265 / H.264 MP4 (Media Foundation, the graphics card's encoder).
+    "Win32_Media_MediaFoundation",
 ]
 
 # Cameras: one EVE client's own sound (Windows process loopback) for the hole watch.

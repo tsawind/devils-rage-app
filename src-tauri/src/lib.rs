@@ -25,6 +25,8 @@ mod chatlog;
 mod clientbar;
 // 7 Dec: the client bars drawn natively (no web page per client).
 mod nativebar;
+// 7 Dec: recordings as H.265 / H.264 MP4 from the graphics card (Media Foundation).
+mod mfrec;
 mod windowfix;
 mod startline;
 mod clientwindows;

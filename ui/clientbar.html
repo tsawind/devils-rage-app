@@ -156,6 +156,11 @@
   <label class="it mode"><input type="radio" name="camMode" value="intel"> 🛰 <b>Intel watch</b><span>Long watches of a hole or a structure: a few sharp pictures a second, saved on this PC.</span></label>
   <label class="it mode"><input type="radio" name="camMode" value="gameplay"> 🎬 <b>Gameplay</b><span>The client at its own size, as smooth as this PC manages, for videos to keep or share.</span></label>
   <div class="row" id="fpsRow"><span class="m" style="margin:0">Pictures a second</span><select id="recFps"></select></div>
+  <div class="row" id="codecRow"><span class="m" style="margin:0">Saved as</span><select id="recCodec">
+    <option value="hevc">H.265 MP4 (graphics card, smallest)</option>
+    <option value="h264">H.264 MP4 (plays everywhere)</option>
+    <option value="mjpeg">Motion-JPEG AVI (old, big)</option>
+  </select></div>
   <div class="m" id="fpsNote"></div>
   <button class="it" id="rec">⏺ Start</button>
   <button class="it" id="vidFolder">📁 Open the Videos folder</button>
@@ -413,11 +418,14 @@
       list.forEach(([v, t]) => sel.append(new Option(t, String(v))));
       sel.value = camPref("fps." + camMode, String(DEFAULT_FPS[camMode]));
     }
-    $("fpsNote").textContent = camMode === "gameplay" ? "Saved at the client's own size. How smooth it really is depends on this PC; 60 a second needs the GPU recorder (coming next)." : camMode === "intel" ? "1 a second is about 1 GB an hour of 1080p; 2 about twice that." : "";
+    $("codecRow").style.display = camMode === "mapper" ? "none" : "";
+    $("recCodec").value = camPrefs.codec || "hevc";
+    $("fpsNote").textContent = camMode === "gameplay" ? "Saved at the client's own size, made by the graphics card's encoder (H.265 / H.264)." : camMode === "intel" ? "H.265 at 1–2 a second: a few hundred MB an hour of 1080p." : "";
     videoState();
   }
   document.querySelectorAll("input[name=camMode]").forEach(r => r.addEventListener("change", () => { camMode = r.value; setCamPref("mode", camMode); renderCamMode(); }));
   $("recFps").addEventListener("change", () => setCamPref("fps." + camMode, $("recFps").value));
+  $("recCodec").addEventListener("change", () => { camPrefs.codec = $("recCodec").value; invoke("clientbar_cam_prefs_set", { prefs: camPrefs }).catch(() => {}); });
 
   async function camToggle() {
     const me = await videoState();

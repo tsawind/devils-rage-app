@@ -2,9 +2,10 @@
 //! app's Videos folder: what the client shows, with its own sound when Windows can give it
 //! (process loopback, as the hole watch's listening). Nothing leaves the PC.
 //!
-//! Files are `cam <character> <date> <time>.avi`: Motion-JPEG pictures and 16-bit stereo sound,
-//! which Windows' Media Player, Films & TV and VLC play. A new file every 10 minutes (or when the
-//! client's size changes), so a crash loses at most the last one's index (VLC still plays it).
+//! Files are `cam <character> <date> <time>.mp4`: H.265 (or H.264) made by the graphics card's
+//! encoder through Windows' Media Foundation, with AAC sound (mfrec.rs, 7 Dec), or the older
+//! `.avi` with Motion-JPEG pictures and 16-bit stereo sound when the card can't (or 📹's settings
+//! say MJPEG). A new file every 10 minutes (or when the client's size changes).
 
 use std::collections::HashMap;
 use std::io::{Seek, SeekFrom, Write};
@@ -236,23 +237,85 @@ fn local_stamp() -> String {
     }
 }
 
-fn file_name(character: &str) -> String {
+fn file_name(character: &str, ext: &str) -> String {
     let safe: String = character.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '\'' { c } else { '_' }).collect();
-    format!("cam {} {}.avi", safe.trim(), local_stamp())
+    format!("cam {} {}.{ext}", safe.trim(), local_stamp())
+}
+
+/// 7 Dec: what a recording is written as: an MP4 from the graphics card's encoder, or the old AVI.
+enum Out {
+    Avi(Avi),
+    #[cfg(windows)]
+    Mp4(crate::mfrec::Mp4),
+}
+
+impl Out {
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Out::Avi(a) => (a.w, a.h),
+            #[cfg(windows)]
+            Out::Mp4(m) => (m.w, m.h),
+        }
+    }
+
+    fn bytes(&self) -> u64 {
+        match self {
+            Out::Avi(a) => a.bytes(),
+            #[cfg(windows)]
+            Out::Mp4(m) => m.bytes(),
+        }
+    }
+
+    fn finish(self) -> Result<(), String> {
+        match self {
+            Out::Avi(a) => a.finish().map_err(|e| e.to_string()),
+            #[cfg(windows)]
+            Out::Mp4(m) => m.finish(),
+        }
+    }
+
+    fn sound(&mut self, pcm: &[u8]) -> Result<(), String> {
+        match self {
+            Out::Avi(a) => a.sound(pcm).map_err(|e| e.to_string()),
+            #[cfg(windows)]
+            Out::Mp4(m) => m.sound(pcm),
+        }
+    }
+}
+
+/// The file for a new part: an MP4 in the codec asked for (H.265, falling back to H.264), else
+/// the AVI. Its path and whether it has sound.
+fn open_out(dir: &Path, name: &str, codec: &str, w: u32, h: u32, fps: u32, with_sound: bool) -> Result<(Out, PathBuf), String> {
+    #[cfg(windows)]
+    {
+        let mut tries: Vec<crate::mfrec::Codec> = Vec::new();
+        if let Some(first) = crate::mfrec::Codec::from_name(codec) {
+            tries.push(first);
+            if first == crate::mfrec::Codec::Hevc {
+                tries.push(crate::mfrec::Codec::H264);
+            }
+        }
+        for c in tries {
+            let path = dir.join(file_name(name, "mp4"));
+            match crate::mfrec::Mp4::create(&path, w, h, fps, c, with_sound) {
+                Ok(m) => {
+                    log::info!("camera: {name}: {} {}x{} at {fps}/s{}", c.label(), m.w, m.h, if with_sound { " with sound" } else { "" });
+                    return Ok((Out::Mp4(m), path));
+                }
+                Err(e) => {
+                    log::warn!("camera: {name}: {e}");
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    let _ = codec;
+    let path = dir.join(file_name(name, "avi"));
+    Avi::create(&path, w, h, fps, with_sound).map(|a| (Out::Avi(a), path)).map_err(|e| format!("couldn't write {} ({e})", path.display()))
 }
 
 fn handle_of(character: &str) -> Option<isize> {
     crate::clipboard::open_clients().into_iter().find(|(name, _)| name == character).map(|(_, h)| h)
-}
-
-fn jpeg_of(handle: isize, width: u32, quality: u8) -> Option<(u32, u32, Vec<u8>)> {
-    let pic = crate::capture::window_picture(handle, if width == 0 { 8192 } else { width }).ok()?;
-    if pic.width < 16 || pic.height < 16 {
-        return None;
-    }
-    let mut jpeg = Vec::with_capacity(200 * 1024);
-    jpeg_encoder::Encoder::new(&mut jpeg, quality).encode(&pic.bgra, pic.width as u16, pic.height as u16, jpeg_encoder::ColorType::Bgra).ok()?;
-    Some((pic.width, pic.height, jpeg))
 }
 
 /// Start recording `character`'s client (already recording: nothing changes).
@@ -272,6 +335,8 @@ pub fn camrec_start(app: AppHandle, name: String, fps: Option<u32>, kind: Option
     all.insert(name.clone(), Recording { stop: stop.clone(), started: Instant::now(), fps, state: state.clone() });
     drop(all);
 
+    // 7 Dec: H.265 by default (📹's settings: H.265, H.264 or MJPEG).
+    let codec = crate::clientbar::clientbar_cam_prefs(app.clone())["codec"].as_str().unwrap_or("hevc").to_string();
     // Its sound, into a shared buffer the picture loop empties.
     let sound: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let hearing = Arc::new(AtomicBool::new(false));
@@ -281,7 +346,7 @@ pub fn camrec_start(app: AppHandle, name: String, fps: Option<u32>, kind: Option
     std::thread::Builder::new()
         .name("camrec".into())
         .spawn(move || {
-            record(&who, handle, &dir, fps, (width, quality), &stop, &state, &sound, &hearing);
+            record(&who, handle, &dir, fps, (width, quality), &codec, &stop, &state, &sound, &hearing);
             RECORDINGS.lock().unwrap().remove(&who);
             stop.store(true, Ordering::SeqCst);
         })
@@ -291,17 +356,19 @@ pub fn camrec_start(app: AppHandle, name: String, fps: Option<u32>, kind: Option
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality): (u32, u8), stop: &AtomicBool, state: &Mutex<(PathBuf, u64, u32, bool)>, sound: &Mutex<Vec<u8>>, hearing: &AtomicBool) {
+fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality): (u32, u8), codec: &str, stop: &AtomicBool, state: &Mutex<(PathBuf, u64, u32, bool)>, sound: &Mutex<Vec<u8>>, hearing: &AtomicBool) {
     let every = Duration::from_secs_f64(1.0 / fps as f64);
     // Give the sound a moment to start, so the first file knows whether it has sound.
     std::thread::sleep(Duration::from_millis(400));
-    let mut avi: Option<(Avi, Instant, u64)> = None; // file, its start, pictures due so far
-    let mut last: Option<(u32, u32, Vec<u8>)> = None;
+    let mut out: Option<(Out, Instant, u64)> = None; // file, its start, pictures due so far
+    // The last picture (BGRA) and, for an AVI, its JPEG (made once, repeated while nothing new).
+    let mut last: Option<crate::capture::Picture> = None;
+    let mut last_jpeg: Option<Vec<u8>> = None;
     let mut gone_since: Option<Instant> = None;
     let mut total_before = 0u64;
     while !stop.load(Ordering::SeqCst) {
         let tick = Instant::now();
-        let got = jpeg_of(handle, width, quality);
+        let got = crate::capture::window_picture(handle, if width == 0 { 8192 } else { width }).ok().filter(|p| p.width >= 64 && p.height >= 64);
         match &got {
             Some(_) => gone_since = None,
             None => {
@@ -318,44 +385,57 @@ fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality):
         }
         if let Some(pic) = got {
             last = Some(pic);
+            last_jpeg = None;
         }
-        let Some((w, h, jpeg)) = last.as_ref() else {
+        let Some(pic) = last.as_ref() else {
             std::thread::sleep(every);
             continue;
         };
+        let (w, h) = (pic.width & !1, pic.height & !1);
         // A new file every 10 minutes, past 900 MB, or when the size changes.
-        let new_file = avi.as_ref().is_none_or(|(a, t, _)| t.elapsed() >= PART || a.bytes() >= PART_BYTES || a.w != *w || a.h != *h);
+        let new_file = out.as_ref().is_none_or(|(o, t, _)| t.elapsed() >= PART || o.bytes() >= PART_BYTES || o.size() != (w, h) && o.size() != (pic.width, pic.height));
         if new_file {
-            if let Some((old, _, _)) = avi.take() {
+            if let Some((old, _, _)) = out.take() {
                 total_before += old.bytes();
                 if let Err(e) = old.finish() {
                     log::warn!("camera: couldn't finish a file ({e})");
                 }
             }
-            let path = dir.join(file_name(name));
             let with_sound = hearing.load(Ordering::SeqCst);
-            match Avi::create(&path, *w, *h, fps, with_sound) {
-                Ok(a) => {
+            match open_out(dir, name, codec, pic.width, pic.height, fps, with_sound) {
+                Ok((o, path)) => {
                     let mut s = state.lock().unwrap();
                     s.0 = path;
                     s.2 += 1;
                     s.3 = with_sound;
                     drop(s);
                     sound.lock().unwrap().clear();
-                    avi = Some((a, Instant::now(), 0));
+                    out = Some((o, Instant::now(), 0));
                 }
                 Err(e) => {
-                    log::warn!("camera: couldn't write {} ({e})", path.display());
+                    log::warn!("camera: {e}");
                     break;
                 }
             }
         }
-        let Some((file, started, due)) = avi.as_mut() else { break };
+        let Some((file, started, due)) = out.as_mut() else { break };
         // Pictures by the clock (a slow capture repeats the last one, so sound and picture agree).
         let want = (started.elapsed().as_secs_f64() * fps as f64).floor() as u64 + 1;
         let mut ok = true;
         while *due < want && ok {
-            ok = file.picture(jpeg).is_ok();
+            ok = match file {
+                Out::Avi(a) => {
+                    if last_jpeg.is_none() {
+                        let mut jpeg = Vec::with_capacity(200 * 1024);
+                        if jpeg_encoder::Encoder::new(&mut jpeg, quality).encode(&pic.bgra, pic.width as u16, pic.height as u16, jpeg_encoder::ColorType::Bgra).is_ok() {
+                            last_jpeg = Some(jpeg);
+                        }
+                    }
+                    last_jpeg.as_ref().is_some_and(|j| a.picture(j).is_ok())
+                }
+                #[cfg(windows)]
+                Out::Mp4(m) => m.picture(&pic.bgra, pic.width).map_err(|e| log::warn!("camera: {name}: {e}")).is_ok(),
+            };
             *due += 1;
         }
         let pcm: Vec<u8> = std::mem::take(&mut *sound.lock().unwrap());
@@ -367,7 +447,7 @@ fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality):
         state.lock().unwrap().1 = total_before + file.bytes();
         std::thread::sleep(every.saturating_sub(tick.elapsed()));
     }
-    if let Some((file, _, _)) = avi.take() {
+    if let Some((file, _, _)) = out.take() {
         let _ = file.finish();
     }
     log::info!("camera: {name}'s recording saved");
