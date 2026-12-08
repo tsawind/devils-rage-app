@@ -192,10 +192,24 @@ impl File {
     /// The file's bytes again (identical to what was parsed, unless something was changed).
     /// 7 Dec: the slot table comes from the tree (in the order EVE reads them back), so it
     /// stays right after values are added, removed or copied in.
+    ///
+    /// 8 Dec (Test02 on nightbird): EVE numbers its shared objects 1..count with no gaps, and
+    /// a file with gaps (an edit took some shared objects out) made EVE throw the whole file
+    /// away and start the character from defaults. So the slots are numbered again, 1..count
+    /// in their old order, and every pointer follows; a file nobody changed comes out the same.
     pub fn write(&self) -> Vec<u8> {
+        let mut slots: Vec<u32> = Vec::new();
+        self.root.each_post(&mut |n| {
+            if let (true, Some(slot)) = (n.is_shared(), n.slot) {
+                slots.push(slot);
+            }
+        });
+        slots.sort_unstable();
+        slots.dedup();
+        let renumber: std::collections::HashMap<u32, u32> = slots.iter().enumerate().map(|(i, s)| (*s, i as u32 + 1)).collect();
         let mut body = Vec::new();
         let mut tail = Vec::new();
-        self.root.write_to(&mut body, &mut tail);
+        self.root.write_to(&mut body, &mut tail, Some(&renumber));
         let mut out = vec![0x7e];
         out.extend((tail.len() as u32).to_le_bytes());
         out.extend(body);
@@ -207,28 +221,33 @@ impl File {
 }
 
 impl Node {
-    fn write_to(&self, out: &mut Vec<u8>, tail: &mut Vec<u32>) {
+    /// `renumber`: old slot -> new slot, for the shared objects and the pointers at them.
+    fn write_to(&self, out: &mut Vec<u8>, tail: &mut Vec<u32>, renumber: Option<&std::collections::HashMap<u32, u32>>) {
         let shared = self.is_shared() && self.slot.is_some();
         out.push(if shared { self.op | 0x40 } else { self.op & !0x40 });
-        out.extend(&self.head);
+        match (self.ref_slot(), renumber) {
+            (Some(slot), Some(map)) => out.extend(size_head(*map.get(&slot).unwrap_or(&slot) as usize)),
+            _ => out.extend(&self.head),
+        }
         match &self.body {
             Body::Raw(bytes) => out.extend(bytes),
-            Body::Items(items) => items.iter().for_each(|n| n.write_to(out, tail)),
+            Body::Items(items) => items.iter().for_each(|n| n.write_to(out, tail, renumber)),
             Body::Dict(entries) => {
                 for (value, key) in entries {
-                    value.write_to(out, tail);
-                    key.write_to(out, tail);
+                    value.write_to(out, tail, renumber);
+                    key.write_to(out, tail, renumber);
                 }
             }
             Body::Ext(first, pairs) => {
-                first.iter().for_each(|n| n.write_to(out, tail));
+                first.iter().for_each(|n| n.write_to(out, tail, renumber));
                 out.push(MARK);
-                pairs.iter().for_each(|n| n.write_to(out, tail));
+                pairs.iter().for_each(|n| n.write_to(out, tail, renumber));
                 out.push(MARK);
             }
         }
         if shared {
-            tail.push(self.slot.expect("checked"));
+            let slot = self.slot.expect("checked");
+            tail.push(renumber.and_then(|m| m.get(&slot).copied()).unwrap_or(slot));
         }
     }
 
@@ -629,7 +648,7 @@ impl Node {
             0x16 => Value::Dict(self.entries().iter().map(|(v, k)| (k.value(shared), v.value(shared))).collect()),
             _ => {
                 let mut out = Vec::new();
-                self.detached(shared).write_to(&mut out, &mut Vec::new());
+                self.detached(shared).write_to(&mut out, &mut Vec::new(), None);
                 Value::Other(out)
             }
         }
@@ -818,6 +837,26 @@ mod tests {
         assert!(!back.write().is_empty());
         // The copy keeps the slot (nothing else points at it now; harmless, EVE reads it the same).
         assert_eq!(parse(&back.write()).unwrap().shared().len(), 1);
+    }
+
+    #[test]
+    fn shared_objects_are_numbered_without_gaps_after_an_edit() {
+        // { "a": "x" (shared, slot 1), "b": "y" (shared, slot 2), "c": -> slot 2 }
+        let mut b = vec![0x7e, 2, 0, 0, 0, 0x16, 3];
+        b.extend([0x13 | 0x40, 1, b'x', 0x13, 1, b'a']);
+        b.extend([0x13 | 0x40, 1, b'y', 0x13, 1, b'b']);
+        b.extend([0x1b, 2, 0x13, 1, b'c']);
+        b.extend(1u32.to_le_bytes());
+        b.extend(2u32.to_le_bytes());
+        let mut file = parse(&b).unwrap();
+        assert_eq!(file.write(), b, "an untouched file comes out the same");
+        assert!(file.remove(&["a".into()]).unwrap());
+        let out = file.write();
+        let back = parse(&out).unwrap();
+        // EVE resets a file whose slots aren't exactly 1..count (Test02, 8 Dec).
+        assert_eq!(back.tail, vec![1]);
+        assert_eq!(back.value_at(&["c".into()]), Some(Value::Text("y".into())));
+        assert_eq!(back.value_at(&["b".into()]), Some(Value::Text("y".into())));
     }
 
     #[test]
