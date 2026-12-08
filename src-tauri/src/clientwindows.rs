@@ -148,10 +148,17 @@ pub fn place_window(handle: isize, spot: Spot) -> bool {
 /// Whether a spot remembered for `name` can be used as it is for this window: it was remembered
 /// in the window's display mode, or (an older spot, mode not noted) it's the same size.
 fn same_mode(layout: &ClientLayout, name: &str, handle: isize, spot: Spot) -> bool {
-    let fixed_now = !win::captioned(handle);
-    match layout.fixed.get(name) {
-        Some(fixed) => *fixed == fixed_now,
-        None => window_spot(handle).is_some_and(|now| same_size(now, spot)),
+    let sizes_match = window_spot(handle).is_some_and(|now| same_size(now, spot));
+    mode_matches(layout.fixed.get(name).copied(), !win::captioned(handle), sizes_match)
+}
+
+/// The display mode a spot was remembered in against the window's mode now (Fixed Window and
+/// fullscreen have no title bar). A spot with no mode noted counts as the same mode only when
+/// it's the same size.
+fn mode_matches(remembered_fixed: Option<bool>, fixed_now: bool, sizes_match: bool) -> bool {
+    match remembered_fixed {
+        Some(fixed) => fixed == fixed_now,
+        None => sizes_match,
     }
 }
 
@@ -265,6 +272,13 @@ fn follow_moves(app: &AppHandle) {
             continue;
         }
         let (Some(now), Some(spot)) = (window_spot(handle), with(app, |layout| spot_now(layout, &name))) else { continue };
+        // 8 Dec (Tsa: WickedWrench tried in Fixed Window 1920×1440 on the left screen, back in
+        // Window mode she flashed on the main screen and jumped left): a client in another display
+        // mode (Fixed Window, fullscreen) than its spot was remembered in hasn't been moved, it's
+        // been switched. Its spot stays for when it's back in that mode.
+        if !with(app, |layout| same_mode(layout, &name, handle, spot)) {
+            continue;
+        }
         let entry = seen.entry(name.clone()).or_insert((now, Instant::now(), Instant::now()));
         let at_spot = (now.x - spot.x).abs() <= 4 && (now.y - spot.y).abs() <= 4;
         if entry.0 != now {
@@ -573,6 +587,18 @@ mod tests {
         assert_eq!(stack_move(&mut layout, "MyThai", "dps", true, false, &[], Some(BOTTOM_LEFT)), None);
         assert_eq!(stack_move(&mut layout, "MyThai", "dps", false, false, &[], Some(BOTTOM_LEFT)), None);
         assert_eq!(layout.spots["MyThai"], TOP_LEFT);
+    }
+
+    #[test]
+    fn a_client_in_another_display_mode_is_not_a_move() {
+        // Remembered in Window mode, now Fixed Window or fullscreen: never learnt as its new spot.
+        assert!(!mode_matches(Some(false), true, false));
+        assert!(!mode_matches(Some(true), false, true));
+        // Same mode: a drag is a move, whatever the size.
+        assert!(mode_matches(Some(false), false, false));
+        // No mode noted: only a window of the same size counts.
+        assert!(mode_matches(None, true, true));
+        assert!(!mode_matches(None, false, false));
     }
 
     #[test]
