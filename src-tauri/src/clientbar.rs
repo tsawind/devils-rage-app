@@ -1343,6 +1343,10 @@ struct LoginWatch {
     last: Spot,
     changed: Instant,
     saved: bool,
+    /// 7 Dec (Tsa: launching 15 clients, several login screens remembered EVE's own Fixed
+    /// Window spot, or a size with Windows' frame on it): only a move made with the mouse
+    /// (a button down while it moved) is remembered, not one EVE or Windows made by itself.
+    by_hand: bool,
 }
 
 const LOGIN_SETTLE_GRACE: Duration = Duration::from_secs(6);
@@ -1353,7 +1357,8 @@ fn remember_moved_logins(app: &AppHandle, watch: &mut HashMap<isize, LoginWatch>
     let now = Instant::now();
     for (name, handle) in logins {
         let Some(rect) = crate::clientwindows::window_spot(handle) else { continue };
-        let entry = watch.entry(handle).or_insert(LoginWatch { first: now, last: rect, changed: now, saved: true });
+        let entry = watch.entry(handle).or_insert(LoginWatch { first: now, last: rect, changed: now, saved: true, by_hand: false });
+        let hand = win::button_down() || DRAGGING.lock().unwrap().is_some();
         if now.duration_since(entry.first) < LOGIN_SETTLE_GRACE {
             entry.last = rect;
             continue;
@@ -1362,12 +1367,17 @@ fn remember_moved_logins(app: &AppHandle, watch: &mut HashMap<isize, LoginWatch>
             entry.last = rect;
             entry.changed = now;
             entry.saved = false;
+            entry.by_hand |= hand;
             continue;
         }
-        if entry.saved || now.duration_since(entry.changed) < Duration::from_secs(1) || win::button_down() || DRAGGING.lock().unwrap().is_some() {
+        if entry.saved || now.duration_since(entry.changed) < Duration::from_secs(1) || hand {
             continue;
         }
         entry.saved = true;
+        if !std::mem::take(&mut entry.by_hand) {
+            log::info!("{name}: moved to {}x{} at {},{} by itself (EVE or Windows): not remembered", rect.w, rect.h, rect.x, rect.y);
+            continue;
+        }
         // dev.346: not a login screen started in a launch group's own profile (DailyLogin): its
         // window is that group's, not the account's (it saved 1040x807 as Login 3, 9, 11, 30).
         if crate::startline::profile_of_window(handle).is_some_and(|p| crate::groupsetup::is_group_profile(&p)) {

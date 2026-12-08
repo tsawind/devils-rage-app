@@ -570,22 +570,36 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// The app's pages change its group keys, launch groups, accounts and incognito characters:
-/// reload them here when their files change (every 2 s).
+/// reload them here when their files change (every 2 s). 7 Dec: by content, and only what each
+/// changed file feeds (a launch rewrites pc-account-info.json per client; that one only reloads
+/// the accounts, not the pedal keys).
 fn follow_app_files() {
     std::thread::spawn(|| {
-        let mut last: Option<Vec<Option<std::time::SystemTime>>> = None;
+        let mut last: Option<Vec<u64>> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(2));
             let Some(app) = crate::mainthread::app() else { continue };
-            let now = crate::shared::followed_stamps(app);
-            if last.as_ref().is_some_and(|l| *l != now) {
-                log::info!("the Devils app changed its groups or accounts: reloading them");
-                crate::mainthread::run(|app| {
-                    crate::incognito::load(app);
-                    crate::launch::load_account_logins(app);
-                    #[cfg(desktop)]
-                    crate::launch::register_cycle_hotkeys(app);
-                });
+            let now = crate::shared::followed_fingerprints(app);
+            if let Some(before) = last.as_ref() {
+                let changed = crate::shared::changed_files(before, &now);
+                if !changed.is_empty() {
+                    log::info!("the Devils app changed {}: reloading what they feed", changed.join(", "));
+                    let incognito = changed.iter().any(|f| matches!(*f, "incognito.json" | "seat-groups.json" | "pc-accounts.json"));
+                    let accounts = changed.iter().any(|f| matches!(*f, "pc-account-info.json" | "pc-accounts.json" | "seat-groups.json"));
+                    let keys = changed.iter().any(|f| !matches!(*f, "incognito.json" | "pc-accounts.json" | "pc-account-info.json" | "home-launch.json" | "square-order.json" | "square-hide.json" | "square-show.json"));
+                    crate::mainthread::run(move |app| {
+                        if incognito {
+                            crate::incognito::load(app);
+                        }
+                        if accounts {
+                            crate::launch::load_account_logins(app);
+                        }
+                        #[cfg(desktop)]
+                        if keys {
+                            crate::launch::register_cycle_hotkeys(app);
+                        }
+                    });
+                }
             }
             last = Some(now);
         }

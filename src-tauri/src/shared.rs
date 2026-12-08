@@ -106,12 +106,37 @@ pub fn copy_app_settings_once(app: &AppHandle) {
     log::info!("first start: copied the app's {} into Peepshow's own folders", if copied.is_empty() { "nothing (none found)".to_string() } else { copied.join(", ") });
 }
 
-/// The app's files Peepshow follows, with when each last changed (to notice edits).
-pub fn followed_stamps(app: &AppHandle) -> Vec<Option<std::time::SystemTime>> {
-    ["seat-groups.json", "seat-group-prefs.json", "launch-groups.json", "stack-order.json", "stacks.json", "login-keys.json", "group-order.json", "home-launch.json", "square-order.json", "square-hide.json", "square-show.json", "incognito.json", "pc-accounts.json", "pc-account-info.json", "client-keys.json"]
+/// The app's files Peepshow follows.
+pub const FOLLOWED: [&str; 15] = ["seat-groups.json", "seat-group-prefs.json", "launch-groups.json", "stack-order.json", "stacks.json", "login-keys.json", "group-order.json", "home-launch.json", "square-order.json", "square-hide.json", "square-show.json", "incognito.json", "pc-accounts.json", "pc-account-info.json", "client-keys.json"];
+
+/// 7 Dec (Tsa: Peepshow "freaked out" launching 15 clients): each followed file's content
+/// fingerprint, so a file saved again with the same content isn't a change (it reloaded
+/// everything six times in one launch, re-registering the pedal keys each time).
+pub fn followed_fingerprints(app: &AppHandle) -> Vec<u64> {
+    FOLLOWED
         .iter()
-        .map(|name| app_config(app, name).and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()))
+        .map(|name| {
+            let bytes = app_config(app, name).and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+            bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+        })
         .collect()
+}
+
+/// Which of the followed files differ between two fingerprint lists.
+pub fn changed_files(before: &[u64], now: &[u64]) -> Vec<&'static str> {
+    FOLLOWED.iter().zip(before.iter().zip(now)).filter(|(_, (a, b))| a != b).map(|(name, _)| *name).collect()
+}
+
+#[cfg(test)]
+mod follow_tests {
+    #[test]
+    fn only_files_whose_content_changed_count() {
+        let before = vec![1u64; 15];
+        let mut now = before.clone();
+        now[13] = 2;
+        assert_eq!(super::changed_files(&before, &now), vec!["pc-account-info.json"]);
+        assert!(super::changed_files(&before, &before).is_empty());
+    }
 }
 
 /// 27 Nov: a window label for a character name: letters and digits as they are, anything else as
