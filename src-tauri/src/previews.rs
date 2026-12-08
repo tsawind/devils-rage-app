@@ -258,6 +258,15 @@ pub fn preview_gpu(name: String) -> Option<bool> {
     crate::previewgpu::state(&label_for(&name))
 }
 
+/// 8 Dec: the mouse came onto a client's preview: wake that client (client power) so a click
+/// switches to a client already running at full speed.
+#[tauri::command]
+pub fn preview_hover(name: String) {
+    if let Some((_, handle)) = crate::clipboard::open_clients().into_iter().find(|(n, _)| *n == name) {
+        crate::clientpower::hover(handle);
+    }
+}
+
 /// A graphics-card preview saying it's alive (it asks for no pictures).
 #[tauri::command]
 pub fn preview_alive(name: String) {

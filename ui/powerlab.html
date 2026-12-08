@@ -42,7 +42,7 @@
   td { padding: 3px 6px; border-bottom: 1px solid #1d1d22; white-space: nowrap; }
   td.n { text-align: right; font-variant-numeric: tabular-nums; }
   tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
-  .st-front { color: var(--ok); } .st-awake { color: #c9a0ff; } .st-waiting { color: #e8c25a; opacity: .7; } .st-visible { color: #9fd0ff; } .st-previous { color: #9fd0ff; } .st-loading { color: var(--warn); } .st-parked { color: var(--muted); }
+  .st-front { color: var(--ok); } .st-awake { color: #c9a0ff; } .st-waiting { color: #e8c25a; opacity: .7; } .st-visible { color: #9fd0ff; } .st-previous { color: #9fd0ff; } .st-next, .st-behind { color: #7fe0a8; } .st-loading { color: var(--warn); } .st-parked { color: var(--muted); }
   .s-clean { color: var(--ok); } .s-some { color: var(--warn); } .s-bad { color: var(--bad); }
   .status { color: var(--muted); font-size: 13px; min-height: 1.4em; }
   .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
@@ -243,7 +243,7 @@
   }
   invoke("client_power_results").then(showResults).catch(() => {});
 
-  const STATE = { front: "in front", previous: "before it", loading: "loading (boosted)", waiting: "waiting to load (paused)", awake: "awake (cycling)", visible: "on screen", parked: "parked" };
+  const STATE = { front: "in front", previous: "before it (last one you were on)", next: "next in the cycle", behind: "behind in the cycle", loading: "loading (boosted)", waiting: "waiting to load (paused)", awake: "awake (cycling)", visible: "on screen", parked: "parked" };
   async function refresh() {
     let r;
     try { r = await invoke("client_power_readings", { countFrames: $("countFrames").checked }); } catch (e) { return; }
@@ -259,7 +259,7 @@
     $("sFps").textContent = fps.length ? (fps.reduce((a, f) => a + f, 0) / fps.length).toFixed(1) : "–";
     fillClients(r.clients);
     const body = $("clients"); body.innerHTML = "";
-    const order = { front: 0, previous: 1, loading: 2, waiting: 3, awake: 4, visible: 5, parked: 6 };
+    const order = { front: 0, previous: 1, next: 2, behind: 3, loading: 4, waiting: 5, awake: 6, visible: 7, parked: 8 };
     [...r.clients].sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name, undefined, { numeric: true })).forEach(c => {
       const tr = el("tr");
       tr.append(el("td", null, c.name), el("td", "st-" + c.state, STATE[c.state] || c.state), el("td", "n", pct(c.cpu)), el("td", "n", mb(c.memoryMb)), el("td", "n", mb(c.commitMb)), el("td", "n", c.fps == null ? "–" : c.fps.toFixed(0)), el("td", "n", c.cap == null ? "" : c.cap.toFixed(2) + "%"));

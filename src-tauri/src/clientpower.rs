@@ -307,8 +307,9 @@ pub fn client_power_try(rule: Option<Rule>, stop: Option<bool>) {
 pub struct ClientReading {
     pub name: String,
     pub pid: u32,
-    /// "front", "previous", "loading", "waiting" (for a loading slot), "awake" (the group you're
-    /// cycling), "visible" (you can see it on a screen) or "parked".
+    /// "front", "previous", "next" / "behind" (in the cycle you're pressing through), "loading",
+    /// "waiting" (for a loading slot), "awake" (the group you're cycling, or a hovered preview),
+    /// "visible" (you can see it on a screen) or "parked".
     pub state: String,
     /// Percent of the whole CPU over the last second.
     pub cpu: f32,
@@ -457,8 +458,61 @@ static AWAKE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// everyone (it used more memory and blanked previews); the code stays for a later try.
 const MINIMIZE_TEST: bool = false;
 
+/// 8 Dec (Tsa: "light up the characters in front and behind the focused client"): the clients
+/// next and behind in the cycle you last pressed through (pid, "next" / "behind"). They run at
+/// full speed until the next press, so either pedal direction lands on a client already awake.
+static NEIGHBOURS: Mutex<Vec<(u32, &'static str)>> = Mutex::new(Vec::new());
+
+/// Next and behind `target` in `group` (cycle order, wrapping): (next, behind) positions.
+pub fn neighbours_of(len: usize, i: usize) -> Option<(usize, usize)> {
+    match len {
+        0 | 1 => None,
+        _ => Some(((i + 1) % len, (i + len - 1) % len)),
+    }
+}
+
+/// Wake one client at once (full speed, all threads): the pedal's target, its neighbours, a
+/// hovered preview.
+fn wake_now(pid: u32) {
+    let mut guard = STATE.lock().unwrap();
+    let state = guard.get_or_insert_with(HashMap::new);
+    if state.get(&pid).is_some_and(Option::is_some) {
+        imp::set(pid, None, None);
+        state.insert(pid, None);
+    }
+}
+
+/// How long a hovered preview's client stays awake.
+const HOVER_FOR: Duration = Duration::from_secs(20);
+
+/// 8 Dec (Tsa: "just mousing over a preview to wake that client up"): the mouse came onto a
+/// client's preview: wake that client now, so a click on it switches to a client already running
+/// at full speed.
+pub fn hover(target: isize) {
+    let Some(pid) = imp::pid_of_window(target) else { return };
+    {
+        let mut awake = AWAKE.lock().unwrap();
+        let awake = awake.get_or_insert_with(HashMap::new);
+        let until = Instant::now() + HOVER_FOR;
+        let entry = awake.entry(pid).or_insert(until);
+        *entry = (*entry).max(until);
+    }
+    wake_now(pid);
+}
+
 pub fn pedal(target: isize, group: &[isize]) {
     let until = Instant::now() + AWAKE_FOR;
+    // Next and behind it in the cycle (open clients only, as `group` lists them).
+    let near: Vec<(u32, &'static str)> = group
+        .iter()
+        .position(|h| *h == target)
+        .and_then(|i| neighbours_of(group.len(), i))
+        .map(|(n, b)| [(group[n], "next"), (group[b], "behind")].into_iter().filter(|(h, _)| *h != target).filter_map(|(h, what)| imp::pid_of_window(h).map(|p| (p, what))).collect())
+        .unwrap_or_default();
+    *NEIGHBOURS.lock().unwrap() = near.clone();
+    for (pid, _) in &near {
+        wake_now(*pid);
+    }
     let group_too = AWAKE_ON.load(std::sync::atomic::Ordering::Relaxed);
     let target_pid = imp::pid_of_window(target);
     {
@@ -666,6 +720,7 @@ pub fn start(app: &AppHandle) {
                 for pid in next {
                     slot_since.insert(pid, Instant::now());
                 }
+                let neighbours: Vec<(u32, &'static str)> = NEIGHBOURS.lock().unwrap().clone();
                 let states: Vec<(u32, &'static str)> = pids
                     .iter()
                     .map(|pid| {
@@ -673,6 +728,8 @@ pub fn start(app: &AppHandle) {
                             "front"
                         } else if recent.contains(pid) {
                             "previous"
+                        } else if let Some(what) = loaded.contains(pid).then(|| neighbours.iter().find(|(p, _)| p == pid).map(|(_, w)| *w)).flatten() {
+                            what
                         } else if !loaded.contains(pid) && slot_since.contains_key(pid) {
                             "loading"
                         } else if !loaded.contains(pid) {
@@ -999,6 +1056,14 @@ mod tests {
         // is made when a launch starts.
         assert!(p.trim_logins);
         assert!(p.make_room);
+    }
+
+    #[test]
+    fn next_and_behind_wrap_round_the_cycle() {
+        assert_eq!(neighbours_of(1, 0), None);
+        assert_eq!(neighbours_of(2, 0), Some((1, 1)));
+        assert_eq!(neighbours_of(5, 0), Some((1, 4)));
+        assert_eq!(neighbours_of(5, 4), Some((0, 3)));
         assert!(keep_resident("exefile.exe") && keep_resident("dwm.exe") && !keep_resident("discord.exe"));
     }
 }

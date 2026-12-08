@@ -615,6 +615,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             previews::preview_frame,
             previews::preview_gpu,
             previews::preview_alive,
+            previews::preview_hover,
             previews::set_previews_gpu,
             previews::preview_focus,
             previews::open_previews,

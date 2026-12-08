@@ -192,6 +192,20 @@
     if (moved < 5 && !mode.edit) invoke("preview_focus", { name }).catch(() => {});
   });
 
+  // 8 Dec (Tsa): the mouse coming onto a preview wakes its client (full speed for 20 s), so the
+  // click lands on a client already running.
+  let hoverAt = 0;
+  document.addEventListener("mouseenter", () => {
+    if (Date.now() - hoverAt < 2000) return;
+    hoverAt = Date.now();
+    invoke("preview_hover", { name }).catch(() => {});
+  });
+  document.addEventListener("mousemove", () => {
+    if (Date.now() - hoverAt < 10000) return;
+    hoverAt = Date.now();
+    invoke("preview_hover", { name }).catch(() => {});
+  });
+
   // 23 Nov: right-click opens this preview's menu (its own window, beside the mouse).
   document.addEventListener("contextmenu", (e) => {
     e.preventDefault();
