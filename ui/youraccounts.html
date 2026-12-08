@@ -76,6 +76,19 @@
   </div>
 
   <div class="card">
+    <h2>Save file (to carry to another PC)</h2>
+    <p class="note" style="margin-bottom:6px">One .zip in Documents\Devils Rage\Saves with both programs' settings and Your accounts. Load it on the other PC from here. Never in it: anything from the launcher's sign-in.</p>
+    <div class="row">
+      <label><input type="checkbox" id="incEve"> EVE's settings profile folders (windows, overview, keys)</label>
+      <label><input type="checkbox" id="incSpies"> Spy / incognito list</label>
+      <label><input type="checkbox" id="incLogins"> EVE login names</label>
+    </div>
+    <div class="row" style="margin-top:6px"><button class="btn red" id="saveNow">💾 Save everything</button><span class="muted" id="saveWhere"></span></div>
+    <div id="saves"></div>
+    <div class="status" id="saveSay"></div>
+  </div>
+
+  <div class="card">
     <h2>Backups</h2>
     <p class="note" style="margin-bottom:6px">Both programs' settings, saved before big changes. Putting one back keeps a copy of what you have now first; restart Peepshow and the Devils app after.</p>
     <div id="backups"></div>
@@ -162,6 +175,32 @@
       host.append(row);
     });
   }
+
+  async function loadSaves() {
+    $("saveWhere").textContent = await invoke("save_file_folder").catch(() => "");
+    const list = await invoke("save_file_list").catch(() => []);
+    const host = $("saves"); host.innerHTML = "";
+    list.slice(0, 10).forEach(f => {
+      const row = el("div", "sugg");
+      row.append(el("span", null, f.name), el("span", "muted", `${f.mb} MB · ${when(f.at)}`));
+      const b = el("button", "btn small", "Load…");
+      b.addEventListener("click", async () => {
+        if (!confirm(`Load “${f.name}”? This PC's settings are replaced by the ones in it (what's here now is backed up first). EVE's folders only go in with every EVE client and the launcher closed.`)) return;
+        $("saveSay").textContent = "Loading…";
+        try { $("saveSay").textContent = await invoke("save_file_load", { name: f.name }); } catch (e) { $("saveSay").textContent = String(e); }
+      });
+      row.append(b); host.append(row);
+    });
+  }
+  $("saveNow").addEventListener("click", async () => {
+    $("saveSay").textContent = "Saving…";
+    try {
+      const p = await invoke("save_file_make", { include: { eve: $("incEve").checked, spies: $("incSpies").checked, logins: $("incLogins").checked } });
+      $("saveSay").textContent = "Saved " + p;
+    } catch (e) { $("saveSay").textContent = String(e); }
+    loadSaves();
+  });
+  loadSaves();
 
   $("scan").addEventListener("click", async () => {
     $("scanSay").textContent = "Looking…";
