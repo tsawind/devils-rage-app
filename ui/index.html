@@ -108,7 +108,7 @@
         <path d="M7 7l3.4 4.4M16.2 6.4l-2.6 4.9M10.6 14.7L7.5 17.4M13.9 14.2l3.3 2.6"/></svg>
       <b>Mapper</b><span>Chain, scanning, pings</span>
     </button>
-    <button class="site" data-hub="pi">
+    <button class="site" data-site="pi" title="The PI page (its Planet scan tab opens the scanner)">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5.2"/><ellipse cx="12" cy="12" rx="10" ry="3.4" transform="rotate(-20 12 12)"/></svg>
       <b>PI</b><span>What to restart, where; planet scans</span>
     </button>
@@ -141,9 +141,9 @@
         <path d="M5.8 16.5c.6-1.8 1.8-2.7 3.2-2.7s2.6.9 3.2 2.7M14.5 10h3.5M14.5 13.5h3.5"/></svg>
       <b>Your accounts</b><span>Logins, alts, order</span>
     </button>
-    <button class="site" data-hub="groups">
+    <button class="site" id="groupsTile" title="Opens the Launch groups area in Devil's Peepshow">
       <svg viewBox="0 0 24 24"><path d="M12 3c3 2.2 4.5 5.4 4.5 9.2L14 15h-4l-2.5-2.8C7.5 8.4 9 5.2 12 3z"/><circle cx="12" cy="9" r="1.6"/><path d="M10.5 17.5L12 21l1.5-3.5"/></svg>
-      <b>Launch Groups</b><span>Groups, launcher, client tuning and settings</span>
+      <b>Launch Groups</b><span>In Peepshow: groups, the launcher, the wizard, client setups</span>
     </button>
     <button class="site" data-hub="peep">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.2"/><rect x="13" y="4" width="8" height="7" rx="1.2"/><rect x="3" y="13" width="8" height="7" rx="1.2"/><rect x="13" y="13" width="8" height="7" rx="1.2"/></svg>
@@ -157,35 +157,10 @@
 
   <div class="tools">
     <h2>EVE clients</h2>
-    <button class="tool" data-tool="pioverview" data-sec="pi">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5.2"/><ellipse cx="12" cy="12" rx="10" ry="3.4" transform="rotate(-20 12 12)"/></svg>
-      <div><b>PI overview</b><span>Every colony in SeAT: what to restart, where, and the corp's resource maps</span></div>
-    </button>
-    <button class="tool" data-tool="piscan" data-sec="pi">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 2.6 3 14.4 0 17M12 3.5c-3 2.6-3 14.4 0 17"/></svg>
-      <div><b>PI planet scan<em>BETA</em></b><span>Spin a planet in EVE; the app maps its resources for the corp, locked on by the stars behind it</span></div>
-    </button>
-    <button class="tool" data-tool="piscanold" data-sec="pi">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 2.6 3 14.4 0 17"/></svg>
-      <div><b>PI planet scan (old)</b><span>The previous scanner, kept as a backup for now</span></div>
-    </button>
-    <button class="tool" data-tool="newgroup" data-sec="groups">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v9M7.5 12h9"/></svg>
-      <div><b>New launch group<em>NEW</em></b><span>Pick characters, preset and keys: one page, its own profile</span></div>
-    </button>
-    <button class="tool" data-tool="launch" data-sec="groups">
-      <svg viewBox="0 0 24 24"><path d="M12 3c3 2.2 4.5 5.4 4.5 9.2L14 15h-4l-2.5-2.8C7.5 8.4 9 5.2 12 3z"/><circle cx="12" cy="9" r="1.6"/>
-        <path d="M8.2 13.5L5 16.5l3 .5M15.8 13.5l3.2 3-3 .5M10.5 17.5L12 21l1.5-3.5"/></svg>
-      <div><b>Launch groups</b><span>Groups of clients; open the launcher for one</span></div>
-    </button>
     <button class="tool" data-tool="multibox" data-sec="peep">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.2"/><rect x="13" y="4" width="8" height="7" rx="1.2"/>
         <rect x="3" y="13" width="8" height="7" rx="1.2"/><rect x="13" y="13" width="8" height="7" rx="1.2"/></svg>
       <div><b>Multibox previews</b><span>Live thumbnails of every client, click to switch</span></div>
-    </button>
-    <button class="tool" data-tool="settings" data-sec="groups">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>
-      <div><b>Client setups</b><span>Copy settings between clients, presets, compare setups, backups</span></div>
     </button>
   </div>
   <div class="pcards">
@@ -351,8 +326,13 @@
     if (btn.dataset.hub === "peep" && document.body.classList.contains("peepshow")) { psOpen(null); return; }
     showHub(document.body.dataset.hub === btn.dataset.hub ? null : btn.dataset.hub);
   }));
+  // 7 Dec (Tsa): the Launch Groups tile opens its area in Devil's Peepshow (this app's own copy
+  // of the page when Peepshow isn't there).
+  document.getElementById("groupsTile").addEventListener("click", () => {
+    invoke("open_peepshow", { page: "launch.html" }).catch(() => { location.href = "launch.html"; });
+  });
   document.querySelectorAll("button.site[data-page]").forEach(btn => btn.addEventListener("click", () => { location.href = btn.dataset.page; }));
-  if (["#groups", "#peep", "#pi"].includes(location.hash)) showHub(location.hash.slice(1));
+  if (location.hash === "#peep") showHub("peep");
   document.querySelectorAll("button.site[data-site]").forEach(btn => {
     btn.addEventListener("click", () => {
       invoke("open_site", { site: btn.dataset.site, remember: false }).catch(err => alert(err));
@@ -367,12 +347,6 @@
   document.querySelectorAll("button.tool").forEach(btn => {
     btn.addEventListener("click", async () => {
       // 6 Dec (Tsa): Launch groups run in Devil's Peepshow; the app opens it there.
-      if (btn.dataset.tool === "launch") { invoke("open_peepshow", { page: "launch.html" }).catch(() => { location.href = "launch.html"; }); return; }
-      if (btn.dataset.tool === "settings") { location.href = "profiles.html"; return; }
-      if (btn.dataset.tool === "newgroup") { location.href = "newgroup.html"; return; }
-      if (btn.dataset.tool === "piscan") { location.href = "piscan.html"; return; }
-      if (btn.dataset.tool === "piscanold") { location.href = "piscan-old.html"; return; }
-      if (btn.dataset.tool === "pioverview") { invoke("open_site", { site: "pi", remember: false }).catch((err) => alert(err)); return; }
       if (btn.dataset.tool === "multibox") {
         soon.textContent = "Opening a preview for each EVE client…";
         try {

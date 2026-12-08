@@ -75,7 +75,7 @@
 </header>
 <script src="setuptabs.js"></script>
 <main>
-  <div class="card">Setting up a new group of clients? Use <span class="link" id="toNew" style="color: var(--red-hi); cursor: pointer; text-decoration: underline">New launch group</span>: it does everything on one page, in a profile folder of its own. This page tunes sound and graphics on profiles you already have.</div>
+  <div class="card">Setting up a new group of clients? Use <span class="link" id="toNew" style="color: var(--red-hi); cursor: pointer; text-decoration: underline">Launch Group Wizard</span>: it does everything on one page, in a profile folder of its own. This page tunes sound and graphics on profiles you already have.</div>
 
   <div class="warn" id="openWarn" hidden></div>
   <div class="warn" id="noRoot" hidden></div>
@@ -83,7 +83,7 @@
   <h2>1 · Pick a preset (or start from one and adjust)</h2>
   <div class="presets" id="presets"></div>
   <div class="h2row"><h2>2 · Adjust the levers</h2>
-    <button class="btn small" id="remember" title="Keep the ticked settings below as “★ My settings”, here and in New launch group">Remember my settings</button>
+    <button class="btn small" id="remember" title="Keep the ticked settings below as “★ My settings”, here and in the Launch Group Wizard">Remember my settings</button>
     <span class="muted" id="rememberNote" style="font-size: 12px"></span></div>
   <p class="note">Every EVE setting, in the same order as EVE's own Settings window (click a section to open it). Ticked rows are written; unticked rows stay as each client has them. Rows marked <b>by hand</b> EVE keeps in its own per-account files, which the app doesn't touch: set them once in EVE for each account. “Now” is the first picked profile's current value.</p>
   <div class="card" style="padding: 4px 6px">
@@ -271,7 +271,7 @@
     const mine = { id: "mine", name: "★ My settings", mine: true, base: handTier, why: "Remembered " + new Date(saved.at).toLocaleString() + ".", values, prefs };
     const i = PRESETS.findIndex(p => p.id === "mine"); if (i >= 0) PRESETS[i] = mine; else PRESETS.push(mine);
     preset = "mine";
-    $("rememberNote").textContent = "Saved as “★ My settings” (also offered in New launch group).";
+    $("rememberNote").textContent = "Saved as “★ My settings” (also offered in the Launch Group Wizard).";
     render();
   });
 

@@ -701,14 +701,6 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             groupsetup::account_login_names,
             groupsetup::group_setup_update,
             piscan::piscan_planets,
-            piscan::piscan_cells,
-            piscan::piscan_save,
-            piscan::piscan_record_start,
-            piscan::piscan_record_stop,
-            piscan::piscan_recording,
-            piscan::piscan_record_note,
-            piscan::piscan_frame,
-            piscan::piscan_delete,
             planetscan::planetscan_start,
             planetscan::planetscan_stop,
             planetscan::planetscan_poll,
@@ -1107,6 +1099,9 @@ fn new_window_handler(
                     }
                 }
                 "/clipboard" | "/attention" => log::warn!("ignored {} from a non-mapper window ({me})", url.path()),
+                // 7 Dec (Tsa: "move that PI planet scan into the PI menu"): the PI page's Planet scan
+                // tab opens the app's scanner.
+                "/planet-scan" if from_seat(&app, &me) => go(&app, app_url("piscan.html")),
                 // Patch 50: "Connect to my EVE PC" on the PI screen (a SeAT page).
                 "/parsec" if from_seat(&app, &me) => parsec::connect(&app),
                 // Patch 74: Your accounts (a SeAT page) asks what's on this PC, or hides / shares a

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>New launch group</title>
+<title>Launch Group Wizard</title>
 <style>
   :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92;
           --red:#a8181f; --red-hi:#d6242c; --ok:#adff2f; --warn:#f0c040; }
@@ -92,7 +92,7 @@
 <body>
 <header>
   <span class="logo">DR</span>
-  <h1>New launch group</h1>
+  <h1>Launch Group Wizard</h1>
   <span class="grow"></span>
   <button class="back" id="home">← Home</button>
 </header>
@@ -106,10 +106,15 @@
     <p class="lead">Every launch group gets a <b>client profile folder of its own</b>, built from a copy of your settings, so the profiles you already have stay exactly as they are. You go through it one step at a time.</p>
     <div class="kinds">
       <button class="kind" id="kindDaily"><b>📅 Daily login</b><span>Every account, sitting at the login screen. Daily-login sound &amp; graphics (all off), and every client in one spot at EVE's smallest window (1024×768).</span></button>
+      <button class="kind" id="kindPi"><b>🪐 PI alts</b><span>A PI group's alts on one shared profile: Alts graphics, identical clients (everyone gets the template character's windows and overview), one window spot.</span></button>
+      <button class="kind" id="kindStack"><b>🛰 Alt stack</b><span>A PvP stack's alts on one shared profile, cycled with the pedal: Alts graphics, identical clients, one window spot.</span></button>
+      <button class="kind" id="kindMain"><b>⭐ Main / commander</b><span>One character on a profile of its own: better graphics, keeps its own windows and layout.</span></button>
+      <button class="kind" id="kindScan"><b>🔭 Scanner</b><span>A planet or probe scanner: Shader Low and Texture Medium (the planet scan's picture holds still), its own layout.</span></button>
       <button class="kind" id="kindBlank"><b>＋ Blank</b><span>Pick the characters or login screens, settings and window yourself.</span></button>
     </div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Copying chosen parts of a template character (windows, chat, overview, keys) onto the alts, with save points and drift checks, comes with the settings-file writer.</p>
     <div id="madeCard" hidden style="margin-top: 14px">
-      <h3 style="margin: 0 0 6px; font-size: 14px">Groups made here</h3>
+      <h3 style="margin: 0 0 6px; font-size: 14px">Your launch groups</h3>
       <div id="made"></div>
     </div>
   </section>
@@ -456,14 +461,24 @@
     return b;
   }
 
+  // 7 Dec (Tsa: "have all of the groups listed"): every launch group in Your accounts, plus any
+  // profile made here whose group is gone. Made here: steps, Edit, Delete. Others: give it a
+  // client profile of its own (the wizard starts with its name and characters).
   async function loadMade() {
     const made = await invoke("group_setups").catch(() => []);
-    $("madeCard").hidden = !made.length;
+    const lg = await invoke("seat_launch_groups").catch(() => ({ groups: [] }));
+    const groups = (lg.groups || []).slice().sort((a, b) => (a.group.kind === "own" ? 0 : 1) - (b.group.kind === "own" ? 0 : 1));
     const host = $("made"); host.innerHTML = "";
-    made.forEach(m => {
+    const madeOf = (g) => made.find(m => (m.groupId && m.groupId === g.id) || m.name.toLowerCase() === g.name.toLowerCase());
+    const rowFor = (title, kind, line) => {
       const row = el("div", "made");
-      const who = [m.characters.length && !(m.logins || []).length ? `${m.characters.length} characters` : "", (m.logins || []).length ? `${m.logins.length} login screens` : ""].filter(Boolean).join(" · ");
-      row.append(el("b", null, m.name), el("span", "muted", `client profile “${m.profile}”${who ? " · " + who : ""}`), el("span", "grow"));
+      row.append(el("b", null, title));
+      if (kind) row.append(el("span", "muted", kind));
+      row.append(el("span", "muted", line), el("span", "grow"));
+      host.append(row);
+      return row;
+    };
+    const madeButtons = (row, m) => {
       // 28 Nov: the launcher steps again, with the table of who goes where.
       const steps = el("button", "btn small", "Launcher steps");
       steps.addEventListener("click", () => {
@@ -476,19 +491,45 @@
         rows.sort((x, y) => natural(x.account, y.account));
         showResult({ profile: m.profile, accounts: rows, window: false }, m.name);
       });
-      row.append(steps);
       const edit = el("button", "btn small", "Edit");
       edit.addEventListener("click", () => startEdit(m));
-      row.append(edit);
       const del = el("button", "btn small", "Delete");
       del.addEventListener("click", async () => {
         if (!confirm(`Delete “${m.name}”? It leaves Your accounts, and its profile folder is moved aside (not deleted). Your other profiles aren't touched.`)) return;
         try { status(await invoke("group_setup_delete", { profile: m.profile }), "ok"); } catch (e) { status(String(e), "bad"); }
         loadMade();
       });
-      row.append(del);
-      host.append(row);
+      row.append(steps, edit, del);
+    };
+    const used = new Set();
+    groups.forEach(({ group: g, prefs }) => {
+      const m = madeOf(g);
+      const kind = g.kind === "own" ? "yours" : g.kind === "corp-slot" ? "corp slot" : "corp group";
+      const who = [g.members.length ? `${g.members.length} characters` : "", (g.logins || []).length ? `${g.logins.length} login screens` : ""].filter(Boolean).join(" · ");
+      if (m) {
+        used.add(m.profile);
+        madeButtons(rowFor(g.name, kind, `client profile “${m.profile}” (made here)${who ? " · " + who : ""}`), m);
+        return;
+      }
+      const prof = prefs && prefs.launcher_profile ? `client profile “${prefs.launcher_profile}”` : "each account's own profile";
+      const row = rowFor(g.name, kind, `${prof}${who ? " · " + who : ""}`);
+      const give = el("button", "btn small", "Give it its own profile…");
+      give.title = "Start the wizard with this group's name and characters: it gets a client profile folder of its own (your other profiles stay as they are)";
+      give.addEventListener("click", () => {
+        reset();
+        $("name").value = g.name;
+        (g.logins || []).forEach(l => { pick[l.account] = "login"; });
+        g.members.forEach(mem => { const a = accounts.find(x => x.characters.some(c => c.id === mem.character_id)); if (a && pick[a.nickname] !== "login") pick[a.nickname] = mem.character_id; });
+        status(`Giving “${g.name}” a client profile of its own: check who's in it, then the settings.`);
+        reached = 1; go(1);
+      });
+      row.append(give);
     });
+    made.filter(m => !used.has(m.profile)).forEach(m => {
+      const who = [m.characters.length && !(m.logins || []).length ? `${m.characters.length} characters` : "", (m.logins || []).length ? `${m.logins.length} login screens` : ""].filter(Boolean).join(" · ");
+      madeButtons(rowFor(m.name, "not in Your accounts", `client profile “${m.profile}”${who ? " · " + who : ""}`), m);
+    });
+    $("madeCard").hidden = !host.children.length;
   }
 
   // 28 Nov: click a name to copy it (to paste into the launcher).
@@ -605,6 +646,22 @@
     reached = 1; go(1);
   });
   $("kindBlank").addEventListener("click", () => { reset(); reached = 1; go(1); });
+  // 7 Dec (Tsa: "we need to do the other templates beyond Daily login and Blank"): starting points
+  // from `claude/commander-alt-layouts.md` (alts on a shared profile, mains / commanders and
+  // scanners on their own). Everything can still be changed on the way through.
+  const startKind = ({ name, preset, chars, window }) => {
+    reset();
+    $("name").value = name || "";
+    if (PRESETS.some(p => p.id === preset)) { $("preset").value = preset; usePreset(preset); }
+    const radio = document.querySelector(`input[name=chars][value=${chars}]`);
+    if (radio) radio.checked = true;
+    if (window) win = { on: true, fixed: false, w: window[0], h: window[1], left: 0, top: 0 };
+    reached = 1; go(1);
+  };
+  $("kindPi").addEventListener("click", () => startKind({ name: "PI ", preset: "alt", chars: "baseline", window: [1918, 1024] }));
+  $("kindStack").addEventListener("click", () => startKind({ name: "", preset: "alt", chars: "baseline", window: [1918, 1024] }));
+  $("kindMain").addEventListener("click", () => startKind({ name: "", preset: "main", chars: "own" }));
+  $("kindScan").addEventListener("click", () => startKind({ name: "Scan", preset: "main", chars: "own" }));
   $("back").addEventListener("click", () => go(step - 1));
   $("next").addEventListener("click", () => { if (!valid(step)) go(step + 1); });
 
@@ -637,7 +694,7 @@
   $("showSpot").addEventListener("click", startPlacing);
   $("hideSpot").addEventListener("click", stopPlacing);
   window.addEventListener("beforeunload", () => { if (placing) invoke("spot_standin_hide").catch(() => {}); });
-  $("home").addEventListener("click", () => { if (placing) stopPlacing(); location.href = "index.html#groups"; });
+  $("home").addEventListener("click", () => { if (placing) stopPlacing(); location.href = "index.html"; });
 
   (async () => {
     PRESETS.forEach(p => $("preset").append(new Option(p.name, p.id)));

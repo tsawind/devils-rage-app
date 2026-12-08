@@ -121,7 +121,7 @@
   <span class="rates" id="rates"></span>
   <span class="rates" id="mapSettings" style="color:#ffb347"></span>
   <span class="grow"></span>
-  <button class="back" id="home">← Home</button>
+  <button class="back" id="home">← PI</button>
 </header>
 <main>
   <div id="left">
@@ -1092,7 +1092,8 @@
   $("client").addEventListener("change", startClient);
   $("systemPick").addEventListener("change", () => openSystem($("systemPick").value));
   $("reload").addEventListener("click", () => { loadClients(); loadPlanets(); });
-  $("home").addEventListener("click", () => { alive = false; invoke("planetscan_stop"); location.href = "index.html#pi"; });
+  // 7 Dec: the scanner lives in the PI page now (its Planet scan tab): back goes there.
+  $("home").addEventListener("click", () => { alive = false; invoke("planetscan_stop"); invoke("open_site", { site: "pi", remember: false }).catch(() => { location.href = "index.html"; }); });
   window.addEventListener("beforeunload", () => invoke("planetscan_stop"));
   $("popOk").addEventListener("click", () => { $("pop").style.display = "none"; });
   $("startRes").addEventListener("click", () => { const n = nextResource(status); if (n) startResource(n, null); });

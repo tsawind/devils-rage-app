@@ -103,6 +103,13 @@
   <button class="back" id="home">← Home</button>
 </header>
 <main>
+  <!-- 7 Dec (Tsa: "move all of those launch groups mini menus over to Peepshow"). -->
+  <div class="toolbar" style="margin-bottom:10px">
+    <button class="btn red" id="wizard" title="Make a launch group with a client profile of its own, or give one of the groups below its own profile">🧙 Launch Group Wizard</button>
+    <button class="btn" id="toSetups" title="Copy settings between clients, compare setups, backups">Client setups</button>
+    <button class="btn" id="toProfiles" title="Profile folders, copies and backups">Client settings</button>
+    <button class="btn" id="toTuning" title="Graphics and sound presets for a profile">Client tuning</button>
+  </div>
   <p class="note"><b>Stacks</b> are your pedal cycles: a colour, pedal keys and a window spot. <b>Launch groups</b> are who you launch
      together, with which settings profile; they live in Your accounts and match the EVE launcher's groups. A group can join
      several stacks; the little squares on each character pick which one it cycles in. A client is in one stack at a time:
@@ -137,7 +144,7 @@
   <div id="stacks"></div>
   <div class="empty" id="stacksEmpty" hidden>No stacks yet. <b>+ New stack</b>, give it pedal keys, then let launch groups join it.</div>
 
-  <h2 class="sec">Launch groups <span class="muted">from Your accounts</span><span class="grow"></span><button class="btn small" id="newGroup">+ New launch group</button></h2>
+  <h2 class="sec">Launch groups <span class="muted">from Your accounts</span><span class="grow"></span><button class="btn small" id="newGroup">🧙 Launch Group Wizard</button></h2>
   <div class="empty" id="seatEmpty" hidden>Open <b>Your accounts</b> once (top bar) and the app picks up your accounts and launch groups.</div>
   <div id="seatGroups"></div>
 
@@ -929,10 +936,17 @@
     await refreshSeat(true);
   });
   document.getElementById("editSeat").addEventListener("click", () => { location.href = (seat.seat || "https://seatdevilsrage.duckdns.org") + "/devilsrage/your-accounts"; });
-  document.getElementById("newGroup").addEventListener("click", () => {
-    if (inPeepshow) { invoke("show_main_page", { page: "newgroup.html" }).catch(() => status("Make new launch groups from the Devils app (Home → New launch group).")); return; }
-    location.href = "newgroup.html";
-  });
+  // 7 Dec: the wizard, Client settings and tuning are the Devils app's pages (they write to Your
+  // accounts); from Peepshow they open in the app's window. Setups is Peepshow's own.
+  const openPage = (page) => {
+    if (!inPeepshow) { location.href = page; return; }
+    invoke("clientbar_open_page", { page }).then(() => status(page === "setups.html" ? "" : "Opened in the Devils app's window.")).catch((e) => status("Couldn't open it: " + e + " (is the Devils app running?)"));
+  };
+  document.getElementById("newGroup").addEventListener("click", () => openPage("newgroup.html"));
+  document.getElementById("wizard").addEventListener("click", () => openPage("newgroup.html"));
+  document.getElementById("toSetups").addEventListener("click", () => openPage("setups.html"));
+  document.getElementById("toProfiles").addEventListener("click", () => openPage("profiles.html"));
+  document.getElementById("toTuning").addEventListener("click", () => openPage("tuning.html"));
   document.getElementById("home").addEventListener("click", () => { location.href = inPeepshow ? "peepshow.html" : "index.html#groups"; });
   document.getElementById("setPath").addEventListener("click", () => { location.href = "settings.html"; });
 
