@@ -33,3 +33,15 @@
   Delete "$SMPROGRAMS\Devils Rage Repair.lnk"
   Delete "$SMPROGRAMS\Devils Rage Client Tools.lnk"
 !macroend
+
+; 8 Dec (Tsa: "we want the default spot to be C:\Devils Rage\"): a fresh install suggests
+; C:\Devils Rage instead of Windows' AppData folder. Runs just before the pages show (after the
+; installer has looked for an install already there, which keeps its own folder: an update never
+; moves). Peepshow goes in its Peepshow folder (POSTINSTALL below).
+!define MUI_CUSTOMFUNCTION_GUIINIT DevilsDefaultDir
+Function DevilsDefaultDir
+  StrCmp $INSTDIR "$LOCALAPPDATA\Devils Rage" 0 devils_dir_done
+  IfFileExists "$INSTDIR\uninstall.exe" devils_dir_done
+  StrCpy $INSTDIR "C:\Devils Rage"
+  devils_dir_done:
+FunctionEnd
