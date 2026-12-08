@@ -19,6 +19,10 @@
   .sub { color: var(--muted); margin: 0 0 28px; }
   /* Patch 122: the second row opens a section below it (Launch groups, Peepshow); Settings and Assets are pages. PI (first row) opens its section too. */
   .hubs { margin-top: 16px; }
+  /* 8 Dec: six things to set up, three to a row. */
+  .sites.hubs { grid-template-columns: repeat(3, 286px); }
+  @media (max-width: 960px) { .sites.hubs { grid-template-columns: repeat(2, 230px); } }
+  .sites.hubs button.site { padding: 18px 16px; }
   button.site.on { border-color: var(--red-hi, #d6242c); }
   body:not([data-hub]) .tools { display: none !important; }
   body:not([data-hub="peep"]) .pcards { display: none !important; }
@@ -29,7 +33,8 @@
   body[data-hub="peep"] .tool:not([data-sec~="peep"]) { display: none; }
   body[data-hub="pi"] .tool:not([data-sec~="pi"]) { display: none; }
   .sites { display: grid; grid-template-columns: repeat(4, 210px); gap: 16px; }
-  .quickLaunch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 0 0 16px; }
+  /* 8 Dec: the row is as wide as the tiles, so the pins wrap inside it and the Launch row stays centred. */
+  .quickLaunch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 0 0 16px; width: 100%; max-width: 980px; }
   .quickLaunch .ql-label { color: #8a8a92; font-size: 13px; }
   .quickLaunch button, .quickLaunch select { font: inherit; font-size: 13px; background: #16161a; color: #e6e6ea; border: 1px solid #2c2c33; border-radius: 8px; padding: 5px 12px; cursor: pointer; }
   .quickLaunch button.red { border-color: #a8181f; background: #1c0d0e; color: #f3c6c6; }
@@ -40,7 +45,7 @@
   .quickLaunch button.red.holding { color: #fff; }
   .quickLaunch select { color-scheme: dark; }
   .quickLaunch .ql-pins[hidden] { display: none; }
-  .quickLaunch .ql-pins { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 980px; margin: 0 auto 4px; }
+  .quickLaunch .ql-pins { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 0 0 4px; }
   .quickLaunch .ql-break { flex-basis: 100%; height: 0; }
   .quickLaunch input { font: inherit; font-size: 13px; background: #16161a; color: #e6e6ea; border: 1px solid #2c2c33; border-radius: 8px; padding: 5px 10px; }
   .quickLaunch .ql-say { color: #8a8a92; font-size: 12px; flex-basis: 100%; text-align: center; min-height: 1.2em; }
@@ -145,7 +150,15 @@
     </button>
     <button class="site" id="groupsTile" title="Opens the Launch groups area in Devil's Peepshow">
       <svg viewBox="0 0 24 24"><path d="M12 3c3 2.2 4.5 5.4 4.5 9.2L14 15h-4l-2.5-2.8C7.5 8.4 9 5.2 12 3z"/><circle cx="12" cy="9" r="1.6"/><path d="M10.5 17.5L12 21l1.5-3.5"/></svg>
-      <b>Launch Groups</b><span>In Peepshow: groups, the launcher, the wizard, client setups</span>
+      <b>Launch Groups</b><span>In Peepshow: groups, the launcher, the wizard</span>
+    </button>
+    <button class="site" data-page="profiles.html" title="Copy one client's settings to the others, profiles, backups, tuning, and Tidy">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="1.6"/><path d="M8 21h8M12 17v4"/><path d="M7 9h4M7 12.5h7"/><circle cx="16.5" cy="9" r="1.3"/></svg>
+      <b>Client setups</b><span>Settings, profiles, tuning, Tidy</span>
+    </button>
+    <button class="site" data-page="recordings.html" title="Where videos, snapshots and scan recordings go, and how full the drive is">
+      <svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10.5l5-3v9l-5-3"/><circle cx="7" cy="10" r="1.2"/></svg>
+      <b>Recordings</b><span>Folder, space, videos and pictures</span>
     </button>
     <button class="site" data-hub="peep">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.2"/><rect x="13" y="4" width="8" height="7" rx="1.2"/><rect x="3" y="13" width="8" height="7" rx="1.2"/><rect x="13" y="13" width="8" height="7" rx="1.2"/></svg>

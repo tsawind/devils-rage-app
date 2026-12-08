@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recordings</title>
+<style>
+  :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92;
+          --red:#a8181f; --red-hi:#d6242c; --ok:#adff2f; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+         display: flex; flex-direction: column; user-select: none; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header .logo { border: 2px solid var(--red); border-radius: 8px; padding: 1px 8px; color: var(--red-hi); font-weight: 700; }
+  body.pp header .logo { border-color: #ff40aa; color: #ff40aa; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .grow { flex: 1; }
+  button { font: inherit; cursor: pointer; }
+  .back { background: none; border: 0; color: var(--muted); }
+  .back:hover { color: var(--text); }
+  main { flex: 1; overflow: auto; padding: 18px 20px 40px; max-width: 820px; width: 100%; margin: 0 auto; }
+  h2 { font-size: 15px; margin: 20px 0 8px; }
+  .note { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px 14px; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--line); border-radius: 8px; background: #121216; color: var(--text); padding: 6px 12px; }
+  .btn:hover { border-color: var(--red-hi); }
+  .btn.small { padding: 2px 9px; font-size: 12px; }
+  .path { font-family: Consolas, monospace; font-size: 13px; background: #0d0d10; border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; flex: 1; min-width: 240px; word-break: break-all; }
+  .warn { color: #f0c9a8; border: 1px solid #5a2a14; background: #1c120d; border-radius: 8px; padding: 8px 12px; font-size: 13px; margin: 8px 0 0; }
+  .bar { height: 10px; border-radius: 5px; background: #23232a; overflow: hidden; margin: 8px 0 4px; }
+  .bar i { display: block; height: 100%; background: var(--red-hi); }
+  .bar.ok i { background: #3d8b5a; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 6px 4px; border-bottom: 1px solid #1f1f25; font-size: 13px; }
+  td.n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+  td b { font-weight: 600; }
+  .status { min-height: 1.4em; color: var(--muted); font-size: 13px; margin-top: 8px; }
+  .status.bad { color: #f08a8a; }
+  .status.ok { color: var(--ok); }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo" id="logo">DR</span>
+  <h1>Recordings</h1>
+  <span class="grow"></span>
+  <button class="back" id="home">← Home</button>
+</header>
+<main>
+  <p class="note">Videos from the client bars' 📹, snapshots, and PI scan recordings, in one folder with a Videos, Pictures and Scans folder
+     inside. Both programs use the same one. A second drive (D:, say) keeps them off Windows' drive.</p>
+
+  <h2>Where they go</h2>
+  <div class="card">
+    <div class="row"><span class="path" id="root">…</span></div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn" id="change" title="Pick another folder (another drive, say); a Devils Rage folder on it works well">Change folder…</button>
+      <button class="btn" id="reset" hidden title="Back to the default folder (beside the app, or the one picked in the Devils app)">Back to the default</button>
+    </div>
+    <div class="warn" id="problem" hidden></div>
+  </div>
+
+  <h2>Space</h2>
+  <div class="card">
+    <div id="drive" class="note" style="margin:0">…</div>
+    <div class="bar" id="bar"><i id="fill" style="width:0"></i></div>
+    <table id="kinds"></table>
+    <div class="row" style="margin-top:10px">
+      <button class="btn" id="tidy" title="Everything in EVE's settings folder and your recordings: tick what can go">Clear space in Tidy…</button>
+      <button class="btn small" id="again">↻ Look again</button>
+    </div>
+  </div>
+  <div class="status" id="say"></div>
+</main>
+<script>
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+  const $ = (id) => document.getElementById(id);
+  const PP = !!window.__PEEPSHOW__;
+  if (PP) { document.body.classList.add("pp"); $("logo").textContent = "DP"; }
+  const size = (b) => b >= 1e12 ? (b / 1e12).toFixed(2) + " TB" : b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : b >= 1e3 ? Math.round(b / 1e3) + " KB" : b + " B";
+  const say = (t, kind) => { $("say").textContent = t || ""; $("say").className = "status" + (kind ? " " + kind : ""); };
+  const KIND = { Videos: ["videos", "Videos", "Camera recordings (📹 on a client's bar)"], Pictures: ["pictures", "Pictures", "Snapshots"], Scans: ["scans", "Scans", "PI scan recordings"] };
+
+  async function load() {
+    try {
+      const r = await invoke("recordings_space");
+      $("root").textContent = r.root;
+      $("problem").hidden = !r.problem;
+      $("problem").textContent = r.problem || "";
+      const where = await invoke("dev_recordings_folder").catch(() => null);
+      $("reset").hidden = !(where && where.picked);
+      if (r.total) {
+        const used = r.total - r.free, pct = used / r.total * 100;
+        $("drive").textContent = `This drive: ${size(r.free)} free of ${size(r.total)} (${Math.round(100 - pct)}% free).`;
+        $("fill").style.width = pct.toFixed(1) + "%";
+        $("bar").className = "bar" + (pct < 85 ? " ok" : "");
+        if (pct >= 90) $("drive").textContent += " Getting full: clear old recordings, or pick another drive.";
+      } else {
+        $("drive").textContent = "How full the drive is isn't known.";
+      }
+      const t = $("kinds");
+      t.innerHTML = "";
+      const total = r.kinds.reduce((s, k) => s + k.size, 0);
+      for (const k of r.kinds) {
+        const [id, label, what] = KIND[k.kind] || [k.kind.toLowerCase(), k.kind, ""];
+        const tr = document.createElement("tr");
+        const a = document.createElement("td"); a.innerHTML = `<b></b> <span class="note"></span>`; a.querySelector("b").textContent = label; a.querySelector("span").textContent = "· " + what;
+        const s = document.createElement("td"); s.className = "n"; s.textContent = size(k.size);
+        const f = document.createElement("td"); f.className = "n"; f.textContent = k.files + " file" + (k.files === 1 ? "" : "s");
+        const o = document.createElement("td"); o.className = "n";
+        const b = document.createElement("button"); b.className = "btn small"; b.textContent = "Open";
+        b.addEventListener("click", () => invoke("dev_open_kind", { kind: id }).catch(e => say(String(e), "bad")));
+        o.append(b);
+        tr.append(a, s, f, o);
+        t.append(tr);
+      }
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td><b>All recordings</b></td><td class="n"></td><td></td><td></td>`;
+      tr.children[1].textContent = size(total);
+      t.append(tr);
+    } catch (e) { say(String(e), "bad"); }
+  }
+  $("change").addEventListener("click", async () => {
+    try { await invoke("dev_recordings_choose", { reset: false }); say("New recordings go there now. Older ones stay where they were (Tidy can clear them).", "ok"); } catch (e) { say(String(e), "bad"); }
+    load();
+  });
+  $("reset").addEventListener("click", async () => {
+    try { await invoke("dev_recordings_choose", { reset: true }); say("Back to the default folder.", "ok"); } catch (e) { say(String(e), "bad"); }
+    load();
+  });
+  $("tidy").addEventListener("click", () => { location.href = "tidy.html"; });
+  $("again").addEventListener("click", load);
+  $("home").addEventListener("click", () => { location.href = PP ? "peepshow.html" : "index.html"; });
+  load();
+</script>
+</body>
+</html>

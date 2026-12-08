@@ -596,6 +596,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             devrec::dev_recordings_folder,
             devrec::dev_recordings_choose,
             devrec::dev_open_kind,
+            devrec::recordings_space,
             devrec::dev_video_still,
             devrec::dev_video_start,
             devrec::dev_video_stop,

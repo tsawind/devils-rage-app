@@ -28,7 +28,10 @@ static STARTED: AtomicU64 = AtomicU64::new(0);
 const APP_WIDTH: u32 = 1920;
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
@@ -87,9 +90,19 @@ fn writable(dir: &std::path::Path) -> bool {
 /// The default place: the app's own folder; Documents\Devil's Rage when that can't be written
 /// (Program Files); the app's data folder as a last resort.
 fn default_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let beside_app = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
-    let documents = app.path().document_dir().ok().map(|d| d.join("Devil's Rage"));
-    if let Some(dir) = [beside_app, documents].into_iter().flatten().find(|d| writable(d)) {
+    let beside_app = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(PathBuf::from));
+    let documents = app
+        .path()
+        .document_dir()
+        .ok()
+        .map(|d| d.join("Devil's Rage"));
+    if let Some(dir) = [beside_app, documents]
+        .into_iter()
+        .flatten()
+        .find(|d| writable(d))
+    {
         return Ok(dir);
     }
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
@@ -103,14 +116,20 @@ fn default_root(app: &AppHandle) -> Result<PathBuf, String> {
 pub fn root(app: &AppHandle) -> Result<(PathBuf, Option<String>), String> {
     // 28 Nov: Peepshow (the client bars' camera) uses the folder picked in the Devils app too,
     // unless one was picked in Peepshow itself.
-    let own = crate::settings::load(app).recordings_dir.filter(|d| !d.trim().is_empty());
+    let own = crate::settings::load(app)
+        .recordings_dir
+        .filter(|d| !d.trim().is_empty());
     let from_app = || {
         crate::clienttools::on()
             .then(|| crate::shared::app_config_plain("settings.json"))
             .flatten()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("recordings_dir").and_then(|d| d.as_str()).map(str::to_string))
+            .and_then(|v| {
+                v.get("recordings_dir")
+                    .and_then(|d| d.as_str())
+                    .map(str::to_string)
+            })
             .filter(|d| !d.trim().is_empty())
     };
     if let Some(picked) = own.or_else(from_app) {
@@ -118,7 +137,13 @@ pub fn root(app: &AppHandle) -> Result<(PathBuf, Option<String>), String> {
         if picked.is_dir() && writable(&picked) {
             return Ok((picked, None));
         }
-        return Ok((default_root(app)?, Some(format!("{} isn't there or can't be written to: using the default until it's back", picked.display()))));
+        return Ok((
+            default_root(app)?,
+            Some(format!(
+                "{} isn't there or can't be written to: using the default until it's back",
+                picked.display()
+            )),
+        ));
     }
     Ok((default_root(app)?, None))
 }
@@ -190,23 +215,37 @@ pub fn move_old_recordings(app: &AppHandle) {
 #[tauri::command]
 pub fn dev_recordings_folder(app: AppHandle) -> Result<serde_json::Value, String> {
     let (root, problem) = root(&app)?;
-    let picked = crate::settings::load(&app).recordings_dir.filter(|d| !d.trim().is_empty());
-    Ok(serde_json::json!({ "root": root.display().to_string(), "picked": picked, "problem": problem, "default": default_root(&app)?.display().to_string() }))
+    let picked = crate::settings::load(&app)
+        .recordings_dir
+        .filter(|d| !d.trim().is_empty());
+    Ok(
+        serde_json::json!({ "root": root.display().to_string(), "picked": picked, "problem": problem, "default": default_root(&app)?.display().to_string() }),
+    )
 }
 
 /// Pick another folder for Videos, Pictures and Scans (a folder picker), or go back to the
 /// default (`reset`). New files go there; files already saved stay where they are.
 #[tauri::command]
-pub async fn dev_recordings_choose(app: AppHandle, reset: bool) -> Result<serde_json::Value, String> {
+pub async fn dev_recordings_choose(
+    app: AppHandle,
+    reset: bool,
+) -> Result<serde_json::Value, String> {
     let picked = if reset {
         None
     } else {
         use tauri_plugin_dialog::DialogExt;
         let app2 = app.clone();
-        let chosen = tauri::async_runtime::spawn_blocking(move || app2.dialog().file().set_title("Where Videos, Pictures and Scans go").blocking_pick_folder())
-            .await
-            .map_err(|e| e.to_string())?;
-        let Some(chosen) = chosen else { return dev_recordings_folder(app) };
+        let chosen = tauri::async_runtime::spawn_blocking(move || {
+            app2.dialog()
+                .file()
+                .set_title("Where Videos, Pictures and Scans go")
+                .blocking_pick_folder()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(chosen) = chosen else {
+            return dev_recordings_folder(app);
+        };
         let path = chosen.into_path().map_err(|e| e.to_string())?;
         if !writable(&path) {
             return Err(format!("{} can't be written to.", path.display()));
@@ -230,8 +269,50 @@ pub fn dev_open_kind(app: AppHandle, kind: String) -> Result<String, String> {
         _ => Kind::Pictures,
     };
     let dir = kind_dir(&app, kind)?;
-    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())?;
     Ok(dir.display().to_string())
+}
+
+/// 8 Dec (Tsa: the recordings folder "cleaner in the DR settings, and the DP settings"): for the
+/// Recordings page: where they go, what each kind holds, and how full that drive is.
+#[tauri::command]
+pub async fn recordings_space(app: AppHandle) -> Result<serde_json::Value, String> {
+    let (root, problem) = root(&app)?;
+    let kinds: Vec<serde_json::Value> = [Kind::Videos, Kind::Pictures, Kind::Scans]
+        .into_iter()
+        .map(|k| {
+            let dir = root.join(k.name());
+            let (size, files, newest) = crate::tidy::measure(&dir);
+            serde_json::json!({ "kind": k.name(), "path": dir.display().to_string(), "size": size, "files": files, "newest": newest })
+        })
+        .collect();
+    let (free, total) = disk_space(&root).unwrap_or((0, 0));
+    Ok(
+        serde_json::json!({ "root": root.display().to_string(), "problem": problem, "kinds": kinds, "free": free, "total": total }),
+    )
+}
+
+/// (free, total) bytes on the drive a folder is on.
+#[cfg(windows)]
+fn disk_space(dir: &std::path::Path) -> Option<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: a nul-terminated path and three u64s to fill.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0;
+    ok.then_some((avail, total))
+}
+
+#[cfg(not(windows))]
+fn disk_space(_dir: &std::path::Path) -> Option<(u64, u64)> {
+    None
 }
 
 /// Another drive: copy it over, then remove the original (a folder is copied file by file).
@@ -251,7 +332,11 @@ fn copy_then_remove(from: &std::path::Path, to: &std::path::Path) -> bool {
     if copy(from, to).is_err() {
         return false;
     }
-    if from.is_dir() { std::fs::remove_dir_all(from).is_ok() } else { std::fs::remove_file(from).is_ok() }
+    if from.is_dir() {
+        std::fs::remove_dir_all(from).is_ok()
+    } else {
+        std::fs::remove_file(from).is_ok()
+    }
 }
 
 /// The main window's handle (its whole inside: the bar and the page under it).
@@ -280,7 +365,12 @@ fn app_jpeg(app: &AppHandle, quality: u8) -> Option<Vec<u8>> {
     let pic = crate::capture::window_picture(main_handle(app)?, APP_WIDTH).ok()?;
     let mut jpeg = Vec::with_capacity(512 * 1024);
     jpeg_encoder::Encoder::new(&mut jpeg, quality)
-        .encode(&pic.bgra, pic.width as u16, pic.height as u16, jpeg_encoder::ColorType::Bgra)
+        .encode(
+            &pic.bgra,
+            pic.width as u16,
+            pic.height as u16,
+            jpeg_encoder::ColorType::Bgra,
+        )
         .ok()?;
     Some(jpeg)
 }
@@ -289,7 +379,13 @@ fn app_jpeg(app: &AppHandle, quality: u8) -> Option<Vec<u8>> {
 fn page_url(app: &AppHandle) -> String {
     // Looked up on the main thread (mainthread.rs); the recording threads call this every second.
     let _ = app;
-    crate::mainthread::run(|app| crate::shown_view(app).and_then(|v| v.url().ok()).map(|u| u.to_string()).unwrap_or_default()).unwrap_or_default()
+    crate::mainthread::run(|app| {
+        crate::shown_view(app)
+            .and_then(|v| v.url().ok())
+            .map(|u| u.to_string())
+            .unwrap_or_default()
+    })
+    .unwrap_or_default()
 }
 
 /// The planet scan's status as JSON (null when it isn't running).
@@ -303,12 +399,19 @@ fn scan_status(app: &AppHandle) -> serde_json::Value {
 
 /// The snapshot just taken (for 4 s), for the bar.
 pub fn last_snapshot() -> Option<String> {
-    LAST_SNAP.lock().unwrap().as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(4)).map(|(n, _)| n.clone())
+    LAST_SNAP
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(_, t)| t.elapsed() < Duration::from_secs(4))
+        .map(|(n, _)| n.clone())
 }
 
 /// Recording, and for how many seconds (for the bar).
 pub fn recording_secs() -> Option<u64> {
-    RECORDING.load(Ordering::SeqCst).then(|| now_secs().saturating_sub(STARTED.load(Ordering::SeqCst)))
+    RECORDING
+        .load(Ordering::SeqCst)
+        .then(|| now_secs().saturating_sub(STARTED.load(Ordering::SeqCst)))
 }
 
 /// Start or stop recording everything. Returns the folder it records into.
@@ -344,7 +447,10 @@ fn record_loop(app: AppHandle, dir: PathBuf, stamp: u64) {
     let mut out: Option<(std::io::BufWriter<std::fs::File>, Instant)> = None;
     while RECORDING.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(3600) {
         let at = Instant::now();
-        if out.as_ref().is_none_or(|(_, t)| t.elapsed() >= Duration::from_secs(30)) {
+        if out
+            .as_ref()
+            .is_none_or(|(_, t)| t.elapsed() >= Duration::from_secs(30))
+        {
             if let Some((mut w, _)) = out.take() {
                 let _ = w.flush();
             }
@@ -379,7 +485,9 @@ fn record_loop(app: AppHandle, dir: PathBuf, stamp: u64) {
         let _ = w.flush();
     }
     RECORDING.store(false, Ordering::SeqCst);
-    let _ = app.state::<crate::planetscan::Engine>().set_recording(&app, false, 0);
+    let _ = app
+        .state::<crate::planetscan::Engine>()
+        .set_recording(&app, false, 0);
     log::info!("dev recording saved: {n} pictures of the app in {part} files (app-{stamp}-*.bin)");
 }
 
@@ -396,8 +504,17 @@ pub fn snapshot(app: &AppHandle) -> Result<String, String> {
     }
     if let Some(f) = app.state::<crate::planetscan::Engine>().latest_frame() {
         let mut jpeg = Vec::with_capacity(1 << 20);
-        if jpeg_encoder::Encoder::new(&mut jpeg, 92).encode(&f.bgra, f.w as u16, f.h as u16, jpeg_encoder::ColorType::Bgra).is_ok() {
-            std::fs::write(dir.join(format!("snap-{stamp}-eve.jpg")), jpeg).map_err(|e| e.to_string())?;
+        if jpeg_encoder::Encoder::new(&mut jpeg, 92)
+            .encode(
+                &f.bgra,
+                f.w as u16,
+                f.h as u16,
+                jpeg_encoder::ColorType::Bgra,
+            )
+            .is_ok()
+        {
+            std::fs::write(dir.join(format!("snap-{stamp}-eve.jpg")), jpeg)
+                .map_err(|e| e.to_string())?;
             files.push("EVE");
         }
     }
@@ -410,7 +527,11 @@ pub fn snapshot(app: &AppHandle) -> Result<String, String> {
         "scan": scan_status(app),
         "log": crate::commands::read_log(app.clone()),
     });
-    std::fs::write(stem.with_extension("json"), serde_json::to_vec_pretty(&details).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::write(
+        stem.with_extension("json"),
+        serde_json::to_vec_pretty(&details).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     files.push("details");
     log::info!("snapshot snap-{stamp}: {}", files.join(", "));
     *LAST_SNAP.lock().unwrap() = Some((format!("snap-{stamp}"), Instant::now()));
@@ -425,10 +546,23 @@ pub fn snapshot(app: &AppHandle) -> Result<String, String> {
 pub enum Target {
     App,
     /// Monitor's place and size on the desktop (physical pixels).
-    Monitor { name: String, x: i32, y: i32, w: u32, h: u32 },
-    Client { name: String },
+    Monitor {
+        name: String,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+    },
+    Client {
+        name: String,
+    },
     /// Every monitor together (the whole desktop): boxes anywhere on any screen.
-    Desktop { x: i32, y: i32, w: u32, h: u32 },
+    Desktop {
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+    },
 }
 
 /// Everything there is to take a snapshot of, for the picker window.
@@ -439,8 +573,16 @@ pub fn dev_snapshot_targets(app: AppHandle) -> Vec<serde_json::Value> {
         if monitors.len() > 1 {
             let x0 = monitors.iter().map(|m| m.position().x).min().unwrap_or(0);
             let y0 = monitors.iter().map(|m| m.position().y).min().unwrap_or(0);
-            let x1 = monitors.iter().map(|m| m.position().x + m.size().width as i32).max().unwrap_or(0);
-            let y1 = monitors.iter().map(|m| m.position().y + m.size().height as i32).max().unwrap_or(0);
+            let x1 = monitors
+                .iter()
+                .map(|m| m.position().x + m.size().width as i32)
+                .max()
+                .unwrap_or(0);
+            let y1 = monitors
+                .iter()
+                .map(|m| m.position().y + m.size().height as i32)
+                .max()
+                .unwrap_or(0);
             let (w, h) = ((x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
             out.push(json!({ "label": format!("All screens · {w} × {h}"), "target": Target::Desktop { x: x0, y: y0, w, h } }));
         }
@@ -466,17 +608,39 @@ pub async fn dev_snapshot_take(app: AppHandle, target: Target) -> Result<String,
         let dir = folder(&app)?;
         let stamp = now_secs();
         let (pic, what) = match &target {
-            Target::App => (crate::capture::window_picture(main_handle(&app).ok_or("the app window isn't there")?, 8192)?, "app".to_string()),
+            Target::App => (
+                crate::capture::window_picture(
+                    main_handle(&app).ok_or("the app window isn't there")?,
+                    8192,
+                )?,
+                "app".to_string(),
+            ),
             Target::Client { name } => {
-                let handle = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).map(|(_, h)| h).ok_or("that EVE client is closed")?;
-                (crate::capture::window_picture(handle, 8192)?, format!("eve-{}", safe(name)))
+                let handle = crate::clipboard::open_clients()
+                    .into_iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, h)| h)
+                    .ok_or("that EVE client is closed")?;
+                (
+                    crate::capture::window_picture(handle, 8192)?,
+                    format!("eve-{}", safe(name)),
+                )
             }
-            Target::Monitor { name, x, y, w, h } => (screen_picture(*x, *y, *w, *h)?, safe(name).to_lowercase()),
-            Target::Desktop { x, y, w, h } => (screen_picture(*x, *y, *w, *h)?, "screens".to_string()),
+            Target::Monitor { name, x, y, w, h } => {
+                (screen_picture(*x, *y, *w, *h)?, safe(name).to_lowercase())
+            }
+            Target::Desktop { x, y, w, h } => {
+                (screen_picture(*x, *y, *w, *h)?, "screens".to_string())
+            }
         };
         let mut jpeg = Vec::with_capacity(2 << 20);
         jpeg_encoder::Encoder::new(&mut jpeg, 92)
-            .encode(&pic.bgra, pic.width as u16, pic.height as u16, jpeg_encoder::ColorType::Bgra)
+            .encode(
+                &pic.bgra,
+                pic.width as u16,
+                pic.height as u16,
+                jpeg_encoder::ColorType::Bgra,
+            )
             .map_err(|e| e.to_string())?;
         let file = format!("snap-{stamp}-{what}.jpg");
         std::fs::write(dir.join(&file), jpeg).map_err(|e| e.to_string())?;
@@ -491,7 +655,11 @@ pub async fn dev_snapshot_take(app: AppHandle, target: Target) -> Result<String,
             "scan": scan_status(&app),
             "log": crate::commands::read_log(app.clone()),
         });
-        std::fs::write(dir.join(format!("snap-{stamp}-{what}.json")), serde_json::to_vec_pretty(&details).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::write(
+            dir.join(format!("snap-{stamp}-{what}.json")),
+            serde_json::to_vec_pretty(&details).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
         log::info!("snapshot {file}");
         *LAST_SNAP.lock().unwrap() = Some((file.clone(), Instant::now()));
         Ok(file)
@@ -502,16 +670,18 @@ pub async fn dev_snapshot_take(app: AppHandle, target: Target) -> Result<String,
 
 /// A name safe in a file name.
 fn safe(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
-
 
 /// A part of the desktop (a whole monitor) as it's shown now, BGRA.
 #[cfg(windows)]
 fn screen_picture(x: i32, y: i32, w: u32, h: u32) -> Result<crate::capture::Picture, String> {
     use windows_sys::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+        DIB_RGB_COLORS, SRCCOPY,
     };
     let (w, h) = (w as i32, h as i32);
     if w < 16 || h < 16 {
@@ -536,14 +706,26 @@ fn screen_picture(x: i32, y: i32, w: u32, h: u32) -> Result<crate::capture::Pict
             ..std::mem::zeroed()
         };
         let mut bgra = vec![0u8; (w * h * 4) as usize];
-        let rows = GetDIBits(screen, bitmap, 0, h as u32, bgra.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        let rows = GetDIBits(
+            screen,
+            bitmap,
+            0,
+            h as u32,
+            bgra.as_mut_ptr().cast(),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
         DeleteObject(bitmap);
         DeleteDC(dc);
         ReleaseDC(std::ptr::null_mut(), screen);
         if !copied || rows == 0 {
             return Err("couldn't read the screen".into());
         }
-        Ok(crate::capture::Picture { width: w as u32, height: h as u32, bgra })
+        Ok(crate::capture::Picture {
+            width: w as u32,
+            height: h as u32,
+            bgra,
+        })
     }
 }
 
@@ -579,12 +761,21 @@ const VIDEO_PART_BYTES: u64 = 25 << 20;
 /// The source's whole picture now.
 fn grab(app: &AppHandle, target: &Target) -> Result<crate::capture::Picture, String> {
     match target {
-        Target::App => crate::capture::window_picture(main_handle(app).ok_or("the app window isn't there")?, 8192),
+        Target::App => crate::capture::window_picture(
+            main_handle(app).ok_or("the app window isn't there")?,
+            8192,
+        ),
         Target::Client { name } => {
-            let handle = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).map(|(_, h)| h).ok_or("that EVE client is closed")?;
+            let handle = crate::clipboard::open_clients()
+                .into_iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, h)| h)
+                .ok_or("that EVE client is closed")?;
             crate::capture::window_picture(handle, 8192)
         }
-        Target::Monitor { x, y, w, h, .. } | Target::Desktop { x, y, w, h } => screen_picture(*x, *y, *w, *h),
+        Target::Monitor { x, y, w, h, .. } | Target::Desktop { x, y, w, h } => {
+            screen_picture(*x, *y, *w, *h)
+        }
     }
 }
 
@@ -600,9 +791,16 @@ struct Piece {
 /// The boxes (none: all of it) out of a source, at full or half size, and the source's size.
 /// On screens each box is read straight off the screen, so small boxes on three 4K monitors cost
 /// only their own pixels.
-fn pieces(app: &AppHandle, target: &Target, boxes: &[[u32; 4]], half: bool) -> Result<((u32, u32), Vec<Piece>), String> {
+fn pieces(
+    app: &AppHandle,
+    target: &Target,
+    boxes: &[[u32; 4]],
+    half: bool,
+) -> Result<((u32, u32), Vec<Piece>), String> {
     let screen = match target {
-        Target::Monitor { x, y, w, h, .. } | Target::Desktop { x, y, w, h } => Some((*x, *y, *w, *h)),
+        Target::Monitor { x, y, w, h, .. } | Target::Desktop { x, y, w, h } => {
+            Some((*x, *y, *w, *h))
+        }
         _ => None,
     };
     if let (Some((sx, sy, sw, sh)), false) = (screen, boxes.is_empty()) {
@@ -615,17 +813,35 @@ fn pieces(app: &AppHandle, target: &Target, boxes: &[[u32; 4]], half: bool) -> R
             }
             let pic = screen_picture(sx + bx as i32, sy + by as i32, bw, bh)?;
             if let Some((w, h, px)) = cut(&pic, [0, 0, bw, bh], half) {
-                out.push(Piece { k, rect: [bx, by, bw, bh], w, h, px });
+                out.push(Piece {
+                    k,
+                    rect: [bx, by, bw, bh],
+                    w,
+                    h,
+                    px,
+                });
             }
         }
         return Ok(((sw, sh), out));
     }
     let pic = grab(app, target)?;
-    let all = if boxes.is_empty() { vec![[0, 0, pic.width, pic.height]] } else { boxes.to_vec() };
+    let all = if boxes.is_empty() {
+        vec![[0, 0, pic.width, pic.height]]
+    } else {
+        boxes.to_vec()
+    };
     let out = all
         .iter()
         .enumerate()
-        .filter_map(|(k, b)| cut(&pic, *b, half).map(|(w, h, px)| Piece { k, rect: *b, w, h, px }))
+        .filter_map(|(k, b)| {
+            cut(&pic, *b, half).map(|(w, h, px)| Piece {
+                k,
+                rect: *b,
+                w,
+                h,
+                px,
+            })
+        })
         .collect();
     Ok(((pic.width, pic.height), out))
 }
@@ -635,7 +851,9 @@ fn pieces(app: &AppHandle, target: &Target, boxes: &[[u32; 4]], half: bool) -> R
 pub fn dev_open_recordings(app: AppHandle) -> Result<String, String> {
     use tauri_plugin_opener::OpenerExt;
     let dir = root(&app)?.0;
-    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())?;
     Ok(dir.display().to_string())
 }
 
@@ -661,7 +879,10 @@ fn cut(pic: &crate::capture::Picture, b: [u32; 4], half: bool) -> Option<(u32, u
         for x in 0..hw {
             let (sx, sy) = (x0 + x * 2, y0 + y * 2);
             for c in 0..4 {
-                let sum = pic.bgra[at(sx, sy) + c] as u32 + pic.bgra[at(sx + 1, sy) + c] as u32 + pic.bgra[at(sx, sy + 1) + c] as u32 + pic.bgra[at(sx + 1, sy + 1) + c] as u32;
+                let sum = pic.bgra[at(sx, sy) + c] as u32
+                    + pic.bgra[at(sx + 1, sy) + c] as u32
+                    + pic.bgra[at(sx, sy + 1) + c] as u32
+                    + pic.bgra[at(sx + 1, sy + 1) + c] as u32;
                 out[((y * hw + x) * 4) as usize + c] = (sum / 4) as u8;
             }
         }
@@ -725,7 +946,9 @@ pub fn dev_video_status() -> serde_json::Value {
 
 /// Recording a video, for how many seconds (for the bar).
 pub fn video_secs() -> Option<u64> {
-    VIDEO_ON.load(Ordering::SeqCst).then(|| now_secs().saturating_sub(VIDEO_STATS.lock().unwrap().0))
+    VIDEO_ON
+        .load(Ordering::SeqCst)
+        .then(|| now_secs().saturating_sub(VIDEO_STATS.lock().unwrap().0))
 }
 
 /// The video: `vid-<stamp>-NNN.bin`, REC2 like the others: per box per picture a note (ms, which
@@ -741,7 +964,9 @@ fn video_loop(app: AppHandle, dir: PathBuf, stamp: u64, spec: VideoSpec) {
     let mut details_at: Option<Instant> = None;
     while VIDEO_ON.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(3600) {
         let at = Instant::now();
-        if out.as_ref().is_none_or(|(_, t)| t.elapsed() >= Duration::from_secs(VIDEO_PART_SECS) || part_bytes >= VIDEO_PART_BYTES) {
+        if out.as_ref().is_none_or(|(_, t)| {
+            t.elapsed() >= Duration::from_secs(VIDEO_PART_SECS) || part_bytes >= VIDEO_PART_BYTES
+        }) {
             if let Some((mut w, _)) = out.take() {
                 let _ = w.flush();
             }
@@ -768,7 +993,10 @@ fn video_loop(app: AppHandle, dir: PathBuf, stamp: u64, spec: VideoSpec) {
                 }
                 for (n, p) in got.iter().enumerate() {
                     let mut jpeg = Vec::with_capacity(256 * 1024);
-                    if jpeg_encoder::Encoder::new(&mut jpeg, quality).encode(&p.px, p.w as u16, p.h as u16, jpeg_encoder::ColorType::Bgra).is_err() {
+                    if jpeg_encoder::Encoder::new(&mut jpeg, quality)
+                        .encode(&p.px, p.w as u16, p.h as u16, jpeg_encoder::ColorType::Bgra)
+                        .is_err()
+                    {
                         continue;
                     }
                     let mut note = json!({ "ms": started.elapsed().as_millis() as u64, "at": now_secs(), "box": p.k, "rect": p.rect, "w": p.w, "h": p.h, "source": [source.0, source.1] });
@@ -802,7 +1030,10 @@ fn video_loop(app: AppHandle, dir: PathBuf, stamp: u64, spec: VideoSpec) {
     }
     VIDEO_ON.store(false, Ordering::SeqCst);
     let (_, frames, bytes, files) = *VIDEO_STATS.lock().unwrap();
-    log::info!("video saved: vid-{stamp}-*.bin, {frames} pictures, {} MB in {files} files", bytes >> 20);
+    log::info!(
+        "video saved: vid-{stamp}-*.bin, {frames} pictures, {} MB in {files} files",
+        bytes >> 20
+    );
 }
 
 /// Open the capture window (snapshots and video of a source, with boxes).
@@ -812,13 +1043,17 @@ pub fn open_video(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    let built = tauri::WebviewWindowBuilder::new(app, VIDEO_WINDOW, tauri::WebviewUrl::App("video.html".into()))
-        .title("Capture (dev)")
-        .inner_size(760.0, 560.0)
-        .min_inner_size(380.0, 260.0)
-        .resizable(true)
-        .center()
-        .build();
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        VIDEO_WINDOW,
+        tauri::WebviewUrl::App("video.html".into()),
+    )
+    .title("Capture (dev)")
+    .inner_size(760.0, 560.0)
+    .min_inner_size(380.0, 260.0)
+    .resizable(true)
+    .center()
+    .build();
     if let Err(e) = built {
         log::warn!("couldn't open the video recorder: {e}");
     }
@@ -828,7 +1063,11 @@ const VIDEO_WINDOW: &str = "video";
 /// A snapshot of the boxes switched on (none: all of the source), each at full size, with the
 /// details file. Returns the files' common name. For pressing again and again while showing a bug.
 #[tauri::command]
-pub async fn dev_snapshot_boxes(app: AppHandle, target: Target, boxes: Vec<[u32; 4]>) -> Result<String, String> {
+pub async fn dev_snapshot_boxes(
+    app: AppHandle,
+    target: Target,
+    boxes: Vec<[u32; 4]>,
+) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = folder(&app)?;
         // Unique even when pressed several times a second.
@@ -866,7 +1105,10 @@ mod folder_tests {
     #[test]
     fn old_recordings_go_to_the_right_folder() {
         assert_eq!(Kind::of_file("snap-1794941167.jpg"), Some(Kind::Pictures));
-        assert_eq!(Kind::of_file("snap-1794941322184.json"), Some(Kind::Pictures));
+        assert_eq!(
+            Kind::of_file("snap-1794941322184.json"),
+            Some(Kind::Pictures)
+        );
         assert_eq!(Kind::of_file("vid-1794931448-001.bin"), Some(Kind::Videos));
         assert_eq!(Kind::of_file("app-1794926774-001.bin"), Some(Kind::Videos));
         assert_eq!(Kind::of_file("scan2-1794883473-001.bin"), Some(Kind::Scans));

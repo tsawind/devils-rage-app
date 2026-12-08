@@ -85,14 +85,16 @@
   .quick button { background: var(--card); border: 1px solid var(--line); border-radius: 9px; color: var(--text); font: inherit;
                   padding: 8px 14px; cursor: pointer; }
   .quick button:hover { border-color: var(--red-hi); }
+  .quick select { background: var(--card); border: 1px solid var(--line); border-radius: 9px; color: var(--text); font: inherit; padding: 7px 10px; color-scheme: dark; max-width: 16em; }
   .quick input { background: var(--card); border: 1px solid var(--line); border-radius: 9px; color: var(--text); font: inherit; padding: 8px 12px; }
   .ver { color: var(--muted); font-size: 12px; margin: 0 0 14px; }
-  .big { display: grid; grid-template-columns: repeat(2, 300px); gap: 14px; margin: 6px 0 12px; }
+  .big { display: grid; grid-template-columns: repeat(3, 196px); gap: 13px; margin: 6px 0 12px; }
+  @media (max-width: 680px) { .big { grid-template-columns: repeat(2, 196px); } }
   .bigbtn { background: var(--card); border: 1px solid var(--line); border-radius: 12px; color: var(--text); font: inherit; cursor: pointer;
-            padding: 22px 16px; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+            padding: 16px 12px; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
   .bigbtn:hover { border-color: #ff40aa; transform: translateY(-1px); }
-  .bigbtn svg { width: 36px; height: 36px; stroke: #ff40aa; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-  .bigbtn b { font-size: 19px; font-weight: 600; margin-top: 4px; }
+  .bigbtn svg { width: 32px; height: 32px; stroke: #ff40aa; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .bigbtn b { font-size: 17px; font-weight: 600; margin-top: 4px; }
   .bigbtn span { color: var(--muted); font-size: 13px; }
   .power { width: 614px; margin-top: 12px; }
   .power .row { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
@@ -103,6 +105,8 @@
   details.more > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
   details.more > summary:hover { color: var(--text); }
   details.more .pcards { margin-top: 8px; }
+  details.more > .power { margin-top: 6px; }
+  details.more > .quick { justify-content: flex-start; margin: 6px 0; }
 </style>
 </head>
 <body data-hub="peep">
@@ -110,32 +114,33 @@
   <div class="logo">DP</div>
   <h1>Devil's Peepshow</h1>
   <p class="ver" id="ver">Previews, client bars, window spots and hotkeys for your EVE clients. Everything stays on this PC.</p>
-  <!-- 23 Nov: two big setups first, the everyday switches, everything else under More options. -->
+  <!-- 8 Dec (Tsa): six tiles, three to a row; the everyday buttons in one row; the rest folded away. -->
   <div class="big">
     <button class="bigbtn" id="pPlace" title="Step through every preview (open clients and the rest): size, spot, snap and line-up">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="6" rx="1"/><rect x="13" y="4" width="8" height="6" rx="1"/><rect x="3" y="14" width="8" height="6" rx="1"/><rect x="13" y="14" width="8" height="6" rx="1"/></svg>
-      <b>Preview setup</b><span>Every preview, one at a time: size, spot, snap, line up</span></button>
+      <b>Preview setup</b><span>Every preview: size, spot, snap, line up</span></button>
     <button class="bigbtn" id="cwPlaceOne" title="Step through every client (every login and character): Window or Fixed, EVE's size, where it opens; saved into its profile">
       <svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="14" rx="1.5"/><path d="M2.5 7.5h19M8 21h8"/></svg>
-      <b>Client setup</b><span>Each client's window: Window or Fixed, size and spot, saved into its profile</span></button>
+      <b>Client setup</b><span>Each client's window, size and spot</span></button>
+    <button class="bigbtn" id="qGroups" title="Stacks (pedal cycles) and launch groups, and the EVE launcher's groups">
+      <svg viewBox="0 0 24 24"><path d="M12 3c3 2.2 4.5 5.4 4.5 9.2L14 15h-4l-2.5-2.8C7.5 8.4 9 5.2 12 3z"/><circle cx="12" cy="9" r="1.6"/><path d="M10.5 17.5L12 21l1.5-3.5"/></svg>
+      <b>Launch groups</b><span>Groups, stacks, the launcher's groups</span></button>
+    <button class="bigbtn" id="qSetups" title="Where each client opens, its keys and overview, compared; and Tidy, for EVE's settings folder">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="1.6"/><path d="M8 21h8M12 17v4"/><path d="M7 9h4M7 12.5h7"/><circle cx="16.5" cy="9" r="1.3"/></svg>
+      <b>Setups</b><span>Every client compared, and Tidy</span></button>
+    <button class="bigbtn" id="powerTile" title="Clients you're not looking at use less of the PC: CPU threads, memory, launching in turns">
+      <svg viewBox="0 0 24 24"><path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/></svg>
+      <b>Client power</b><span id="powerTileSub">Parked clients use less of the PC</span></button>
+    <button class="bigbtn" id="recTile" title="Where videos, snapshots and scan recordings go, and how full the drive is">
+      <svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10.5l5-3v9l-5-3"/><circle cx="7" cy="10" r="1.2"/></svg>
+      <b>Recordings</b><span>Folder, space, videos and pictures</span></button>
   </div>
   <div class="quick">
     <button id="qOpen" title="A live preview for each EVE client: click one to bring it to the front">Open previews</button>
     <button id="pClose" title="Close every preview (they open again with the next client, or Open previews)">Close previews</button>
     <button id="qLaunch" title="Start this launch group in the EVE launcher (it must be open and signed in): Peepshow picks the group in the launcher's &quot;Pick a launch group&quot; box and presses its LAUNCH button. Right-click to choose another group.">Launch DailyLogin</button>
     <button id="qCloseAll" title="Close every EVE client, as the taskbar's &quot;Close all windows&quot; would (EVE may ask each one to confirm)">Close all clients</button>
-    <button id="qSetups" title="Where each client opens, its keys and overview, compared (look only)">Setups overview</button>
-    <button id="qGroups" title="Stacks (pedal cycles) and launch groups, and the EVE launcher's groups">Launch groups &amp; stacks</button>
     <button id="qApp" title="The corp's Devils Rage app (mapper, SeAT, cameras)" hidden>Devils Rage app</button>
-  </div>
-  <div class="quick" id="launcherRow">
-    <input id="lAccount" placeholder="Account, e.g. Tsawind2" title="An account's name as the EVE launcher lists it" style="width:13em">
-    <input id="lChar" placeholder="Character (for Quick launch)" title="A character on that account, as the launcher names it" style="width:14em">
-    <button id="lQuick" title="Open that account in the launcher and press and hold on this character's portrait (the launcher's Quick launch): it logs straight into the character">Play character</button>
-    <button id="lPlay" title="Click this account in the EVE launcher and press PLAY NOW (it starts with that account's own client profile)">Play account</button>
-    <button id="lRecord" title="Write every control on the launcher's current screen to Peepshow's log, so Claude can learn it (nothing is pressed)">Record the launcher's controls</button>
-    <button id="lSurvey" title="Click through every account in the launcher and each of its tabs (EVE Online, PLEX, Clone State, Account Settings and its Launch Settings; Manage Launch Groups once at the end) and save what they say, so Claude can read profiles, Omega dates and PLEX. Only rows and tabs are selected; nothing is changed. About 2 minutes for 33 accounts.">Read every account</button>
-    <button id="lLearn" title="For the launch group editor: Peepshow opens the launcher's Manage screen, opens one group's Character list (picks nothing) and writes what it sees to its log, then closes it again.">Learn the launch group lists</button>
   </div>
   <div class="pcard switches">
     <label title="Open the previews by themselves when EVE clients start"><input type="checkbox" id="pAuto"> Open previews by themselves</label>
@@ -144,8 +149,9 @@
     <label title="A client goes back to its spot when it starts or logs in"><input type="checkbox" id="cwAuto"> Put clients back on their spots</label>
     <label title="Start Peepshow (in the tray, no window) when Windows starts"><input type="checkbox" id="psAuto"> Start Peepshow with Windows</label>
   </div>
+  <details class="more" id="powerBox"><summary>Client power: clients you're not looking at</summary>
   <!-- 28 Nov: clients you're not looking at use less of the PC. -->
-  <div class="pcard power">
+    <div class="pcard power">
     <div class="row"><b>Clients you're not looking at</b>
       <select id="cpLevel">
         <option value="off">Full speed (off)</option>
@@ -167,6 +173,20 @@
     <div class="acts"><button id="cpTune" title="Check the Windows settings that matter with many clients (memory and page file, window shadows, Game Bar recording, overlays…) and fix the safe ones">Tune this PC…</button> <button id="cpKeys" title="A key for each client (Stream Deck, pedal, F13–F24): one press brings that client to the front. And a test that times each switch.">Fast switching: a key per client…</button> <button id="cpLab" title="Try other ways of slowing parked clients live, see each client's CPU, memory and frames a second, and note how the sound was">Test settings: CPU, memory, fps and sound…</button></div>
     <div class="note">The client in front, the one before it (for the pedal's back-and-forth), the next and behind in the cycle you're pressing through, a client whose preview the mouse is on, and clients still loading run at full speed (loading ones at raised priority, while parked ones step aside to one thread). The others share a few of the CPU's threads, at low priority and in Windows' efficiency mode: their sound stays clean (a hard CPU cap made it stutter) and they use far less of the PC. Turn off NVIDIA's “Background Application Max Frame Rate” for EVE so the two don't fight. Nothing inside EVE is changed.</div>
   </div>
+  </details>
+  <details class="more" id="toolsBox"><summary>One account or character, and launcher tools</summary>
+  <div class="quick" id="launcherRow">
+    <select id="lAccount" title="An account as the EVE launcher lists it"><option value="">Account…</option></select>
+    <select id="lChar" title="A character on that account (for Play character)"><option value="">Character…</option></select>
+    <button id="lQuick" title="Open that account in the launcher and press and hold on this character's portrait (the launcher's Quick launch): it logs straight into the character">Play character</button>
+    <button id="lPlay" title="Click this account in the EVE launcher and press PLAY NOW (it starts with that account's own client profile)">Play account</button>
+  </div>
+  <div class="quick">
+    <button id="lRecord" title="Write every control on the launcher's current screen to Peepshow's log, so Claude can learn it (nothing is pressed)">Record the launcher's controls</button>
+    <button id="lSurvey" title="Click through every account in the launcher and each of its tabs (EVE Online, PLEX, Clone State, Account Settings and its Launch Settings; Manage Launch Groups once at the end) and save what they say, so Claude can read profiles, Omega dates and PLEX. Only rows and tabs are selected; nothing is changed. About 2 minutes for 33 accounts.">Read every account</button>
+    <button id="lLearn" title="For the launch group editor: Peepshow opens the launcher's Manage screen, opens one group's Character list (picks nothing) and writes what it sees to its log, then closes it again.">Learn the launch group lists</button>
+  </div>
+  </details>
   <details class="more"><summary>More options</summary>
   <div class="pcards">
     <div class="pcard">
@@ -235,13 +255,14 @@
   const cpTarget = document.getElementById("cpTarget"), cpTargetBox = document.getElementById("cpTargetBox");
   let cpCustom = null;
   const cpAwake = document.getElementById("cpAwake"), cpVisible = document.getElementById("cpVisible"), cpLaunch = document.getElementById("cpLaunch"), cpMin = document.getElementById("cpMin");
-  invoke("client_power_get").then(p => { cpCustom = p.custom || null; document.getElementById("cpCustom").hidden = !cpCustom; cpLevel.value = p.level; cpTarget.value = p.target_fps || 10; cpTargetBox.hidden = p.level !== "target"; cpTrim.checked = !!p.trim; cpTrimLogins.checked = p.trim_logins !== false; cpMakeRoom.checked = p.make_room !== false; cpAwake.checked = p.awake !== false; cpVisible.checked = p.visible !== false; cpLaunch.checked = p.launching !== false; cpMin.checked = false; }).catch(() => {});
+  invoke("client_power_get").then(p => { cpCustom = p.custom || null; document.getElementById("cpCustom").hidden = !cpCustom; cpLevel.value = p.level; cpTarget.value = p.target_fps || 10; cpTargetBox.hidden = p.level !== "target"; cpTrim.checked = !!p.trim; cpTrimLogins.checked = p.trim_logins !== false; cpMakeRoom.checked = p.make_room !== false; cpAwake.checked = p.awake !== false; cpVisible.checked = p.visible !== false; cpLaunch.checked = p.launching !== false; cpMin.checked = false; powerSub(); }).catch(() => {});
+  const powerSub = () => { const o = cpLevel.selectedOptions[0]; document.getElementById("powerTileSub").textContent = o ? "Now: " + o.textContent.split(":")[0].replace(" (off)", "") : ""; };
   const cpSave = () => invoke("client_power_set", { power: { level: cpLevel.value, target_fps: Math.max(1, Math.min(60, parseInt(cpTarget.value, 10) || 10)), trim: cpTrim.checked, trim_logins: cpTrimLogins.checked, make_room: cpMakeRoom.checked, custom: cpCustom, awake: cpAwake.checked, visible: cpVisible.checked, launching: cpLaunch.checked, minimize: false } }).catch(e => { soon.textContent = String(e); });
   cpAwake.addEventListener("change", cpSave);
   cpVisible.addEventListener("change", cpSave);
   cpLaunch.addEventListener("change", cpSave);
   cpMin.addEventListener("change", cpSave);
-  cpLevel.addEventListener("change", () => { cpTargetBox.hidden = cpLevel.value !== "target"; cpSave(); });
+  cpLevel.addEventListener("change", () => { cpTargetBox.hidden = cpLevel.value !== "target"; cpSave(); powerSub(); });
   cpTarget.addEventListener("change", cpSave);
   cpTrim.addEventListener("change", cpSave);
   cpTrimLogins.addEventListener("change", cpSave);
@@ -414,16 +435,42 @@
     soon.textContent = said.join(" ");
     qLaunch.disabled = false;
   });
+  // 8 Dec: Client power and Recordings tiles.
+  const powerBox = document.getElementById("powerBox");
+  document.getElementById("powerTile").addEventListener("click", () => {
+    powerBox.open = true;
+    powerBox.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  document.getElementById("recTile").addEventListener("click", () => { location.href = "recordings.html"; });
+  // 8 Dec: account and character picked from the launcher's own list (Read every account), not typed.
   const lAccount = document.getElementById("lAccount");
-  try { lAccount.value = localStorage.getItem("playAccount") || ""; } catch (e) {}
+  const lChar = document.getElementById("lChar");
+  let board = { accounts: [] };
+  const fillChars = (keep) => {
+    lChar.innerHTML = "";
+    const first = document.createElement("option"); first.value = ""; first.textContent = "Character…"; lChar.append(first);
+    const a = board.accounts.find(x => x.login === lAccount.value);
+    for (const c of (a ? a.characters : [])) { const o = document.createElement("option"); o.value = c; o.textContent = c; lChar.append(o); }
+    if (keep && [...lChar.options].some(o => o.value === keep)) lChar.value = keep;
+  };
+  invoke("launcher_board").then(b => {
+    board = b || { accounts: [] };
+    for (const a of board.accounts) { const o = document.createElement("option"); o.value = a.login; o.textContent = a.login + (a.profile ? " · " + a.profile : ""); lAccount.append(o); }
+    if (!board.accounts.length) lAccount.options[0].textContent = "No accounts yet (Read every account)";
+    let saved = "", savedChar = "";
+    try { saved = localStorage.getItem("playAccount") || ""; savedChar = localStorage.getItem("playChar") || ""; } catch (e) {}
+    if ([...lAccount.options].some(o => o.value === saved)) lAccount.value = saved;
+    fillChars(savedChar);
+  }).catch(() => {});
+  lAccount.addEventListener("change", () => fillChars(""));
   document.getElementById("lPlay").addEventListener("click", async () => {
+    if (!lAccount.value) { soon.textContent = "Pick an account first."; return; }
     try { localStorage.setItem("playAccount", lAccount.value.trim()); } catch (e) {}
     soon.textContent = "Starting " + lAccount.value.trim() + " in the launcher…";
     try { soon.textContent = await invoke("launch_account", { account: lAccount.value }); } catch (e) { soon.textContent = String(e); }
   });
-  const lChar = document.getElementById("lChar");
-  try { lChar.value = localStorage.getItem("playChar") || ""; } catch (e) {}
   document.getElementById("lQuick").addEventListener("click", async () => {
+    if (!lAccount.value || !lChar.value) { soon.textContent = "Pick an account and one of its characters first."; return; }
     try { localStorage.setItem("playAccount", lAccount.value.trim()); localStorage.setItem("playChar", lChar.value.trim()); } catch (e) {}
     const away = await invoke("characters_in_space", { names: [lChar.value.trim()] }).catch(() => []);
     if (away.length && !confirm(lChar.value.trim() + " is IN SPACE" + (away[0][1] ? " in " + away[0][1] : "") + " (SeAT's last ESI location). Log it in anyway?")) { soon.textContent = "Not launched."; return; }

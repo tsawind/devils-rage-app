@@ -24,8 +24,14 @@
   nav.append(title);
   // 22 Nov: Setups lives in Devil's Peepshow (its own program); Client settings and tuning stay
   // in the Devils app. In Peepshow, Setups stands alone; in the app, its tab opens Peepshow.
+  // 8 Dec: Tidy works in both programs, so Peepshow shows Setups and Tidy as tabs.
   if (window.__PEEPSHOW__) {
-    title.textContent = "Setups";
+    for (const [page, name, what] of TABS.filter(t => t[0] === "setups.html" || t[0] === "tidy.html")) {
+      const a = document.createElement("a");
+      a.href = page; a.textContent = name; a.title = what;
+      if (page === here) a.className = "on";
+      nav.append(a);
+    }
     h1.replaceWith(nav);
     return;
   }
