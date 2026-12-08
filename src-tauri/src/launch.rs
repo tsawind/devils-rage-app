@@ -750,6 +750,7 @@ fn number_of_login(info: &serde_json::Value, login: &str) -> Option<u64> {
 
 /// 30 Nov: the launcher's launch groups for Your accounts: each row's account (EVE account number
 /// and/or its own profile number) and character (none = at the login screen).
+#[cfg_attr(not(test), allow(dead_code))]
 fn launcher_group_rows(survey: &serde_json::Value, info: &serde_json::Value) -> Vec<serde_json::Value> {
     let numbers: std::collections::HashMap<String, u32> = survey["accounts"].as_array().into_iter().flatten().filter_map(|a| Some((a["account"].as_str()?.to_lowercase(), own_number(a)?))).collect();
     survey["manage_launch_groups"]["groups"]
@@ -815,7 +816,6 @@ pub fn follow_launcher_survey(app: AppHandle) {
             let survey: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let rows = launcher_status_rows(&survey, &info);
-            let groups = launcher_group_rows(&survey, &info);
             sent = Some(stamp);
             if rows.is_empty() {
                 continue;
@@ -838,31 +838,9 @@ pub fn follow_launcher_survey(app: AppHandle) {
                     Ok(r) => log::info!("launcher survey: SeAT didn't take the Omega dates / PLEX ({})", r.status()),
                     Err(e) => log::info!("launcher survey: couldn't send the Omega dates / PLEX ({e})"),
                 }
-                // 30 Nov: the launcher's launch groups become your own groups in Your accounts.
-                if groups.is_empty() {
-                    return;
-                }
-                let Ok((cookies, Some(xsrf))) = seat_session(&app) else { return };
-                let sent = crate::http_client()
-                    .post(format!("{}/devilsrage/accounts/launcher-groups", crate::SEAT_URL))
-                    .header("Accept", "application/json")
-                    .header("Cookie", cookies)
-                    .header("X-XSRF-TOKEN", xsrf)
-                    .header("X-Requested-With", "XMLHttpRequest")
-                    .json(&serde_json::json!({ "groups": groups }))
-                    .timeout(std::time::Duration::from_secs(30))
-                    .send()
-                    .await;
-                match sent {
-                    Ok(r) if r.status().is_success() => {
-                        log::info!("launcher survey: launch groups copied to Your accounts ({})", r.text().await.unwrap_or_default());
-                        if let Ok(data) = fetch_seat(&app).await {
-                            let _ = store_seat(&app, &data);
-                        }
-                    }
-                    Ok(r) => log::info!("launcher survey: SeAT didn't take the launch groups ({}: {})", r.status(), r.text().await.unwrap_or_default().chars().take(300).collect::<String>()),
-                    Err(e) => log::info!("launcher survey: couldn't send the launch groups ({e})"),
-                }
+                // 7 Dec (Tsa: Daisy Bhaals and Devil 12 - 26 came back after deleting them): the
+                // launcher's groups no longer go into Your accounts. Your accounts and the Launch
+                // groups page lead; the launcher follows (Check / Update launcher).
             });
         }
     });

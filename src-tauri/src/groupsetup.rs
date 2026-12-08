@@ -468,8 +468,9 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
 }
 
 /// The groups this page made (folders with the note), newest first.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn group_setups() -> Result<Vec<serde_json::Value>, String> {
+pub async fn group_setups() -> Result<Vec<serde_json::Value>, String> {
     let root = crate::profiles::root()?;
     let mut out = Vec::new();
     for entry in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {

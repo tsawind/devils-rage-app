@@ -235,8 +235,9 @@ pub(crate) fn entries_in(dir: &Path, read: impl Fn(&str) -> Option<(Kind, u64)>)
 
 /// Every profile with its characters and accounts, the template files beside them, the backups,
 /// and how many EVE clients are open (copying is refused while they are).
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profiles_scan(app: AppHandle) -> Result<serde_json::Value, String> {
+pub async fn profiles_scan(app: AppHandle) -> Result<serde_json::Value, String> {
     let root = root()?;
     let labels = load_labels(&app).labels;
     let mut profiles: Vec<Profile> = Vec::new();
@@ -376,14 +377,16 @@ pub(crate) fn backup_all(root: &Path, note: &str) -> Result<String, String> {
 }
 
 /// Back up every profile now.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profiles_backup() -> Result<String, String> {
+pub async fn profiles_backup() -> Result<String, String> {
     backup_all(&root()?, "")
 }
 
 /// Put a backup back (the current settings are backed up first, so this can be undone too).
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profiles_restore(backup: String, force: bool) -> Result<String, String> {
+pub async fn profiles_restore(backup: String, force: bool) -> Result<String, String> {
     let root = root()?;
     if !backup.starts_with(BACKUP_PREFIX) || backup.contains(['/', '\\']) || backup.contains("..") {
         return Err("not one of our backups".into());
@@ -426,8 +429,9 @@ pub(crate) fn resolve(root: &Path, spec: &str) -> Result<(PathBuf, Kind), String
 
 /// Copy one settings file over others of the same kind (a character's onto characters, an
 /// account's onto accounts). Everything is backed up first.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profiles_copy(source: String, targets: Vec<String>, force: bool) -> Result<String, String> {
+pub async fn profiles_copy(source: String, targets: Vec<String>, force: bool) -> Result<String, String> {
     let root = root()?;
     let (from, kind) = resolve(&root, &source)?;
     if !from.is_file() {
@@ -486,8 +490,9 @@ fn newest_user_file(dir: &Path) -> Option<PathBuf> {
 /// Patch 68: give a whole launch group one baseline character's settings. Character files are
 /// written for every target character (made if the character never logged in with that profile);
 /// account and graphics files go to every target profile. Backed up first.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profiles_apply_group(baseline_profile: String, baseline_character: u64, targets: Vec<GroupTarget>, parts: CopyParts, force: bool) -> Result<String, String> {
+pub async fn profiles_apply_group(baseline_profile: String, baseline_character: u64, targets: Vec<GroupTarget>, parts: CopyParts, force: bool) -> Result<String, String> {
     let root = root()?;
     if !safe_name(&baseline_profile) {
         return Err("not a profile".into());
@@ -558,8 +563,9 @@ pub fn profiles_apply_group(baseline_profile: String, baseline_character: u64, t
 }
 
 /// Patch 69: the tuning levers and each profile's current values (Client tuning page).
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn tuning_read() -> Result<serde_json::Value, String> {
+pub async fn tuning_read() -> Result<serde_json::Value, String> {
     let root = root()?;
     let mut profiles = serde_json::Map::new();
     for entry in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
@@ -585,8 +591,9 @@ pub fn tuning_read() -> Result<serde_json::Value, String> {
 }
 
 /// Patch 69: set levers (and prefs.ini switches) on these profiles. Backed up first.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn tuning_apply(profiles: Vec<String>, values: BTreeMap<String, serde_json::Value>, prefs: BTreeMap<String, bool>, force: bool) -> Result<String, String> {
+pub async fn tuning_apply(profiles: Vec<String>, values: BTreeMap<String, serde_json::Value>, prefs: BTreeMap<String, bool>, force: bool) -> Result<String, String> {
     let root = root()?;
     if profiles.is_empty() {
         return Err("Pick at least one client profile.".into());
@@ -616,8 +623,9 @@ pub fn tuning_apply(profiles: Vec<String>, values: BTreeMap<String, serde_json::
 }
 
 /// Make a new profile `settings_<name>` from an existing one (for an account or a launch group).
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profiles_clone(from: String, name: String) -> Result<String, String> {
+pub async fn profiles_clone(from: String, name: String) -> Result<String, String> {
     let root = root()?;
     if !safe_name(&from) || !safe_name(&name) {
         return Err("profile names are letters, digits, - and _".into());

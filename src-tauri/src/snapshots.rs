@@ -129,8 +129,9 @@ pub(crate) fn auto_snapshot(profile: &str, note: &str) -> Result<String, String>
 }
 
 /// Take a snapshot of one profile now, with a note ("before the overview change").
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profile_snapshot(profile: String, note: String) -> Result<String, String> {
+pub async fn profile_snapshot(profile: String, note: String) -> Result<String, String> {
     let root = root()?;
     let (id, files) = take(&root, &profile, &note, false)?;
     let open = crate::profiles::clients_open();
@@ -141,8 +142,9 @@ pub fn profile_snapshot(profile: String, note: String) -> Result<String, String>
 }
 
 /// Every snapshot, newest first.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profile_snapshots() -> Result<Vec<Snapshot>, String> {
+pub async fn profile_snapshots() -> Result<Vec<Snapshot>, String> {
     let base = root()?.join(SNAPSHOTS);
     let mut out = Vec::new();
     for profile in std::fs::read_dir(&base).into_iter().flatten().flatten() {
@@ -165,8 +167,9 @@ pub fn profile_snapshots() -> Result<Vec<Snapshot>, String> {
 
 /// Put a snapshot back: the profile's files become exactly the snapshot's (files it didn't have
 /// are removed; the Browser cache is left alone). What was there is snapshotted first.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profile_snapshot_restore(profile: String, id: String) -> Result<String, String> {
+pub async fn profile_snapshot_restore(profile: String, id: String) -> Result<String, String> {
     crate::pcaccounts::require_eve_closed()?;
     let root = root()?;
     let from = root.join(SNAPSHOTS).join(&profile).join(plain(&id)?);
@@ -196,8 +199,9 @@ pub fn profile_snapshot_restore(profile: String, id: String) -> Result<String, S
 }
 
 /// Delete one snapshot for good.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profile_snapshot_delete(profile: String, id: String) -> Result<String, String> {
+pub async fn profile_snapshot_delete(profile: String, id: String) -> Result<String, String> {
     let root = root()?;
     let dir = root.join(SNAPSHOTS).join(&profile).join(plain(&id)?);
     if !safe_name(&profile) || !dir.is_dir() {
@@ -224,8 +228,9 @@ pub fn profile_folder_archive(profile: String) -> Result<String, String> {
 }
 
 /// Archived folders, newest first.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profile_archived() -> Result<Vec<Archived>, String> {
+pub async fn profile_archived() -> Result<Vec<Archived>, String> {
     let base = root()?.join(ARCHIVE);
     let mut out = Vec::new();
     for entry in std::fs::read_dir(&base).into_iter().flatten().flatten() {
@@ -242,8 +247,9 @@ pub fn profile_archived() -> Result<Vec<Archived>, String> {
 }
 
 /// Put an archived folder back as settings_<profile> (only when that name is free).
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profile_folder_unarchive(id: String) -> Result<String, String> {
+pub async fn profile_folder_unarchive(id: String) -> Result<String, String> {
     crate::pcaccounts::require_eve_closed()?;
     let root = root()?;
     let from = root.join(ARCHIVE).join(plain(&id)?);
@@ -261,8 +267,9 @@ pub fn profile_folder_unarchive(id: String) -> Result<String, String> {
 }
 
 /// Delete an archived folder for good.
+/// 7 Dec (Client settings froze the app): async, so it runs off the window's thread.
 #[tauri::command]
-pub fn profile_archived_delete(id: String) -> Result<String, String> {
+pub async fn profile_archived_delete(id: String) -> Result<String, String> {
     let root = root()?;
     let dir = root.join(ARCHIVE).join(plain(&id)?);
     if !dir.is_dir() {
