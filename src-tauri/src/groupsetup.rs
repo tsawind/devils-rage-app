@@ -337,7 +337,7 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
     let marker = Marker { name: name.clone(), group_id: Some(group_id), created: stamp, logins: setup.login_accounts.clone(), window: setup.window, seat_group: setup.seat_group.clone() };
     std::fs::write(building.join(MARKER), serde_json::to_string(&marker).unwrap_or_default()).map_err(|e| e.to_string())?;
     if target.exists() {
-        let aside = root.join(format!("Devils Rage replaced settings_{folder} {stamp}"));
+        let aside = crate::tidy::backups_dir(&root)?.join(format!("Devils Rage replaced settings_{folder} {stamp}"));
         std::fs::rename(&target, &aside).map_err(|e| e.to_string())?;
     }
     std::fs::rename(&building, &target).map_err(|e| e.to_string())?;
@@ -543,7 +543,7 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
 
     // A copy first (small: a few character files).
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let backup = root.join(format!("Devils Rage before edit settings_{profile} {stamp}"));
+    let backup = crate::tidy::backups_dir(&root)?.join(format!("Devils Rage before edit settings_{profile} {stamp}"));
     std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
         if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -662,7 +662,7 @@ pub async fn group_setup_delete(app: AppHandle, profile: String) -> Result<Strin
         crate::youraccounts::changed(&app);
     }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let aside = root.join(format!("Devils Rage removed settings_{profile} {stamp}"));
+    let aside = crate::tidy::backups_dir(&root)?.join(format!("Devils Rage removed settings_{profile} {stamp}"));
     std::fs::rename(&dir, &aside).map_err(|e| format!("couldn't move the folder (is a client using it?): {e}"))?;
     let _ = crate::launch::seat_refresh(app).await;
     Ok(format!("Removed “{}”: out of Your accounts, and settings_{profile} moved to “{}”. Remove the group in the EVE launcher too.", marker.name, aside.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))

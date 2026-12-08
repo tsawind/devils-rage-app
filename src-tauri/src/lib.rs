@@ -26,6 +26,7 @@ mod clientbar;
 // 7 Dec: the client bars drawn natively (no web page per client).
 mod nativebar;
 mod nativepreview;
+mod tidy;
 // 7 Dec: recordings as H.265 / H.264 MP4 from the graphics card (Media Foundation).
 mod mfrec;
 // 7 Dec: Your accounts kept on this PC (Peepshow's folder), the master both programs change.
@@ -618,6 +619,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             previews::preview_alive,
             previews::preview_hover,
             previews::set_previews_native,
+            tidy::tidy_scan,
+            tidy::tidy_recycle,
+            tidy::tidy_zip,
+            tidy::tidy_keep_snapshots,
             previews::set_previews_gpu,
             previews::preview_focus,
             previews::open_previews,

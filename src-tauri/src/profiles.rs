@@ -264,6 +264,13 @@ pub async fn profiles_scan(app: AppHandle) -> Result<serde_json::Value, String> 
         (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
         _ => a.name.cmp(&b.name),
     });
+    // 8 Dec: and the ones in the one backup place.
+    for entry in std::fs::read_dir(root.join(crate::tidy::BACKUPS)).into_iter().flatten().flatten() {
+        let dir = entry.file_name().to_string_lossy().to_string();
+        if dir.starts_with(BACKUP_PREFIX) && entry.file_type().map(|t| t.is_dir()).unwrap_or(false) && !backups.contains(&dir) {
+            backups.push(dir);
+        }
+    }
     backups.sort();
     backups.reverse();
     let templates = entries_in(&root, template_file);
@@ -358,13 +365,15 @@ fn copy_profile_files(from: &Path, to: &Path) -> Result<usize, String> {
 /// Copy every profile's files (not the Browser caches) into a new dated backup folder.
 pub(crate) fn backup_all(root: &Path, note: &str) -> Result<String, String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    // 8 Dec: into the one backup place (Tidy); older ones beside the profiles still restore.
+    let place = crate::tidy::backups_dir(root)?;
     let mut name = format!("{} UTC{note}", backup_name(now, 0));
     let mut n = 2;
-    while root.join(&name).exists() {
+    while place.join(&name).exists() || root.join(&name).exists() {
         name = format!("{} UTC{note} ({n})", backup_name(now, 0));
         n += 1;
     }
-    let target = root.join(&name);
+    let target = place.join(&name);
     let mut files = 0;
     for entry in std::fs::read_dir(root).map_err(|e| e.to_string())?.flatten() {
         let dir = entry.file_name().to_string_lossy().to_string();
@@ -391,10 +400,8 @@ pub async fn profiles_restore(backup: String, force: bool) -> Result<String, Str
     if !backup.starts_with(BACKUP_PREFIX) || backup.contains(['/', '\\']) || backup.contains("..") {
         return Err("not one of our backups".into());
     }
-    let from = root.join(&backup);
-    if !from.is_dir() {
-        return Err("that backup is gone".into());
-    }
+    // 8 Dec: the one backup place first, then beside the profiles (where older ones are).
+    let from = [root.join(crate::tidy::BACKUPS).join(&backup), root.join(&backup)].into_iter().find(|p| p.is_dir()).ok_or("that backup is gone")?;
     refuse_while_open(force)?;
     let safety = backup_all(&root, " before restore")?;
     let mut files = 0;

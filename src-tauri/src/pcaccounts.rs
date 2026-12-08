@@ -481,7 +481,7 @@ pub fn require_eve_closed() -> Result<(), String> {
 /// How many EVE clients are running, and whether the EVE launcher is (any of its windows or its
 /// tray icon). Read from the process list, so minimized and login-screen clients count too.
 #[cfg(windows)]
-fn eve_running() -> (usize, bool) {
+pub fn eve_running() -> (usize, bool) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Ok(out) = std::process::Command::new("tasklist").args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW).output() else {
@@ -493,7 +493,7 @@ fn eve_running() -> (usize, bool) {
 }
 
 #[cfg(not(windows))]
-fn eve_running() -> (usize, bool) {
+pub fn eve_running() -> (usize, bool) {
     (0, false)
 }
 

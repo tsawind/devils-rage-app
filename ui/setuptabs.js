@@ -4,6 +4,7 @@
     ["profiles.html", "Client settings", "Copy one client's settings to the others, profiles, backups"],
     ["tuning.html", "Client tuning", "Sound, graphics and multibox presets, plus a setup guide"],
     ["setups.html", "Setups", "Where every client opens, each account's keys, overview and effects, compare setups"],
+    ["tidy.html", "Tidy", "What's in EVE's settings folder and your recordings: what's in use, old copies and backups to zip or put in the Recycle Bin"],
   ];
   const here = location.pathname.split("/").pop() || "";
   const h1 = document.querySelector("header h1");
