@@ -385,6 +385,20 @@ fn windows_of(f: &blueraw::File) -> Vec<serde_json::Value> {
     let open = dict_bools(f, "windows", "openWindows");
     let minimized = dict_bools(f, "windows", "minimizedWindows");
     let locked = dict_bools(f, "windows", "lockedWindows");
+    // A window in a stack (stacksWindows: window -> stack) shows inside its stack's window,
+    // which is kept under the stack's own name ("1267", "ChatWindowStack").
+    let mut stack_of: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(Value::Dict(entries)) = f.value_at(&path("windows", "stacksWindows")).map(unstamp) {
+        for (k, v) in entries {
+            if let (Value::Text(w), Value::Text(st)) = (k, unstamp(v)) {
+                stack_of.insert(w, st);
+            }
+        }
+    }
+    let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (w, st) in &stack_of {
+        members.entry(st.clone()).or_default().push(w.clone());
+    }
     let mut out = Vec::new();
     if let Some(Value::Dict(entries)) = f.value_at(&path("windows", "windowSizesAndPositions_1")).map(unstamp) {
         for (k, v) in entries {
@@ -403,6 +417,8 @@ fn windows_of(f: &blueraw::File) -> Vec<serde_json::Value> {
                 "open": open.get(&name).copied().unwrap_or(false),
                 "minimized": minimized.get(&name).copied().unwrap_or(false),
                 "locked": locked.get(&name).copied().unwrap_or(false),
+                "stack": stack_of.get(&name),
+                "members": members.get(&name).cloned().unwrap_or_default(),
             }));
         }
     }

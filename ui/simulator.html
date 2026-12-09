@@ -117,7 +117,7 @@
     <div class="layout">
       <div class="screen" id="screen"></div>
       <div class="side">
-        <label class="note"><input type="checkbox" id="showClosed"> Show closed windows on the screen too</label>
+        <label class="note"><input type="checkbox" id="showClosed"> Also show dialogs and one-offs EVE marks open</label>
         <input type="text" id="find" placeholder="Find a window…">
         <div class="list" id="wlist"></div>
         <div id="picked" class="ov" hidden></div>
@@ -189,6 +189,59 @@
     106: "Num *", 107: "Num +", 109: "Num −", 110: "Num .", 111: "Num /", 186: ";", 187: "=", 188: ",", 189: "-", 190: ".", 191: "/", 192: "`", 219: "[", 220: "\\", 221: "]", 222: "'" };
   const keyName = (k) => KEY[k] || (k >= 48 && k <= 57 ? String(k - 48) : k >= 65 && k <= 90 ? String.fromCharCode(k) : k >= 96 && k <= 105 ? "Num " + (k - 96) : k >= 112 && k <= 135 ? "F" + (k - 111) : "#" + k);
   const ORDER = [17, 16, 18];
+  // ---- Window names: EVE's ids in words ----
+  const NAMES = { overview: "Overview", selecteditemview: "Selected Item", fleetwindow: "Fleet", watchlistpanel: "Watch List", droneview: "Drones",
+    directionalScannerWindow: "D-Scan", probeScannerWindow: "Probe Scanner", lobbyWnd: "Station services", InventoryStation: "Inventory (station)",
+    InventoryStructure: "Inventory (structure)", StructureItemHangar: "Item hangar (structure)", StructureFighterBay: "Fighter bay (structure)",
+    ShipMaintenanceBay: "Ship maintenance bay", ShipGeneralMiningHold: "Mining hold", SpaceComponentInventory: "Deployable's inventory",
+    ChatWindowStack: "Chat stack", invitestack: "Chat invitations", telecom: "Telecom", MapCmdWindow: "Map", LinkedBookmarkFolderWindow: "Shared bookmark folders",
+    bookmarkLocationWindow: "New bookmark", listwindow: "List", message: "Message box", tradeWnd: "Trade", MultiBuy: "Multibuy", SellItemsWindow: "Sell items",
+    PlanetSurvey: "Planet survey", PlanetPinWindow: "PI pin", PlanetaryImportExportUI: "PI import / export", comfirmPIexport: "PI export check",
+    HackingWindow: "Hacking", DisconnectNotice: "Disconnect notice", GroupsWnd: "Groups", AccessGroupsAddMember: "Access groups: add",
+    marketbuyaction: "Market: buy", marketmodifyaction: "Market: modify order", dropboxWnd: "Drop box", repairshop: "Repair shop",
+    SkillPlanner: "Skill planner", SkillInjectorWindow: "Skill injector", CrateRedeemedWindow: "Crate redeemed", InsuranceTermsWindow: "Insurance",
+    PreviewSubSystems: "Subsystem preview", TemplatePreviewWindow: "Template preview", TaskConversationWindow: "Agent conversation",
+    StoreFleetSetupWnd: "Fleet setup", enterShipPassword: "Ship password", missingSkillbooksWnd: "Missing skill books", mySearch: "Search",
+    setNewName: "Rename", setQuantityPopup: "Quantity", ship_name_dialog: "Ship name", skill_requirement_dialog: "Skill requirements",
+    chatchannel_local: "Local chat", chatchannel_corp: "Corp chat", chatchannel_alliance: "Alliance chat", chatchannel_fleet: "Fleet chat",
+    chatchannel_incursion: "Incursion chat", overviewsettings: "Overview settings", fpsMonitor2: "FPS monitor", ActivateMultiTrainingWindow: "Multiple training" };
+  function friendly(n) {
+    if (NAMES[n]) return NAMES[n];
+    let m;
+    if ((m = n.match(/^overview_(\d+)$/))) return "Overview " + (Number(m[1]) + 1);
+    if (n === "('myPlaces', 'localLocations')") return "Locations in system";
+    if (n.startsWith("('myPlaces'")) return "Bookmark folder";
+    if (n.startsWith("chatchannel_player_")) return "Player chat channel";
+    if (n.startsWith("chatchannel_private_")) return "Private chat";
+    if (n.startsWith("ChatInvitation_")) return "Chat invitation";
+    if (/^(Save_)?ViewFitting/.test(n)) return "Fitting view";
+    if (n.startsWith("assembleWindow_")) return "Container (assembled)";
+    if (n.startsWith("bookmarkSubfolderWindow")) return "Bookmark subfolder";
+    if (n.startsWith("contactmanagement_")) return "Contact standing";
+    if (n.startsWith("groupInfoWnd_")) return "Info: group";
+    if (/^\d+$/.test(n)) return "Window stack " + n;
+    return n.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+  }
+  // The windows a pilot keeps up; everything else EVE remembers is a dialog or a one-off it
+  // only uses for its spot the next time it pops up.
+  const MAIN = /^(overview(_\d+)?|selecteditemview|fleetwindow|watchlistpanel|droneview|directionalScannerWindow|probeScannerWindow|lobbyWnd|Inventory\w*|ShipMaintenanceBay|StructureItemHangar|StructureFighterBay|ChatWindowStack|MapCmdWindow|LinkedBookmarkFolderWindow|chatchannel_(local|corp|alliance|fleet|incursion|player_.*)|\('myPlaces', 'localLocations'\)|telecom|fpsMonitor2)$/;
+  const byName = () => Object.fromEntries(wins.map(w => [w.name, w]));
+  const isOpen = (w) => w.open && !w.minimized;
+  /// What the screen shows: kept-up windows and stacks with an open window in them.
+  function kind(w, all) {
+    if (w.stack && all[w.stack]) return "stacked";
+    if (w.members && w.members.length) return w.members.some(m => all[m] && isOpen(all[m]) && MAIN.test(m)) || (isOpen(w) && MAIN.test(w.name)) ? "stack" : "other";
+    return MAIN.test(w.name) ? "main" : "other";
+  }
+  function label(w, all) {
+    if (w.members && w.members.length && kind(w, all) === "stack") {
+      const open = w.members.filter(m => all[m] && isOpen(all[m]) && MAIN.test(m));
+      const names = [...new Set((open.length ? open : w.members).map(friendly))];
+      return "Stack: " + names.slice(0, 4).join(", ") + (names.length > 4 ? ` +${names.length - 4}` : "");
+    }
+    return friendly(w.name);
+  }
+
   const comboText = (keys) => keys ? keys.slice().sort((a, b) => (ORDER.indexOf(a) + 1 || 9) - (ORDER.indexOf(b) + 1 || 9)).map(keyName).join("-") : "(None)";
 
   // ---- Reading ----
@@ -256,18 +309,19 @@
     scr.style.width = Math.round(screenW * s) + "px";
     scr.style.height = Math.round(screenH * s) + "px";
     scr.innerHTML = "";
-    const showClosed = $("showClosed").checked;
-    const shown = wins.filter(w => (w.open && !w.minimized) || showClosed && w === picked || (showClosed && edits.windows.has(w.name)));
-    if (showClosed) for (const w of wins) if (!shown.includes(w) && w.x >= 0 && w.y >= 0 && w.x < screenW && w.y < screenH && !/^(Save_|chatchannel_private|infownd|contract|fitting)/i.test(w.name)) shown.push(w);
-    if (picked && !shown.includes(picked)) shown.push(picked);
-    const openOnes = wins.filter(w => w.open && !w.minimized);
+    const all = byName();
+    const showRest = $("showClosed").checked;
+    const onScreen = (w) => { const k = kind(w, all); return k === "stack" || (k === "main" && isOpen(w)); };
+    const shown = wins.filter(w => kind(w, all) !== "stacked" && (onScreen(w) || (showRest && isOpen(w)) || w === picked || edits.windows.has(w.name)));
+    const solid = shown.filter(onScreen);
     for (const w of shown) {
-      const d = el("div", "win" + (w.open && !w.minimized ? "" : " closed") + (edits.windows.has(w.name) ? " changed" : "") + (w === picked ? " sel" : ""));
-      if (w.open && !w.minimized && openOnes.some(o => o !== w && overlapping(o, w))) d.classList.add("overlap");
+      const real = onScreen(w);
+      const d = el("div", "win" + (real ? "" : " closed") + (edits.windows.has(w.name) ? " changed" : "") + (w === picked ? " sel" : ""));
+      if (real && solid.some(o => o !== w && overlapping(o, w))) d.classList.add("overlap");
       Object.assign(d.style, { left: w.x * s + "px", top: w.y * s + "px", width: Math.max(8, w.w * s) + "px", height: Math.max(8, w.h * s) + "px" });
-      const t = el("div", "t", w.name);
-      d.title = `${w.name}\n${w.x},${w.y} ${w.w}×${w.h}${w.locked ? " · locked" : ""}${w.open ? "" : " · closed"}`;
-      d.append(t);
+      const name = label(w, all);
+      d.append(el("div", "t", name));
+      d.title = `${name}\n${w.name}\n${w.x},${w.y} ${w.w}×${w.h}${w.locked ? " · locked" : ""}${real ? "" : " · not kept open"}`;
       const grip = el("div", "grip");
       d.append(grip);
       d.addEventListener("pointerdown", (e) => startDrag(e, w, e.target === grip ? "size" : "move"));
@@ -305,18 +359,28 @@
   function drawList() {
     const box = $("wlist");
     box.innerHTML = "";
+    const all = byName();
     const q = $("find").value.trim().toLowerCase();
-    const list = wins.filter(w => !q || w.name.toLowerCase().includes(q)).sort((a, b) => (b.open - a.open) || a.name.localeCompare(b.name));
-    for (const w of list.slice(0, 400)) {
+    const rank = (w) => { const k = kind(w, all); return k === "stack" ? 0 : k === "main" ? (isOpen(w) ? 1 : 3) : k === "stacked" ? 2 : 4; };
+    const heads = ["On the screen: stacks", "On the screen", "Inside a stack", "Kept up, but closed now", "Dialogs and one-offs (EVE keeps their spot for next time)"];
+    const list = wins.filter(w => !q || w.name.toLowerCase().includes(q) || label(w, all).toLowerCase().includes(q)).sort((a, b) => rank(a) - rank(b) || label(a, all).localeCompare(label(b, all)));
+    let last = -1, n = 0;
+    for (const w of list) {
+      const r0 = rank(w);
+      if (r0 !== last) { box.append(el("div", "row note", heads[r0])); last = r0; }
+      if (++n > 500) { box.append(el("div", "row", "…more: type to find one")); break; }
       const r = el("div", "row" + (w === picked ? " sel" : ""));
-      const box2 = el("input"); box2.type = "checkbox"; box2.checked = w.open; box2.title = "Open when the character logs in";
-      box2.addEventListener("click", (e) => e.stopPropagation());
-      box2.addEventListener("change", () => { w.open = box2.checked; edits.windows.add(w.name); updateCount(); drawLayout(); });
-      r.append(box2, el("span", "n", w.name), el("span", "xy", `${w.x},${w.y} ${w.w}×${w.h}`));
-      r.addEventListener("click", () => { picked = w; drawLayout(); });
+      const tick = el("input"); tick.type = "checkbox"; tick.checked = !!w.open; tick.title = "Open when the character logs in";
+      tick.addEventListener("click", (e) => e.stopPropagation());
+      tick.addEventListener("change", () => { w.open = tick.checked; edits.windows.add(w.name); updateCount(); drawLayout(); });
+      const nm = el("span", "n");
+      nm.append(el("b", null, label(w, all)));
+      if (label(w, all) !== w.name) nm.append(el("span", "xy", "  " + w.name));
+      if (w.stack && all[w.stack]) nm.append(el("span", "xy", "  · in " + friendly(w.stack)));
+      r.append(tick, nm, el("span", "xy", `${w.x},${w.y} ${w.w}×${w.h}`));
+      r.addEventListener("click", () => { picked = (w.stack && all[w.stack]) ? all[w.stack] : w; drawLayout(); });
       box.append(r);
     }
-    if (list.length > 400) box.append(el("div", "row", `…and ${list.length - 400} more: type to find one`));
   }
 
   function drawPicked() {
@@ -324,7 +388,7 @@
     p.hidden = !picked;
     if (!picked) return;
     p.innerHTML = "";
-    p.append(el("b", null, picked.name), el("br"));
+    p.append(el("b", null, label(picked, byName())), el("span", "xy", "  " + picked.name), el("br"));
     for (const [k, label] of [["x", "x"], ["y", "y"], ["w", "width"], ["h", "height"]]) {
       const i = el("input"); i.type = "number"; i.value = picked[k]; i.style.width = "70px";
       i.addEventListener("change", () => { picked[k] = Math.round(Number(i.value) || 0); edits.windows.add(picked.name); updateCount(); drawLayout(); });
