@@ -424,47 +424,55 @@ fn block_numbers(text: &str, key: &str) -> Vec<(String, i64)> {
     Vec::new()
 }
 
-static NO_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SWEEP_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Every 10 s: any profile set to Fullscreen that no open client uses (and EVE isn't writing)
-/// is switched to a Fixed Window, with a copy of the file kept in the app's backups first.
-pub fn start_no_fullscreen() {
-    if NO_FULLSCREEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+/// One look over the profiles a little later: at start-up, and after a client closes (that's when
+/// a new launcher profile, or a new character in one, gets its files). Any profile set to
+/// Fullscreen that no open client uses (and EVE isn't writing) becomes a Fixed Window, with a copy
+/// of the file in the app's backups first. One in use is caught after its client closes.
+pub fn sweep_fullscreen_soon(after: Duration) {
+    if SWEEP_WAITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let _ = std::thread::Builder::new().name("no-fullscreen".into()).spawn(|| loop {
-        std::thread::sleep(Duration::from_secs(10));
-        let Ok(root) = crate::profiles::root() else { continue };
-        let Ok(entries) = std::fs::read_dir(&root) else { continue };
-        let mut in_use: Option<Vec<String>> = None;
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let Some(profile) = name.strip_prefix("settings_").map(str::to_string) else { continue };
-            let file = entry.path().join("core_public__.yaml");
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
-            let Some(changed) = fullscreen_to_fixed(&text, crate::tuning::file_time_now()) else { continue };
-            // A client whose profile isn't known yet could be using it: nothing is written then.
-            let used = in_use.get_or_insert_with(|| crate::clipboard::open_eve_windows().into_iter().map(|(_, h)| crate::startline::settings_folder_of_window(h).unwrap_or_else(|| "?".into())).collect());
-            if used.iter().any(|p| p == "?" || p.eq_ignore_ascii_case(&profile)) {
-                continue;
-            }
-            let fresh = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_none_or(|age| age < Duration::from_secs(5));
-            if fresh {
-                continue;
-            }
-            let backed_up = crate::tidy::backups_dir(&root).ok().map(|dir| dir.join(format!("Devils Rage before edit settings_{profile} {}", chrono_like_now()))).is_some_and(|dir| {
-                std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join("core_public__.yaml"), &text).is_ok()
-            });
-            if !backed_up {
-                log::warn!("settings_{profile} is in Fullscreen; couldn't back it up, left as it is");
-                continue;
-            }
-            match std::fs::write(&file, changed) {
-                Ok(()) => log::info!("settings_{profile} was in EVE's Fullscreen: now a Fixed Window of its full-screen size"),
-                Err(e) => log::warn!("settings_{profile} is in Fullscreen; couldn't change it: {e}"),
-            }
-        }
+    let _ = std::thread::Builder::new().name("no-fullscreen".into()).spawn(move || {
+        std::thread::sleep(after);
+        SWEEP_WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
+        sweep_fullscreen();
     });
+}
+
+fn sweep_fullscreen() {
+    let Ok(root) = crate::profiles::root() else { return };
+    let Ok(entries) = std::fs::read_dir(&root) else { return };
+    let mut in_use: Option<Vec<String>> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(profile) = name.strip_prefix("settings_").map(str::to_string) else { continue };
+        let file = entry.path().join("core_public__.yaml");
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let Some(changed) = fullscreen_to_fixed(&text, crate::tuning::file_time_now()) else { continue };
+        // A client whose profile isn't known yet could be using it: nothing is written then.
+        let used = in_use.get_or_insert_with(|| crate::clipboard::open_eve_windows().into_iter().map(|(_, h)| crate::startline::settings_folder_of_window(h).unwrap_or_else(|| "?".into())).collect());
+        if used.iter().any(|p| p == "?" || p.eq_ignore_ascii_case(&profile)) {
+            continue;
+        }
+        let fresh = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_none_or(|age| age < Duration::from_secs(5));
+        if fresh {
+            sweep_fullscreen_soon(Duration::from_secs(10));
+            continue;
+        }
+        let backed_up = crate::tidy::backups_dir(&root).ok().map(|dir| dir.join(format!("Devils Rage before edit settings_{profile} {}", chrono_like_now()))).is_some_and(|dir| {
+            std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join("core_public__.yaml"), &text).is_ok()
+        });
+        if !backed_up {
+            log::warn!("settings_{profile} is in Fullscreen; couldn't back it up, left as it is");
+            continue;
+        }
+        match std::fs::write(&file, changed) {
+            Ok(()) => log::info!("settings_{profile} was in EVE's Fullscreen: now a Fixed Window of its full-screen size"),
+            Err(e) => log::warn!("settings_{profile} is in Fullscreen; couldn't change it: {e}"),
+        }
+    }
 }
 
 fn chrono_like_now() -> u64 {

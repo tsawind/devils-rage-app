@@ -994,7 +994,7 @@ fn follow_switches(app: &AppHandle, seen: &mut HashMap<String, (bool, Spot, Opti
 /// Keeps every bar over its client: made when its client opens, moved with it, shown only when
 /// that client is what you see there, closed with the client.
 pub fn start(app: AppHandle) {
-    crate::windowfix::start_no_fullscreen();
+    crate::windowfix::sweep_fullscreen_soon(std::time::Duration::from_secs(20));
     std::thread::Builder::new()
         .name("client-bars".into())
         .spawn(move || {

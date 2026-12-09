@@ -1199,6 +1199,11 @@ fn watch_tick(app: &AppHandle, st: &mut WatchState) {
             destroy_all(app, gone);
         }
     }
+    // 8 Dec: a client closed: its profile's files are written now (a new launcher profile's
+    // first ones too), so one look for profiles left in EVE's Fullscreen.
+    if open.len() < st.last_open.len() {
+        crate::windowfix::sweep_fullscreen_soon(std::time::Duration::from_secs(10));
+    }
     st.last_open = open.clone();
     // Every 2 s: a preview that hasn't asked for a picture for 20 s while its client is open
     // (and that's been open 20 s) has died: close it and open it again.
