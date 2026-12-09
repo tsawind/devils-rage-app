@@ -183,6 +183,20 @@ fn handle_of(name: &str) -> Option<isize> {
     crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).map(|(_, h)| h)
 }
 
+/// A window with no title bar covering its whole screen.
+pub fn covers_screen(captioned: bool, window: Spot, screen: Spot) -> bool {
+    !captioned && window.x <= screen.x && window.y <= screen.y && window.x + window.w >= screen.x + screen.w && window.y + window.h >= screen.y + screen.h
+}
+
+/// 8 Dec (Tsa: "Peepshow kept pushing me out of the game in fullscreen"): a client in EVE's
+/// Fullscreen (or a Fixed Window the size of its screen). Anything of ours drawn over it, or a
+/// move, drops it back to the desktop, so the app leaves it alone: no bar, no spot, no previews
+/// on its screen while it's in front.
+pub fn is_fullscreen(handle: isize) -> bool {
+    let Some(window) = win::window_rect(handle) else { return false };
+    win::screen_of(window).is_some_and(|screen| covers_screen(win::captioned(handle), window, screen))
+}
+
 /// Where the bar goes over a client (physical pixels), given the visible frame of the client and
 /// the bar's width (logical).
 pub fn bar_spot(frame: Spot, corner: &str, scale: f64, width: f64) -> (i32, i32) {
@@ -391,6 +405,22 @@ mod win {
             }
         }
         None
+    }
+
+    /// The whole screen (taskbar included) a rectangle is mostly on.
+    pub fn screen_of(of: Spot) -> Option<Spot> {
+        let r = RECT { left: of.x, top: of.y, right: of.x + of.w, bottom: of.y + of.h };
+        // SAFETY: as in `work_area`.
+        unsafe {
+            let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return None;
+            }
+            let m = info.rcMonitor;
+            Some(Spot { x: m.left, y: m.top, w: m.right - m.left, h: m.bottom - m.top })
+        }
     }
 
     /// The work area (screen minus taskbar) of the monitor a rectangle is mostly on.
@@ -678,6 +708,9 @@ mod win {
     pub fn work_area(_of: Spot) -> Option<Spot> {
         None
     }
+    pub fn screen_of(_of: Spot) -> Option<Spot> {
+        None
+    }
     pub fn cursor() -> Option<(i32, i32)> {
         None
     }
@@ -841,7 +874,7 @@ fn follow_switches(app: &AppHandle, seen: &mut HashMap<String, (bool, Spot, Opti
         let placed = placed.get_or_insert_with(HashSet::new);
         placed.retain(|h| logins.contains(h));
         for handle in logins {
-            if placed.contains(&handle) || win::captioned(handle) {
+            if placed.contains(&handle) || win::captioned(handle) || is_fullscreen(handle) {
                 continue;
             }
             let Some(rect) = win::window_rect(handle) else { continue };
@@ -858,6 +891,10 @@ fn follow_switches(app: &AppHandle, seen: &mut HashMap<String, (bool, Spot, Opti
     keep_styles(app, &all);
     for (name, handle) in clients {
         let Some(frame) = win::frame(handle) else { continue };
+        if is_fullscreen(handle) {
+            seen.remove(&name);
+            continue;
+        }
         let captioned = win::captioned(handle);
         // Our own frame switch (⚙ → Frame) isn't EVE switching mode: just note where it is.
         let picture = win::client_size(handle);
@@ -1005,7 +1042,7 @@ fn native_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool,
         let Some(ours) = crate::nativebar::hwnd_of(name) else { continue };
         let label = label_for(name);
         let scale = win::dpi_scale(*handle);
-        let Some(frame) = win::frame(*handle) else {
+        let Some(frame) = win::frame(*handle).filter(|_| !is_fullscreen(*handle)) else {
             if shown.get(&label).is_none_or(|s| s.0) {
                 win::hide(ours);
                 if let Some(entry) = shown.get_mut(&label) {
@@ -1370,7 +1407,7 @@ fn bars_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool, i
         };
         let scale = window.scale_factor().unwrap_or(1.0);
         let tall = TALL.lock().unwrap().as_ref().and_then(|m| m.get(&label).copied());
-        let Some(frame) = win::frame(*handle) else {
+        let Some(frame) = win::frame(*handle).filter(|_| !is_fullscreen(*handle)) else {
             if shown.get(&label).is_none_or(|s| s.0) && tall.is_none() {
                 let _ = window.hide();
                 if let Some(entry) = shown.get_mut(&label) {
@@ -2263,6 +2300,18 @@ mod tests {
     }
 
     #[test]
+    fn only_a_frameless_client_covering_its_screen_is_fullscreen() {
+        let screen = Spot { x: 0, y: 0, w: 3840, h: 2160 };
+        // EVE's Fullscreen, or a Fixed Window the size of the screen.
+        assert!(covers_screen(false, screen, screen));
+        // The left screen's Fixed Window 1920×1440, and a stack client: not fullscreen.
+        assert!(!covers_screen(false, Spot { x: -3840, y: 0, w: 1920, h: 1440 }, Spot { x: -3840, ..screen }));
+        assert!(!covers_screen(false, Spot { x: 1, y: 1087, w: 1918, h: 1024 }, screen));
+        // A maximised window with Windows' title bar is still a window.
+        assert!(!covers_screen(true, Spot { x: -8, y: -8, w: 3856, h: 2176 }, screen));
+    }
+
+    #[test]
     fn fixed_gets_our_title_bar_and_edge_round_the_picture() {
         let picture = Spot { x: 1, y: 31, w: 1918, h: 1024 };
         let place = place_for(picture, false, false, Some(MONITOR), "right", 1.0, 300.0, BAR_H);
@@ -2800,6 +2849,9 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
         let handle = *handle;
         // Starts reading each client's start-up line in the background (profile folder, account).
         let _ = crate::startline::known_profile_of_window(handle);
+        if is_fullscreen(handle) {
+            continue;
+        }
         if !win::captioned(handle) && is_bare(handle) {
             eve_switch_while_bare(app, name, handle);
             continue;

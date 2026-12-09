@@ -166,6 +166,10 @@ fn mode_matches(remembered_fixed: Option<bool>, fixed_now: bool, sizes_match: bo
 /// snapped, keeping its own size (Tsa, 18 Nov: Tsawind's Fixed Window spot shrank his Window-mode
 /// client to 1902x985).
 fn place_named(app: &AppHandle, name: &str, handle: isize, spot: Spot) -> bool {
+    // 8 Dec: a fullscreen client is never moved (it drops back to the desktop).
+    if crate::clientbar::is_fullscreen(handle) {
+        return false;
+    }
     if with(app, |layout| same_mode(layout, name, handle, spot)) {
         crate::clientbar::note_ours(handle);
         return win::place(handle, spot);
@@ -231,7 +235,7 @@ pub fn hold(app: &AppHandle) {
     }
     for (name, handle) in crate::clipboard::open_clients() {
         // Patch 74: a client whose bar is unlocked (or being dragged) is being moved on purpose.
-        if crate::clientbar::unlocked(&name) {
+        if crate::clientbar::unlocked(&name) || crate::clientbar::is_fullscreen(handle) {
             continue;
         }
         let Some(spot) = with(app, |layout| spot_now(layout, &name)) else { continue };
@@ -261,7 +265,7 @@ fn follow_moves(app: &AppHandle) {
     let seen = guard.get_or_insert_with(Default::default);
     seen.retain(|name, _| clients.iter().any(|(n, _)| n == name));
     for (name, handle) in clients {
-        if !keeps_a_spot(&name) || crate::capture::minimized_handle(handle) || crate::clientbar::ours_lately(handle) {
+        if !keeps_a_spot(&name) || crate::capture::minimized_handle(handle) || crate::clientbar::ours_lately(handle) || crate::clientbar::is_fullscreen(handle) {
             continue;
         }
         // dev.342 (Tsa: tsawind10 opened at DailyLogin's small size): never login screens, and
@@ -322,7 +326,7 @@ pub fn remember_one(app: &AppHandle, name: &str, spot: Spot) {
 pub fn client_windows_remember(app: AppHandle) -> Result<String, String> {
     let mut count = 0;
     for (name, handle) in crate::clipboard::open_clients() {
-        if !keeps_a_spot(&name) {
+        if !keeps_a_spot(&name) || crate::clientbar::is_fullscreen(handle) {
             continue;
         }
         if let Some(spot) = win::spot(handle).filter(|s| s.w > 100 && s.h > 100) {

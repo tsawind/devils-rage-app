@@ -1098,10 +1098,58 @@ struct WatchState {
     primed: bool,
 }
 
+/// 8 Dec (Tsa: "Peepshow kept pushing me out of the game in fullscreen"): previews hidden
+/// because a fullscreen client is in front on their screen.
+static FULLSCREEN_HIDDEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether two rectangles share any pixels.
+fn overlaps(a: crate::clientwindows::Spot, b: crate::clientwindows::Spot) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// A fullscreen client in front gets its screen to itself: the previews on that screen hide
+/// (anything of ours on top drops a fullscreen game back to the desktop) and come back as soon
+/// as something else is in front.
+fn fullscreen_guard(app: &AppHandle, front: isize) {
+    let screen = (front != 0 && crate::clientbar::is_fullscreen(front)).then(|| crate::clientwindows::window_spot(front)).flatten();
+    let windows = all_open(app);
+    let mut hidden = FULLSCREEN_HIDDEN.lock().unwrap();
+    let (hide, show): (Vec<Pv>, Vec<Pv>) = match screen {
+        Some(screen) => {
+            let hide: Vec<Pv> = windows.into_iter().filter(|w| w.rect().is_some_and(|r| overlaps(r, screen)) && w.name().is_some_and(|n| !hidden.contains(&n))).collect();
+            hidden.extend(hide.iter().filter_map(Pv::name));
+            (hide, Vec::new())
+        }
+        None if !hidden.is_empty() => {
+            let back: Vec<String> = std::mem::take(&mut *hidden);
+            (Vec::new(), windows.into_iter().filter(|w| w.name().is_some_and(|n| back.contains(&n))).collect())
+        }
+        None => return,
+    };
+    drop(hidden);
+    if hide.is_empty() && show.is_empty() {
+        return;
+    }
+    let _ = app.run_on_main_thread(move || {
+        for window in hide {
+            window.hide();
+        }
+        for window in show {
+            window.show();
+        }
+    });
+}
+
+/// Whether a preview is hidden for a fullscreen client (nothing else shows it meanwhile).
+fn hidden_for_fullscreen(name: Option<&str>) -> bool {
+    name.is_some_and(|n| FULLSCREEN_HIDDEN.lock().unwrap().iter().any(|h| h == n))
+}
+
 fn watch_tick(app: &AppHandle, st: &mut WatchState) {
     let handle = crate::clipboard::foreground_handle();
     if handle != st.front_handle {
         st.front_handle = handle;
+        fullscreen_guard(app, handle);
         let now = crate::clipboard::foreground_client();
         if now.is_some() && now != st.front {
             st.front = now.clone();
@@ -1255,7 +1303,7 @@ pub fn push_active(app: &AppHandle, name: Option<&str>) {
                 let is_front = front.is_some() && window.name() == front;
                 if is_front {
                     window.hide();
-                } else {
+                } else if !hidden_for_fullscreen(window.name().as_deref()) {
                     window.show();
                 }
             }
