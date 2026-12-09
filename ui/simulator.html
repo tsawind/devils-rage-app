@@ -41,6 +41,7 @@
   .layout { display: flex; gap: 14px; align-items: flex-start; }
   .screen { position: relative; background: #05070c; border: 1px solid #39394a; border-radius: 4px; overflow: hidden; flex: none;
             background-image: linear-gradient(#11131a 1px, transparent 1px), linear-gradient(90deg, #11131a 1px, transparent 1px); background-size: 40px 40px; }
+  .neocom { position: absolute; left: 0; top: 0; bottom: 0; background: repeating-linear-gradient(#1a1d26 0 22px, #141720 22px 26px); border-right: 1px solid #39394a; z-index: 1; }
   .win { position: absolute; border: 1px solid #6b6b7a; background: rgba(40, 44, 58, .82); color: #dcdce4; font-size: 11px;
          overflow: hidden; cursor: move; border-radius: 2px; }
   .win .t { background: rgba(0,0,0,.45); padding: 1px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -178,7 +179,9 @@
 
   let data = null;              // what sim_read gave
   let names = {};               // character id -> name
-  let screenW = 1918, screenH = 1024;
+  let screenW = 2131, screenH = 1137, savedScreen = [1918, 1024], neocom = 45;
+  // EVE never puts a window over the neocom: one kept at x 0 sits against it.
+  const shownX = (w) => Math.max(w.x, neocom);
   let wins = [];                // working copy of the windows
   let picked = null;
   const edits = { values: {}, profile: {}, windows: new Set(), shortcuts: {}, orbit: null, keep: null };
@@ -273,10 +276,15 @@
     const tally = {};
     for (const w of data.windows) if (w.screenW && w.screenH) { const k = w.screenW + "x" + w.screenH; tally[k] = (tally[k] || 0) + 1; }
     const best = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
-    if (best) { [screenW, screenH] = best[0].split("x").map(Number); } else { screenW = data.client.uiWidth; screenH = data.client.uiHeight; }
+    // EVE keeps spots in UI units (pixels ÷ UI scale: 1918×1024 at 0.9 is 2131×1137); the two
+    // numbers stored with each spot are the client's pixels, written back unchanged.
+    savedScreen = best ? best[0].split("x").map(Number) : [data.client.width, data.client.height];
+    screenW = data.client.uiWidth; screenH = data.client.uiHeight;
+    const nw = Number(data.values["character/ui/neocomWidth"]);
+    neocom = nw > 0 ? nw : 45;
     wins = data.windows.map(w => ({ ...w }));
     const c = data.client;
-    $("client").textContent = `${c.mode === 2 ? "Fixed Window" : c.mode === 0 ? "Fullscreen (the app switches it)" : "Window mode"} ${c.width}×${c.height}, UI ${c.scale} · window spots kept for ${screenW}×${screenH}`;
+    $("client").textContent = `${c.mode === 2 ? "Fixed Window" : c.mode === 0 ? "Fullscreen (the app switches it)" : "Window mode"} ${c.width}×${c.height}, UI ${c.scale} · ${screenW}×${screenH} UI units · neocom ${neocom}`;
     $("inuse").hidden = !data.inUse;
     $("inuse").textContent = data.inUse ? data.inUse + " You can look and change things here; Save works once it's closed." : "";
     drawLayout(); drawSettings(); drawKeys();
@@ -309,6 +317,10 @@
     scr.style.width = Math.round(screenW * s) + "px";
     scr.style.height = Math.round(screenH * s) + "px";
     scr.innerHTML = "";
+    const neo = el("div", "neocom");
+    neo.style.width = neocom * s + "px";
+    neo.title = `Neocom, ${neocom} wide (the character's own width). Windows never go over it.`;
+    scr.append(neo);
     const all = byName();
     const showRest = $("showClosed").checked;
     const onScreen = (w) => { const k = kind(w, all); return k === "stack" || (k === "main" && isOpen(w)); };
@@ -317,8 +329,8 @@
     for (const w of shown) {
       const real = onScreen(w);
       const d = el("div", "win" + (real ? "" : " closed") + (edits.windows.has(w.name) ? " changed" : "") + (w === picked ? " sel" : ""));
-      if (real && solid.some(o => o !== w && overlapping(o, w))) d.classList.add("overlap");
-      Object.assign(d.style, { left: w.x * s + "px", top: w.y * s + "px", width: Math.max(8, w.w * s) + "px", height: Math.max(8, w.h * s) + "px" });
+      if (real && solid.some(o => o !== w && overlapping({ ...o, x: shownX(o) }, { ...w, x: shownX(w) }))) d.classList.add("overlap");
+      Object.assign(d.style, { left: shownX(w) * s + "px", top: w.y * s + "px", width: Math.max(8, w.w * s) + "px", height: Math.max(8, w.h * s) + "px" });
       const name = label(w, all);
       d.append(el("div", "t", name));
       d.title = `${name}\n${w.name}\n${w.x},${w.y} ${w.w}×${w.h}${w.locked ? " · locked" : ""}${real ? "" : " · not kept open"}`;
@@ -336,15 +348,26 @@
     e.preventDefault();
     picked = w;
     const s = scaleNow();
-    const start = { x: e.clientX, y: e.clientY, wx: w.x, wy: w.y, ww: w.w, wh: w.h };
+    const start = { x: e.clientX, y: e.clientY, wx: shownX(w), wy: w.y, ww: w.w, wh: w.h };
     const move = (ev) => {
       const dx = Math.round((ev.clientX - start.x) / s), dy = Math.round((ev.clientY - start.y) / s);
       if (kind === "move") {
-        w.x = Math.min(Math.max(start.wx + dx, -w.w + 40), screenW - 40);
-        w.y = Math.min(Math.max(start.wy + dy, 0), screenH - 20);
+        // Snap to the neocom, the screen's right and bottom edges and other open windows (8 units).
+        let x = Math.min(Math.max(start.wx + dx, neocom), screenW - w.w);
+        let y = Math.min(Math.max(start.wy + dy, 0), screenH - w.h);
+        const others = wins.filter(o => o !== w && o.open && !o.minimized && !(o.stack && byName()[o.stack]));
+        for (const o of others) {
+          const ox = shownX(o);
+          for (const [edge, target] of [[x, ox + o.w], [x + w.w, ox]]) if (Math.abs(edge - target) <= 8) x += target - edge;
+          for (const [edge, target] of [[y, o.y + o.h], [y + w.h, o.y]]) if (Math.abs(edge - target) <= 8) y += target - edge;
+        }
+        if (x - neocom <= 8) x = neocom;
+        w.x = x;
+        w.y = Math.max(0, y);
       } else {
-        w.w = Math.max(80, start.ww + dx);
-        w.h = Math.max(40, start.wh + dy);
+        w.x = shownX(w);
+        w.w = Math.max(80, Math.min(start.ww + dx, screenW - w.x));
+        w.h = Math.max(40, Math.min(start.wh + dy, screenH - w.y));
       }
       edits.windows.add(w.name);
       drawLayout();
@@ -565,7 +588,7 @@
       profile_values: edits.profile,
       windows: wins.filter(w => edits.windows.has(w.name)).map(w => ({ name: w.name, x: w.x, y: w.y, w: w.w, h: w.h, open: !!w.open })),
       shortcuts: edits.shortcuts,
-      screen: edits.windows.size ? [screenW, screenH] : null,
+      screen: edits.windows.size ? savedScreen : null,
       orbit: edits.orbit,
       keep_at_range: edits.keep,
     };

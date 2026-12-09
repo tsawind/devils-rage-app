@@ -710,7 +710,8 @@ pub async fn sim_write(profile: String, character: Option<u64>, changes: SimChan
             _ => Vec::new(),
         };
         for w in &changes.windows {
-            if w.w < 20 || w.h < 20 || w.x < -w.w || w.y < -w.h || w.x > sw || w.y > sh {
+            // Spots are in UI units, the client's pixels divided by its UI scale (up to 2×).
+            if w.w < 20 || w.h < 20 || w.x < -w.w || w.y < -w.h || w.x > sw * 2 || w.y > sh * 2 {
                 return Err(format!("{}: that spot is off the client", w.name));
             }
             let spot = Value::Tuple([w.x, w.y, w.w, w.h, sw, sh].iter().map(|n| Value::Int(*n)).collect());
