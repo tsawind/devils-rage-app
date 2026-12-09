@@ -224,6 +224,15 @@ pub fn profile_window_mode(profile: &str) -> Option<i64> {
     mode
 }
 
+/// 8 Dec (Tsa: Test03 and Test08 at Fixed Window 3840×2160 were moved into Login 2's and
+/// Login 6's quarter-screen stack spots at the login screen, half off the screen): a client as
+/// big as its screen has one place, its own screen. It's never moved into a spot, and where it
+/// sits is never learnt as a spot (that would take over its account's normal stack spot).
+pub fn screen_sized(handle: isize) -> bool {
+    let Some(window) = win::window_rect(handle) else { return false };
+    win::screen_of(window).is_some_and(|screen| window.w >= screen.w && window.h >= screen.h)
+}
+
 /// Whether a profile is set to EVE's Fullscreen.
 pub fn profile_fullscreen(profile: &str) -> bool {
     profile_window_mode(profile) == Some(0)
@@ -1757,6 +1766,10 @@ pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String
     let profile = crate::startline::profile_of_window(handle);
     if is_fullscreen(handle) || profile.as_deref().is_some_and(profile_fullscreen) {
         log::info!("{name}: Fullscreen: left where EVE opens it");
+        return false;
+    }
+    if screen_sized(handle) {
+        log::info!("{name}: as big as its screen: left where EVE opens it");
         return false;
     }
     if let Some(profile) = profile.filter(|p| crate::groupsetup::is_group_profile(p)) {

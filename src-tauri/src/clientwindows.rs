@@ -139,9 +139,14 @@ pub fn window_spot(handle: isize) -> Option<Spot> {
     win::spot(handle).filter(|s| s.w > 100 && s.h > 100)
 }
 
+/// A spot the size of a whole 4K or 1440p screen (or more): only ever a screen-filling window.
+fn spot_is_screen_sized(spot: Spot) -> bool {
+    spot.w >= 2560 && spot.h >= 1400
+}
+
 /// Move a client window (its title-bar drag, done for it).
 pub fn place_window(handle: isize, spot: Spot) -> bool {
-    if crate::clientbar::is_fullscreen(handle) {
+    if crate::clientbar::is_fullscreen(handle) || (crate::clientbar::screen_sized(handle) && !spot_is_screen_sized(spot)) {
         return false;
     }
     crate::clientbar::note_ours(handle);
@@ -169,8 +174,9 @@ fn mode_matches(remembered_fixed: Option<bool>, fixed_now: bool, sizes_match: bo
 /// snapped, keeping its own size (Tsa, 18 Nov: Tsawind's Fixed Window spot shrank his Window-mode
 /// client to 1902x985).
 fn place_named(app: &AppHandle, name: &str, handle: isize, spot: Spot) -> bool {
-    // 8 Dec: a fullscreen client is never moved (it drops back to the desktop).
-    if crate::clientbar::is_fullscreen(handle) {
+    // 8 Dec: a fullscreen client is never moved (it drops back to the desktop), nor one as big
+    // as its screen into a smaller spot.
+    if crate::clientbar::is_fullscreen(handle) || (crate::clientbar::screen_sized(handle) && !spot_is_screen_sized(spot)) {
         return false;
     }
     if with(app, |layout| same_mode(layout, name, handle, spot)) {
@@ -304,7 +310,7 @@ fn follow_moves(app: &AppHandle) {
 
 /// Patch 74: remember one client's new spot (dropped from its bar), in its stack's spot when it's in one.
 pub fn remember_one(app: &AppHandle, name: &str, spot: Spot) {
-    if !keeps_a_spot(name) {
+    if !keeps_a_spot(name) || spot_is_screen_sized(spot) {
         return;
     }
     let fixed = mode_of_open(name);
@@ -606,6 +612,13 @@ mod tests {
         // No mode noted: only a window of the same size counts.
         assert!(mode_matches(None, true, true));
         assert!(!mode_matches(None, false, false));
+    }
+
+    #[test]
+    fn a_screen_filling_spot_is_never_learnt() {
+        assert!(spot_is_screen_sized(Spot { x: 0, y: 0, w: 3840, h: 2160 }));
+        assert!(!spot_is_screen_sized(Spot { x: 1, y: 1087, w: 1918, h: 1024 }));
+        assert!(!spot_is_screen_sized(Spot { x: -3840, y: 0, w: 1920, h: 1440 }));
     }
 
     #[test]
