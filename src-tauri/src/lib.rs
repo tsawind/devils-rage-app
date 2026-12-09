@@ -71,6 +71,7 @@ mod snapshots;
 mod scanner;
 mod seatsync;
 mod settings;
+mod simulator;
 mod setups;
 mod tray;
 mod tuning;
@@ -725,6 +726,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             profiles::profiles_restore,
             profiles::profiles_copy,
             profiles::profiles_recycle_files,
+            simulator::sim_read,
+            simulator::sim_profiles,
+            simulator::sim_write,
+            simulator::sim_new_profile,
             profiles::profiles_clone,
             snapshots::profile_snapshot,
             snapshots::profile_snapshots,
