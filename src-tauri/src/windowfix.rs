@@ -378,6 +378,95 @@ fn watch_queue() {
     }
 }
 
+/// 8 Dec (Tsa: EVE's Fullscreen "really freaked out": mirrored on two screens, opened on the
+/// wrong one, minimised on every click elsewhere; Fixed Window at 3840×2160 "really good"):
+/// nothing runs in EVE's Fullscreen. A profile set to it becomes a Fixed Window of its full-screen
+/// size on the same screen (Window mode when that size isn't known), once no client uses it.
+/// The launcher's new profiles start in Fullscreen, so this catches them after their first run.
+pub fn fullscreen_to_fixed(text: &str, stamp: u64) -> Option<String> {
+    if crate::setups::device_value(text, "WindowMode")? != "0" {
+        return None;
+    }
+    let full = block_numbers(text, "FullScreenSettings");
+    let get = |k: &str| full.iter().find(|(name, _)| name == k).map(|(_, v)| *v);
+    match (get("width"), get("height")) {
+        (Some(width), Some(height)) => {
+            let set = [("adapter", get("adapter").unwrap_or(0)), ("width", width), ("height", height), ("presentInterval", get("presentInterval").unwrap_or(1))];
+            Some(set_window_mode(&set_block_values(text, "FixedWindowSettings", &set, stamp), 2, stamp))
+        }
+        _ => Some(set_window_mode(text, 1, stamp)),
+    }
+}
+
+/// The numbers in a `device:` block like `FullScreenSettings: - stamp - {adapter: 0, …}`.
+fn block_numbers(text: &str, key: &str) -> Vec<(String, i64)> {
+    let mut in_device = false;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if !line.starts_with(' ') {
+            in_device = line.trim_end() == "device:";
+            continue;
+        }
+        if in_device && line.trim_end() == format!("  {key}:") {
+            let mut body = String::new();
+            while let Some(next) = lines.peek() {
+                if !(next.starts_with("  -") || next.starts_with("   ")) {
+                    break;
+                }
+                body.push_str(next.trim());
+                body.push(' ');
+                lines.next();
+            }
+            let inner = body.split_once('{').and_then(|(_, r)| r.split_once('}')).map_or("", |(i, _)| i);
+            return inner.split(',').filter_map(|p| p.split_once(':')).filter_map(|(k, v)| Some((k.trim().to_string(), v.trim().parse().ok()?))).collect();
+        }
+    }
+    Vec::new()
+}
+
+static NO_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every 10 s: any profile set to Fullscreen that no open client uses (and EVE isn't writing)
+/// is switched to a Fixed Window, with a copy of the file kept in the app's backups first.
+pub fn start_no_fullscreen() {
+    if NO_FULLSCREEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("no-fullscreen".into()).spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(10));
+        let Ok(root) = crate::profiles::root() else { continue };
+        let Ok(entries) = std::fs::read_dir(&root) else { continue };
+        let mut in_use: Option<Vec<String>> = None;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(profile) = name.strip_prefix("settings_").map(str::to_string) else { continue };
+            let file = entry.path().join("core_public__.yaml");
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let Some(changed) = fullscreen_to_fixed(&text, crate::tuning::file_time_now()) else { continue };
+            // A client whose profile isn't known yet could be using it: nothing is written then.
+            let used = in_use.get_or_insert_with(|| crate::clipboard::open_eve_windows().into_iter().map(|(_, h)| crate::startline::settings_folder_of_window(h).unwrap_or_else(|| "?".into())).collect());
+            if used.iter().any(|p| p == "?" || p.eq_ignore_ascii_case(&profile)) {
+                continue;
+            }
+            let fresh = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_none_or(|age| age < Duration::from_secs(5));
+            if fresh {
+                continue;
+            }
+            let backed_up = crate::tidy::backups_dir(&root).ok().map(|dir| dir.join(format!("Devils Rage before edit settings_{profile} {}", chrono_like_now()))).is_some_and(|dir| {
+                std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join("core_public__.yaml"), &text).is_ok()
+            });
+            if !backed_up {
+                log::warn!("settings_{profile} is in Fullscreen; couldn't back it up, left as it is");
+                continue;
+            }
+            match std::fs::write(&file, changed) {
+                Ok(()) => log::info!("settings_{profile} was in EVE's Fullscreen: now a Fixed Window of its full-screen size"),
+                Err(e) => log::warn!("settings_{profile} is in Fullscreen; couldn't change it: {e}"),
+            }
+        }
+    });
+}
+
 fn chrono_like_now() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -385,6 +474,20 @@ fn chrono_like_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_becomes_a_fixed_window_of_its_size() {
+        let test03 = "device:\n  FixedWindowSettings: [1, null]\n  FullScreenSettings:\n  - 1\n  - {adapter: 0, height: 2160, presentInterval: 1, width: 3840}\n  WindowMode: [1, 0]\n  WindowedSettings: [1, null]\n";
+        let out = fullscreen_to_fixed(test03, 7).unwrap();
+        assert!(out.contains("  FixedWindowSettings:\n  - 7\n  - {adapter: 0, height: 2160, presentInterval: 1, width: 3840}\n"));
+        assert!(out.contains("  WindowMode: [7, 2]\n"));
+        assert!(out.contains("  FullScreenSettings:\n  - 1\n"));
+        // No full-screen size known: Window mode.
+        assert!(fullscreen_to_fixed("device:\n  FullScreenSettings: [1, null]\n  WindowMode: [1, 0]\n", 7).unwrap().contains("  WindowMode: [7, 1]\n"));
+        // Window mode and Fixed Window profiles are left alone.
+        assert_eq!(fullscreen_to_fixed("device:\n  WindowMode: [1, 2]\n", 7), None);
+        assert_eq!(fullscreen_to_fixed("device:\n  WindowMode: [1, 1]\n", 7), None);
+    }
 
     #[test]
     fn window_spot_values() {
