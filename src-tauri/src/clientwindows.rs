@@ -141,6 +141,9 @@ pub fn window_spot(handle: isize) -> Option<Spot> {
 
 /// Move a client window (its title-bar drag, done for it).
 pub fn place_window(handle: isize, spot: Spot) -> bool {
+    if crate::clientbar::is_fullscreen(handle) {
+        return false;
+    }
     crate::clientbar::note_ours(handle);
     win::place(handle, spot)
 }
