@@ -416,10 +416,18 @@ fn overview_tabs(f: &blueraw::File) -> Vec<Vec<String>> {
         for (k, v) in entries {
             let Value::Int(id) = k else { continue };
             if let Value::Dict(fields) = unstamp(v) {
-                let label = fields.iter().find_map(|(fk, fv)| match (fk, fv) {
-                    (_, Value::Text(t)) if !t.is_empty() && !t.starts_with('#') && !t.starts_with("UI/") => Some(t.clone()),
-                    _ => None,
-                });
+                // The tab's name is kept under a shared key (not a plain text one); without one,
+                // the overview preset it shows names it.
+                let label = fields
+                    .iter()
+                    .find_map(|(fk, fv)| match (fk, fv) {
+                        (Value::Other(_), Value::Text(t)) if !t.is_empty() => Some(t.clone()),
+                        _ => None,
+                    })
+                    .or_else(|| fields.iter().find_map(|(fk, fv)| match (fk, fv) {
+                        (Value::Text(k), Value::Text(t)) if k == "overview" => Some(t.clone()),
+                        _ => None,
+                    }));
                 labels.insert(id, label.unwrap_or_else(|| format!("Tab {id}")));
             }
         }

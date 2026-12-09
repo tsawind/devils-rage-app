@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulator</title>
+<style>
+  :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92;
+          --red:#a8181f; --red-hi:#d6242c; --ok:#adff2f; --changed:#f0c060; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+         display: flex; flex-direction: column; user-select: none; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header .logo { border: 2px solid var(--red); border-radius: 8px; padding: 1px 8px; color: var(--red-hi); font-weight: 700; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .grow { flex: 1; }
+  button, select, input { font: inherit; }
+  button { cursor: pointer; }
+  .back { background: none; border: 0; color: var(--muted); }
+  .back:hover { color: var(--text); }
+  .btn { border: 1px solid var(--line); border-radius: 8px; background: #121216; color: var(--text); padding: 6px 12px; }
+  .btn:hover { border-color: var(--red-hi); }
+  .btn.red { border-color: var(--red); background: #1c0d0e; color: #f3c6c6; }
+  .btn.small { padding: 2px 9px; font-size: 12px; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  select, input[type=text], input[type=number] { background: #0d0d10; border: 1px solid var(--line); border-radius: 7px; color: var(--text); padding: 4px 8px; }
+  input[type=number] { width: 84px; }
+  input[type=checkbox], input[type=range] { accent-color: var(--red-hi); }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 10px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .bar label { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .tabs { display: flex; gap: 4px; padding: 8px 20px 0; border-bottom: 1px solid var(--line); }
+  .tabs button { background: none; border: 1px solid transparent; border-bottom: 0; color: var(--muted); padding: 6px 14px; border-radius: 8px 8px 0 0; }
+  .tabs button.on { color: #fff; border-color: var(--line); background: var(--card); }
+  main { flex: 1; overflow: auto; padding: 16px 20px 30px; }
+  .pane[hidden] { display: none; }
+  .note { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  .warn { color: #f0c9a8; border: 1px solid #5a2a14; background: #1c120d; border-radius: 8px; padding: 8px 12px; font-size: 13px; margin: 0 0 12px; }
+  h2 { font-size: 15px; margin: 18px 0 6px; }
+  /* Layout */
+  .layout { display: flex; gap: 14px; align-items: flex-start; }
+  .screen { position: relative; background: #05070c; border: 1px solid #39394a; border-radius: 4px; overflow: hidden; flex: none;
+            background-image: linear-gradient(#11131a 1px, transparent 1px), linear-gradient(90deg, #11131a 1px, transparent 1px); background-size: 40px 40px; }
+  .win { position: absolute; border: 1px solid #6b6b7a; background: rgba(40, 44, 58, .82); color: #dcdce4; font-size: 11px;
+         overflow: hidden; cursor: move; border-radius: 2px; }
+  .win .t { background: rgba(0,0,0,.45); padding: 1px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .win.closed { background: rgba(40, 44, 58, .25); border-style: dashed; color: #8a8a92; }
+  .win.changed { border-color: var(--changed); }
+  .win.sel { border-color: var(--red-hi); box-shadow: 0 0 0 1px var(--red-hi); z-index: 5; }
+  .win.overlap { background: rgba(120, 40, 40, .7); }
+  .win .grip { position: absolute; right: 0; bottom: 0; width: 10px; height: 10px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, #9a9aa8 50%); }
+  .side { flex: 1; min-width: 260px; max-height: 70vh; display: flex; flex-direction: column; gap: 8px; }
+  .side .list { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+  .side .row { display: flex; align-items: center; gap: 6px; padding: 2px 8px; font-size: 12px; border-bottom: 1px solid #1f1f25; cursor: pointer; }
+  .side .row:hover { background: #1b1b20; }
+  .side .row.sel { background: #2a1416; }
+  .side .row .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .side .row .xy { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ov { border: 1px solid var(--line); border-radius: 8px; background: var(--card); padding: 6px 10px; font-size: 12px; }
+  .ov .tab { display: inline-block; border: 1px solid #39394a; border-radius: 5px; padding: 0 6px; margin: 2px 3px 2px 0; }
+  /* Settings */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px 10px; }
+  .card h3 { font-size: 14px; margin: 2px 0 6px; }
+  .set { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid #1f1f25; font-size: 13px; }
+  .set:last-child { border-bottom: 0; }
+  .set .l { flex: 1; }
+  .set .where { color: var(--muted); font-size: 11px; width: 62px; text-align: right; }
+  .set.changed .l { color: var(--changed); }
+  .set .none { color: var(--muted); font-size: 12px; }
+  .set input[type=range] { width: 130px; }
+  .set .v { width: 38px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+  /* Shortcuts */
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #1f1f25; font-size: 13px; }
+  th { color: var(--muted); font-weight: 400; font-size: 12px; }
+  tr.changed td:first-child { color: var(--changed); }
+  .key { display: inline-block; border: 1px solid #4a4a58; border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; font-size: 12px; background: #1d1d23; }
+  .listen { color: var(--changed); }
+  /* Fresh client */
+  .form { display: grid; grid-template-columns: 180px 1fr; gap: 8px 14px; align-items: center; max-width: 720px; }
+  .form label { color: var(--muted); }
+  footer { border-top: 1px solid var(--line); padding: 10px 20px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: #101014; }
+  footer .grow { flex: 1; }
+  .status { min-height: 1.4em; color: var(--muted); font-size: 13px; }
+  .status.ok { color: var(--ok); }
+  .status.bad { color: #f08a8a; }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">DR</span>
+  <h1>Simulator</h1>
+  <span class="grow"></span>
+  <button class="btn small" id="again">↻ Read again</button>
+  <button class="back" id="home">← Home</button>
+</header>
+<script src="setuptabs.js"></script>
+<div class="bar">
+  <label>Profile <select id="profile"></select></label>
+  <label>Character <select id="character"></select></label>
+  <span id="client" class="status"></span>
+</div>
+<div class="tabs" id="tabs">
+  <button data-pane="layout" class="on">Layout</button>
+  <button data-pane="settings">Settings</button>
+  <button data-pane="shortcuts">Shortcuts</button>
+  <button data-pane="fresh">Fresh client</button>
+</div>
+<main>
+  <div class="warn" id="inuse" hidden></div>
+
+  <section class="pane" id="pane-layout">
+    <p class="note">The character's windows on a client of this profile's size, where EVE will open them. Drag a window by its
+      title to move it, by its corner to resize; click one in the list to show or pick it. Red = open windows on top of each
+      other. Written with <b>Save</b> below, only while no client uses this profile.</p>
+    <div class="layout">
+      <div class="screen" id="screen"></div>
+      <div class="side">
+        <label class="note"><input type="checkbox" id="showClosed"> Show closed windows on the screen too</label>
+        <input type="text" id="find" placeholder="Find a window…">
+        <div class="list" id="wlist"></div>
+        <div id="picked" class="ov" hidden></div>
+        <div class="ov" id="overviews"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-settings" hidden>
+    <p class="note">Every setting mapped from EVE's menus, from the three files EVE keeps: <b>profile</b> (this profile's
+      clients), <b>account</b> (every character on the account, on this profile) and <b>character</b>. Changed ones turn
+      yellow. Default warp-to is locked at 0 km and never written.</p>
+    <div class="grid" id="sgrid"></div>
+  </section>
+
+  <section class="pane" id="pane-shortcuts" hidden>
+    <p class="note">The shortcuts this account has changed from EVE's defaults (EVE only keeps those). Click <b>Set</b>, then
+      press the keys. A key goes to one command only: a command already holding it loses it, as in game. Bare Ctrl, Alt or
+      Shift are refused (they take Ctrl-click locking off Lock Target). Keys EVE gives by default aren't in the file, so a
+      new key can still take one of those over in game: check the list in EVE after the first login.</p>
+    <table id="keys"></table>
+    <h2>Add a command</h2>
+    <p class="note">EVE's own command name, as in the list above (for example <code>OpenNotepad</code>, <code>CmdWarpToItem</code>).</p>
+    <input type="text" id="newcmd" placeholder="CmdSomething"> <button class="btn small" id="addcmd">Add</button>
+  </section>
+
+  <section class="pane" id="pane-fresh" hidden>
+    <p class="note">A new profile from what the EVE launcher writes for a new one, never in Fullscreen. Only its profile file
+      and prefs.ini are made: EVE writes the account and character files at the first login, from its own defaults. Pick it
+      in the EVE launcher (it lists profiles when it starts).</p>
+    <div class="form">
+      <label>Name</label><input type="text" id="fname" placeholder="for example Stack1">
+      <label>Display mode</label>
+      <select id="fmode"><option value="window">Window mode (the app's bar and frame)</option><option value="fixed">Fixed Window</option></select>
+      <label>Size</label><span><input type="number" id="fw" value="1918"> × <input type="number" id="fh" value="1024">
+        <button class="btn small" data-size="1918,1024">Stack quarter</button>
+        <button class="btn small" data-size="3840,2160">Whole 4K screen</button></span>
+      <label>Spot (Window mode)</label><span>left <input type="number" id="fl" value="-7"> top <input type="number" id="ft" value="1056"></span>
+      <label>UI scale</label><input type="number" id="fs" value="0.9" step="0.05" min="0.5" max="3">
+      <label>Graphics</label><label><input type="checkbox" id="flow" checked> The stack's low graphics (LOD 1, low textures, effects in the profile only)</label>
+      <label>Ship names</label><label><input type="checkbox" id="fnames" checked> Always show ship names on brackets</label>
+      <span></span><span><button class="btn red" id="make">Make the profile</button></span>
+    </div>
+  </section>
+</main>
+<footer>
+  <span id="say" class="status">Reading…</span>
+  <span class="grow"></span>
+  <span id="count" class="status"></span>
+  <button class="btn" id="undo" disabled>Undo changes</button>
+  <button class="btn red" id="save" disabled>Save into the profile</button>
+</footer>
+<script>
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  function say(text, kind) { $("say").textContent = text || ""; $("say").className = "status" + (kind ? " " + kind : ""); }
+
+  let data = null;              // what sim_read gave
+  let names = {};               // character id -> name
+  let screenW = 1918, screenH = 1024;
+  let wins = [];                // working copy of the windows
+  let picked = null;
+  const edits = { values: {}, profile: {}, windows: new Set(), shortcuts: {}, orbit: null, keep: null };
+
+  // ---- Key names (Windows virtual-key codes) ----
+  const KEY = { 5: "Mouse 4", 6: "Mouse 5", 8: "Backspace", 9: "Tab", 13: "Enter", 16: "Shift", 17: "Ctrl", 18: "Alt", 19: "Pause", 20: "Caps Lock", 27: "Esc", 32: "Space",
+    33: "Page Up", 34: "Page Down", 35: "End", 36: "Home", 37: "←", 38: "↑", 39: "→", 40: "↓", 45: "Insert", 46: "Delete", 144: "Num Lock", 145: "Scroll Lock",
+    106: "Num *", 107: "Num +", 109: "Num −", 110: "Num .", 111: "Num /", 186: ";", 187: "=", 188: ",", 189: "-", 190: ".", 191: "/", 192: "`", 219: "[", 220: "\\", 221: "]", 222: "'" };
+  const keyName = (k) => KEY[k] || (k >= 48 && k <= 57 ? String(k - 48) : k >= 65 && k <= 90 ? String.fromCharCode(k) : k >= 96 && k <= 105 ? "Num " + (k - 96) : k >= 112 && k <= 135 ? "F" + (k - 111) : "#" + k);
+  const ORDER = [17, 16, 18];
+  const comboText = (keys) => keys ? keys.slice().sort((a, b) => (ORDER.indexOf(a) + 1 || 9) - (ORDER.indexOf(b) + 1 || 9)).map(keyName).join("-") : "(None)";
+
+  // ---- Reading ----
+  async function loadProfiles() {
+    const list = await invoke("sim_profiles");
+    const sel = $("profile");
+    sel.innerHTML = "";
+    for (const p of list) sel.append(new Option(p, p));
+    const keep = localStorage.getItem("sim.profile");
+    if (keep && list.includes(keep)) sel.value = keep;
+  }
+
+  async function read(character) {
+    say("Reading…");
+    const profile = $("profile").value;
+    try {
+      data = await invoke("sim_read", { profile, character: character ?? null });
+    } catch (e) { say(String(e), "bad"); return; }
+    try { localStorage.setItem("sim.profile", profile); } catch {}
+    const ids = data.characters.filter(id => !(id in names));
+    if (ids.length) Object.assign(names, await invoke("profiles_names", { ids }).catch(() => ({})));
+    const cs = $("character");
+    cs.innerHTML = "";
+    for (const id of data.characters) cs.append(new Option(names[id] || String(id), id));
+    if (data.character) cs.value = data.character;
+    if (!data.characters.length) cs.append(new Option("(none yet: log a character in once)", ""));
+    clearEdits();
+    // The screen the window spots are kept for: the one most windows were saved on.
+    const tally = {};
+    for (const w of data.windows) if (w.screenW && w.screenH) { const k = w.screenW + "x" + w.screenH; tally[k] = (tally[k] || 0) + 1; }
+    const best = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
+    if (best) { [screenW, screenH] = best[0].split("x").map(Number); } else { screenW = data.client.uiWidth; screenH = data.client.uiHeight; }
+    wins = data.windows.map(w => ({ ...w }));
+    const c = data.client;
+    $("client").textContent = `${c.mode === 2 ? "Fixed Window" : c.mode === 0 ? "Fullscreen (the app switches it)" : "Window mode"} ${c.width}×${c.height}, UI ${c.scale} · window spots kept for ${screenW}×${screenH}`;
+    $("inuse").hidden = !data.inUse;
+    $("inuse").textContent = data.inUse ? data.inUse + " You can look and change things here; Save works once it's closed." : "";
+    drawLayout(); drawSettings(); drawKeys();
+    say(`settings_${profile}${data.character ? " · " + (names[data.character] || data.character) : ""}: ${data.windows.length} windows, ${data.shortcuts.length} changed shortcuts.`);
+  }
+
+  function clearEdits() {
+    edits.values = {}; edits.profile = {}; edits.windows = new Set(); edits.shortcuts = {}; edits.orbit = null; edits.keep = null;
+    picked = null;
+    updateCount();
+  }
+
+  function updateCount() {
+    const n = Object.keys(edits.values).length + Object.keys(edits.profile).length + edits.windows.size + Object.keys(edits.shortcuts).length + (edits.orbit != null) + (edits.keep != null);
+    $("count").textContent = n ? `${n} change${n === 1 ? "" : "s"} not saved` : "";
+    $("save").disabled = !n;
+    $("undo").disabled = !n;
+  }
+
+  // ---- Layout ----
+  function scaleNow() {
+    const room = Math.min(window.innerWidth - 420, 1100);
+    return Math.max(0.2, room / screenW);
+  }
+  const overlapping = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+  function drawLayout() {
+    const s = scaleNow();
+    const scr = $("screen");
+    scr.style.width = Math.round(screenW * s) + "px";
+    scr.style.height = Math.round(screenH * s) + "px";
+    scr.innerHTML = "";
+    const showClosed = $("showClosed").checked;
+    const shown = wins.filter(w => (w.open && !w.minimized) || showClosed && w === picked || (showClosed && edits.windows.has(w.name)));
+    if (showClosed) for (const w of wins) if (!shown.includes(w) && w.x >= 0 && w.y >= 0 && w.x < screenW && w.y < screenH && !/^(Save_|chatchannel_private|infownd|contract|fitting)/i.test(w.name)) shown.push(w);
+    if (picked && !shown.includes(picked)) shown.push(picked);
+    const openOnes = wins.filter(w => w.open && !w.minimized);
+    for (const w of shown) {
+      const d = el("div", "win" + (w.open && !w.minimized ? "" : " closed") + (edits.windows.has(w.name) ? " changed" : "") + (w === picked ? " sel" : ""));
+      if (w.open && !w.minimized && openOnes.some(o => o !== w && overlapping(o, w))) d.classList.add("overlap");
+      Object.assign(d.style, { left: w.x * s + "px", top: w.y * s + "px", width: Math.max(8, w.w * s) + "px", height: Math.max(8, w.h * s) + "px" });
+      const t = el("div", "t", w.name);
+      d.title = `${w.name}\n${w.x},${w.y} ${w.w}×${w.h}${w.locked ? " · locked" : ""}${w.open ? "" : " · closed"}`;
+      d.append(t);
+      const grip = el("div", "grip");
+      d.append(grip);
+      d.addEventListener("pointerdown", (e) => startDrag(e, w, e.target === grip ? "size" : "move"));
+      scr.append(d);
+    }
+    drawList();
+    drawPicked();
+    drawOverviews();
+  }
+
+  function startDrag(e, w, kind) {
+    e.preventDefault();
+    picked = w;
+    const s = scaleNow();
+    const start = { x: e.clientX, y: e.clientY, wx: w.x, wy: w.y, ww: w.w, wh: w.h };
+    const move = (ev) => {
+      const dx = Math.round((ev.clientX - start.x) / s), dy = Math.round((ev.clientY - start.y) / s);
+      if (kind === "move") {
+        w.x = Math.min(Math.max(start.wx + dx, -w.w + 40), screenW - 40);
+        w.y = Math.min(Math.max(start.wy + dy, 0), screenH - 20);
+      } else {
+        w.w = Math.max(80, start.ww + dx);
+        w.h = Math.max(40, start.wh + dy);
+      }
+      edits.windows.add(w.name);
+      drawLayout();
+      updateCount();
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); drawLayout(); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    drawLayout();
+  }
+
+  function drawList() {
+    const box = $("wlist");
+    box.innerHTML = "";
+    const q = $("find").value.trim().toLowerCase();
+    const list = wins.filter(w => !q || w.name.toLowerCase().includes(q)).sort((a, b) => (b.open - a.open) || a.name.localeCompare(b.name));
+    for (const w of list.slice(0, 400)) {
+      const r = el("div", "row" + (w === picked ? " sel" : ""));
+      const box2 = el("input"); box2.type = "checkbox"; box2.checked = w.open; box2.title = "Open when the character logs in";
+      box2.addEventListener("click", (e) => e.stopPropagation());
+      box2.addEventListener("change", () => { w.open = box2.checked; edits.windows.add(w.name); updateCount(); drawLayout(); });
+      r.append(box2, el("span", "n", w.name), el("span", "xy", `${w.x},${w.y} ${w.w}×${w.h}`));
+      r.addEventListener("click", () => { picked = w; drawLayout(); });
+      box.append(r);
+    }
+    if (list.length > 400) box.append(el("div", "row", `…and ${list.length - 400} more: type to find one`));
+  }
+
+  function drawPicked() {
+    const p = $("picked");
+    p.hidden = !picked;
+    if (!picked) return;
+    p.innerHTML = "";
+    p.append(el("b", null, picked.name), el("br"));
+    for (const [k, label] of [["x", "x"], ["y", "y"], ["w", "width"], ["h", "height"]]) {
+      const i = el("input"); i.type = "number"; i.value = picked[k]; i.style.width = "70px";
+      i.addEventListener("change", () => { picked[k] = Math.round(Number(i.value) || 0); edits.windows.add(picked.name); updateCount(); drawLayout(); });
+      p.append(el("span", null, " " + label + " "), i);
+    }
+  }
+
+  function drawOverviews() {
+    const box = $("overviews");
+    box.innerHTML = "";
+    box.append(el("b", null, "Overview windows (account)"));
+    if (!data || !data.overviews.length) { box.append(el("div", "note", "None kept in this account file.")); return; }
+    data.overviews.forEach((tabs, i) => {
+      const line = el("div");
+      line.append(el("span", null, (i === 0 ? "overview" : "overview_" + i) + ": "));
+      for (const t of tabs) line.append(el("span", "tab", t));
+      box.append(line);
+    });
+    box.append(el("div", "note", "Every window opens on the last tab clicked anywhere if it has a tab there, else on its first: keep the main tab first."));
+  }
+
+  // ---- Settings ----
+  const TAB_ORDER = ["Display & Graphics", "Audio (profile)", "Interface (profile)", "Gameplay", "Combat", "Audio", "Inactive client muting", "Camera", "User Interface", "Space visuals"];
+
+  function control(kind, value, choices, onChange) {
+    if (kind === "switch" || kind === "bool") {
+      const c = el("input"); c.type = "checkbox";
+      c.checked = value === true || value === 1 || value === "1" || value === "true";
+      c.addEventListener("change", () => onChange(kind === "bool" ? c.checked : (c.checked ? 1 : 0)));
+      return [c];
+    }
+    if (choices && choices.length) {
+      const s = el("select");
+      if (value == null || !choices.some(([v]) => String(v) === String(value))) s.append(new Option(value == null ? "(EVE's default)" : String(value), ""));
+      for (const [v, name] of choices) s.append(new Option(name, v));
+      s.value = value == null ? "" : String(value);
+      s.addEventListener("change", () => { if (s.value !== "") onChange(isNaN(Number(s.value)) ? s.value : (typeof choices[0][0] === "number" ? Number(s.value) : s.value)); });
+      return [s];
+    }
+    if (kind === "slider" || kind === "signed" || kind === "volume") {
+      const r = el("input"); r.type = "range"; r.min = kind === "signed" ? -1 : 0; r.max = 1; r.step = 0.01;
+      r.value = value == null ? 0 : Number(value);
+      const v = el("span", "v", value == null ? "–" : Number(value).toFixed(2));
+      r.addEventListener("input", () => { v.textContent = Number(r.value).toFixed(2); });
+      r.addEventListener("change", () => onChange(Number(r.value)));
+      return [r, v];
+    }
+    if (kind === "scale") {
+      const n = el("input"); n.type = "number"; n.step = 0.05; n.min = 0.5; n.max = 3; n.value = value ?? "";
+      n.addEventListener("change", () => onChange(Number(n.value)));
+      return [n];
+    }
+    const n = el("input"); n.type = "number"; n.value = value ?? ""; n.placeholder = "default";
+    n.addEventListener("change", () => onChange(Math.round(Number(n.value))));
+    return [n];
+  }
+
+  function drawSettings() {
+    const grid = $("sgrid");
+    grid.innerHTML = "";
+    const cards = {};
+    const card = (tab) => {
+      if (!cards[tab]) { cards[tab] = el("div", "card"); cards[tab].append(el("h3", null, tab)); }
+      return cards[tab];
+    };
+    for (const l of data.profileLevers) {
+      const tab = l.section === "device" ? "Display & Graphics" : l.section === "audio" ? "Audio (profile)" : "Interface (profile)";
+      const id = l.key;
+      const cur = id in edits.profile ? edits.profile[id] : data.profileValues[l.key];
+      const row = el("div", "set" + (id in edits.profile ? " changed" : ""));
+      const choices = (l.choices || []).filter(([v]) => !(l.key === "lodQuality" && Number(v) === 0));
+      const parsed = cur == null ? null : (l.kind === "bool" ? cur === "true" || cur === true : isNaN(Number(cur)) ? cur : Number(cur));
+      row.append(el("span", "l", l.label), ...control(l.kind, parsed, choices, (v) => { edits.profile[id] = v; row.classList.add("changed"); updateCount(); }), el("span", "where", "profile"));
+      card(tab).append(row);
+    }
+    for (const l of data.levers) {
+      const id = `${l.file}/${l.section}/${l.key}`;
+      const cur = id in edits.values ? edits.values[id] : data.values[id];
+      const row = el("div", "set" + (id in edits.values ? " changed" : ""));
+      const ctl = control(l.kind, cur, l.choices, (v) => { edits.values[id] = v; row.classList.add("changed"); updateCount(); });
+      const missing = l.file === "character" ? !data.character : !data.account;
+      row.append(el("span", "l", l.label), ...(missing ? [el("span", "none", "no file yet")] : ctl), el("span", "where", l.file));
+      card(l.tab).append(row);
+    }
+    // Default distances (character): warp-to locked.
+    if (data.distances) {
+      const c = card("Combat");
+      const km = (m) => m == null ? "" : m / 1000;
+      for (const [label, key, prop] of [["Default orbit (km)", "orbit", "orbit"], ["Default keep at range (km)", "keepAtRange", "keep"]]) {
+        const row = el("div", "set" + (edits[prop] != null ? " changed" : ""));
+        const n = el("input"); n.type = "number"; n.step = 0.5; n.min = 0; n.max = 250;
+        n.value = edits[prop] != null ? edits[prop] / 1000 : km(data.distances[key]);
+        n.addEventListener("change", () => { edits[prop] = Math.round(Number(n.value) * 1000); row.classList.add("changed"); updateCount(); });
+        row.append(el("span", "l", label), n, el("span", "where", "character"));
+        c.append(row);
+      }
+      const row = el("div", "set");
+      row.append(el("span", "l", "Default warp to"), el("b", null, "0 km 🔒"), el("span", "where", "never written"));
+      row.title = "Anything else gets pilots killed (Tsa, 8 Dec): the simulator never changes it.";
+      c.append(row);
+    }
+    for (const tab of [...TAB_ORDER, ...Object.keys(cards).filter(t => !TAB_ORDER.includes(t))]) if (cards[tab]) grid.append(cards[tab]);
+  }
+
+  // ---- Shortcuts ----
+  let listening = null;
+  function drawKeys() {
+    const t = $("keys");
+    t.innerHTML = "";
+    const head = el("tr");
+    head.append(el("th", null, "Command (EVE's name)"), el("th", null, "Shortcut"), el("th"));
+    t.append(head);
+    const rows = new Map(data.shortcuts.map(s => [s.command, s.keys]));
+    for (const [cmd, keys] of Object.entries(edits.shortcuts)) rows.set(cmd, keys);
+    if (listening && !rows.has(listening)) rows.set(listening, null);
+    const takenBy = (combo, me) => [...rows.entries()].find(([c, k]) => c !== me && k && combo && k.length === combo.length && k.every(x => combo.includes(x)));
+    for (const [cmd, keys] of [...rows.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const tr = el("tr", cmd in edits.shortcuts ? "changed" : "");
+      const shown = el("td");
+      if (listening === cmd) shown.append(el("span", "listen", "Press the keys… (Esc to stop)"));
+      else if (keys) shown.append(...comboText(keys).split("-").map(k => el("span", "key", k)).flatMap((k, i) => i ? [document.createTextNode(" "), k] : [k]));
+      else shown.append(el("span", "note", "(None)"));
+      const act = el("td");
+      const set = el("button", "btn small", "Set");
+      set.addEventListener("click", () => { listening = cmd; drawKeys(); });
+      const clear = el("button", "btn small", "Clear");
+      clear.addEventListener("click", () => { edits.shortcuts[cmd] = null; updateCount(); drawKeys(); });
+      act.append(set, document.createTextNode(" "), clear);
+      tr.append(el("td", null, cmd), shown, act);
+      t.append(tr);
+    }
+    window.__takenBy = takenBy;
+  }
+
+  const MODS = { Control: 17, Shift: 16, Alt: 18 };
+  window.addEventListener("keydown", (e) => {
+    if (!listening) return;
+    e.preventDefault();
+    if (e.key === "Escape") { listening = null; drawKeys(); return; }
+    if (e.key in MODS) return; // wait for the real key
+    const combo = [];
+    if (e.ctrlKey) combo.push(17);
+    if (e.shiftKey) combo.push(16);
+    if (e.altKey) combo.push(18);
+    combo.push(e.keyCode);
+    const cmd = listening;
+    listening = null;
+    const other = window.__takenBy(combo, cmd);
+    if (other && !confirm(`${comboText(combo)} is ${other[0]}'s now. Give it to ${cmd}? ${other[0]} loses it, as in game.`)) { drawKeys(); return; }
+    edits.shortcuts[cmd] = combo;
+    updateCount();
+    drawKeys();
+  });
+  window.addEventListener("mousedown", (e) => {
+    if (!listening || (e.button !== 3 && e.button !== 4)) return;
+    e.preventDefault();
+    const cmd = listening;
+    listening = null;
+    edits.shortcuts[cmd] = [e.button === 3 ? 5 : 6];
+    updateCount();
+    drawKeys();
+  });
+  $("addcmd").addEventListener("click", () => {
+    const c = $("newcmd").value.trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c)) { say("That isn't a command name.", "bad"); return; }
+    listening = c;
+    drawKeys();
+  });
+
+  // ---- Saving ----
+  async function save() {
+    const changes = {
+      values: edits.values,
+      profile_values: edits.profile,
+      windows: wins.filter(w => edits.windows.has(w.name)).map(w => ({ name: w.name, x: w.x, y: w.y, w: w.w, h: w.h, open: !!w.open })),
+      shortcuts: edits.shortcuts,
+      screen: edits.windows.size ? [screenW, screenH] : null,
+      orbit: edits.orbit,
+      keep_at_range: edits.keep,
+    };
+    $("save").disabled = true;
+    say("Writing…");
+    try {
+      const msg = await invoke("sim_write", { profile: $("profile").value, character: data.character ?? null, changes });
+      await read(data.character);
+      say(msg, "ok");
+    } catch (e) {
+      say(String(e), "bad");
+      updateCount();
+    }
+  }
+
+  // ---- Fresh client ----
+  for (const b of document.querySelectorAll("[data-size]")) b.addEventListener("click", () => {
+    const [w, h] = b.dataset.size.split(",");
+    $("fw").value = w; $("fh").value = h;
+    if (w === "3840") { $("fmode").value = "fixed"; $("fs").value = 1.5; }
+  });
+  $("make").addEventListener("click", async () => {
+    try {
+      const msg = await invoke("sim_new_profile", {
+        name: $("fname").value.trim(), fixed: $("fmode").value === "fixed",
+        width: Number($("fw").value), height: Number($("fh").value), left: Number($("fl").value), top: Number($("ft").value),
+        uiScale: Number($("fs").value), low: $("flow").checked, shipNames: $("fnames").checked,
+      });
+      say(msg, "ok");
+      await loadProfiles();
+    } catch (e) { say(String(e), "bad"); }
+  });
+
+  // ---- Wiring ----
+  for (const b of $("tabs").querySelectorAll("button")) b.addEventListener("click", () => {
+    for (const x of $("tabs").querySelectorAll("button")) x.classList.toggle("on", x === b);
+    for (const p of document.querySelectorAll(".pane")) p.hidden = p.id !== "pane-" + b.dataset.pane;
+  });
+  $("profile").addEventListener("change", () => read(null));
+  $("character").addEventListener("change", () => read(Number($("character").value) || null));
+  $("again").addEventListener("click", () => read(data && data.character));
+  $("undo").addEventListener("click", () => read(data && data.character));
+  $("save").addEventListener("click", save);
+  $("showClosed").addEventListener("change", drawLayout);
+  $("find").addEventListener("input", drawList);
+  window.addEventListener("resize", () => data && drawLayout());
+  $("home").addEventListener("click", () => { location.href = window.__PEEPSHOW__ ? "peepshow.html" : "index.html"; });
+  (async () => { try { await loadProfiles(); await read(null); } catch (e) { say(String(e), "bad"); } })();
+</script>
+</body>
+</html>

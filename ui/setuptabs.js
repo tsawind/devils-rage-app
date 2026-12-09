@@ -4,6 +4,7 @@
     ["profiles.html", "Client settings", "Copy one client's settings to the others, profiles, backups"],
     ["tuning.html", "Client tuning", "Sound, graphics and multibox presets, plus a setup guide"],
     ["setups.html", "Setups", "Where every client opens, each account's keys, overview and effects, compare setups"],
+    ["simulator.html", "Simulator", "A profile's windows, settings and shortcuts without EVE open: see them, change them, write them back; make fresh clients"],
     ["tidy.html", "Tidy", "What's in EVE's settings folder and your recordings: what's in use, old copies and backups to zip or put in the Recycle Bin"],
   ];
   const here = location.pathname.split("/").pop() || "";
@@ -26,7 +27,7 @@
   // in the Devils app. In Peepshow, Setups stands alone; in the app, its tab opens Peepshow.
   // 8 Dec: Tidy works in both programs, so Peepshow shows Setups and Tidy as tabs.
   if (window.__PEEPSHOW__) {
-    for (const [page, name, what] of TABS.filter(t => t[0] === "setups.html" || t[0] === "tidy.html")) {
+    for (const [page, name, what] of TABS.filter(t => t[0] === "setups.html" || t[0] === "simulator.html" || t[0] === "tidy.html")) {
       const a = document.createElement("a");
       a.href = page; a.textContent = name; a.title = what;
       if (page === here) a.className = "on";
