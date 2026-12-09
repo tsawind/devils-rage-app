@@ -194,26 +194,39 @@ pub fn covers_screen(captioned: bool, window: Spot, screen: Spot) -> bool {
 /// on its screen while it's in front.
 pub fn is_fullscreen(handle: isize) -> bool {
     let Some(window) = win::window_rect(handle) else { return false };
-    let captioned = win::captioned(handle);
-    if win::screen_of(window).is_some_and(|screen| covers_screen(captioned, window, screen)) {
-        return true;
+    if win::captioned(handle) {
+        return false;
     }
-    // Its profile says Fullscreen (one moved off its screen before it went fullscreen counts too).
-    !captioned && crate::startline::known_profile_of_window(handle).flatten().is_some_and(|p| profile_fullscreen(&p))
+    // 8 Dec (Tsa: fullscreen "really freaked out", Fixed Window at 3840×2160 "really good"): its
+    // profile decides when it's known. A screen-sized Fixed Window is an ordinary window (bars and
+    // previews over it are fine); EVE's Fullscreen is left alone even when it isn't filling its
+    // screen (one moved before it went fullscreen).
+    match crate::startline::known_profile_of_window(handle).flatten().and_then(|p| profile_window_mode(&p)) {
+        Some(mode) => mode == 0,
+        None => win::screen_of(window).is_some_and(|screen| covers_screen(false, window, screen)),
+    }
 }
 
-/// Whether a profile is set to EVE's Fullscreen (`WindowMode` 0 in its core_public__.yaml).
-pub fn profile_fullscreen(profile: &str) -> bool {
-    // Read again at most every 5 s (the bars ask for every frameless client on every look).
-    static READ: Mutex<Option<HashMap<String, (bool, Instant)>>> = Mutex::new(None);
-    if let Some((full, at)) = READ.lock().unwrap().as_ref().and_then(|m| m.get(profile).copied()) {
+/// A profile's display mode (`WindowMode` in its core_public__.yaml: 0 Fullscreen, 1 Window
+/// mode, 2 Fixed Window), read again at most every 5 s (the bars ask on every look).
+pub fn profile_window_mode(profile: &str) -> Option<i64> {
+    static READ: Mutex<Option<HashMap<String, (Option<i64>, Instant)>>> = Mutex::new(None);
+    if let Some((mode, at)) = READ.lock().unwrap().as_ref().and_then(|m| m.get(profile).copied()) {
         if at.elapsed() < Duration::from_secs(5) {
-            return full;
+            return mode;
         }
     }
-    let full = crate::profiles::root().ok().and_then(|root| std::fs::read_to_string(root.join(format!("settings_{profile}")).join("core_public__.yaml")).ok()).is_some_and(|text| crate::setups::device_value(&text, "WindowMode") == Some("0"));
-    READ.lock().unwrap().get_or_insert_with(HashMap::new).insert(profile.to_string(), (full, Instant::now()));
-    full
+    let mode = crate::profiles::root()
+        .ok()
+        .and_then(|root| std::fs::read_to_string(root.join(format!("settings_{profile}")).join("core_public__.yaml")).ok())
+        .and_then(|text| crate::setups::device_value(&text, "WindowMode").and_then(|v| v.parse().ok()));
+    READ.lock().unwrap().get_or_insert_with(HashMap::new).insert(profile.to_string(), (mode, Instant::now()));
+    mode
+}
+
+/// Whether a profile is set to EVE's Fullscreen.
+pub fn profile_fullscreen(profile: &str) -> bool {
+    profile_window_mode(profile) == Some(0)
 }
 
 /// Where the bar goes over a client (physical pixels), given the visible frame of the client and
