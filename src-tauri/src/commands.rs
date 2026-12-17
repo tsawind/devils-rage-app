@@ -60,6 +60,7 @@ pub struct SettingsView {
     channel: &'static str,
     start_page: String,
     autostart: bool,
+    start_minimized: bool,
     pop_out_on_top: bool,
     has_pop_out_position: bool,
     developer: bool,
@@ -99,6 +100,7 @@ pub fn get_settings(app: AppHandle) -> SettingsView {
         channel: s.channel(&app).as_str(),
         start_page: s.start_page.clone().unwrap_or_else(|| "home".into()),
         autostart,
+        start_minimized: s.start_minimized(),
         pop_out_on_top: s.pop_out_on_top(),
         has_pop_out_position: s.scanner_bounds.is_some() || !s.scanner_bounds_by.is_empty(),
         developer: s.developer,
@@ -157,6 +159,7 @@ pub fn set_setting(app: AppHandle, key: String, value: Value) -> Result<(), Stri
         }
         "chat_log_location" => s.chat_log_location = Some(value.as_bool().unwrap_or(true)),
         "clipboard_scans" => s.clipboard_scans = Some(value.as_bool().unwrap_or(true)),
+        "start_minimized" => s.start_minimized = Some(value.as_bool().unwrap_or(true)),
         "autostart" => {
             #[cfg(desktop)]
             {

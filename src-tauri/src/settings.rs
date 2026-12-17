@@ -53,6 +53,11 @@ pub struct Settings {
     /// Scanner pop-out stays on top of other windows (EVE). Missing = yes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pop_out_on_top: Option<bool>,
+    /// 17 Dec (Tsa: "make both apps start minimized by default, if someone has the 'start with
+    /// windows' checked"): started with Windows, the Devils app's window starts minimized and
+    /// Peepshow stays in the tray. Missing = yes. Each program keeps its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_minimized: Option<bool>,
     /// Main window: [x, y, width, height] in screen pixels, and maximised or not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_bounds: Option<[i32; 4]>,
@@ -97,6 +102,10 @@ impl Settings {
 
     pub fn pop_out_on_top(&self) -> bool {
         self.pop_out_on_top.unwrap_or(true)
+    }
+
+    pub fn start_minimized(&self) -> bool {
+        self.start_minimized.unwrap_or(true)
     }
 
     pub fn channel(&self, app: &AppHandle) -> Channel {

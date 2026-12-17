@@ -147,7 +147,8 @@
     <label title="Previews for clients still at the login / character-select screen"><input type="checkbox" id="pLogins"> Previews for login screens too</label>
     <label title="A slim bar on each client: move it, camera, pop-out, minimise, close, its profile in ⚙"><input type="checkbox" id="cbEvery"> A client bar on every client</label>
     <label title="A client goes back to its spot when it starts or logs in"><input type="checkbox" id="cwAuto"> Put clients back on their spots</label>
-    <label title="Start Peepshow (in the tray, no window) when Windows starts"><input type="checkbox" id="psAuto"> Start Peepshow with Windows</label>
+    <label title="Start Peepshow when Windows starts"><input type="checkbox" id="psAuto"> Start Peepshow with Windows</label>
+    <label title="Started with Windows, Peepshow stays in the tray (no window) until you open it" id="psMinBox" hidden><input type="checkbox" id="psMin"> Start minimized (in the tray)</label>
   </div>
   <details class="more" id="powerBox"><summary>Client power: clients you're not looking at</summary>
   <!-- 28 Nov: clients you're not looking at use less of the PC. -->
@@ -271,8 +272,11 @@
   document.getElementById("cpKeys").addEventListener("click", (e) => { e.preventDefault(); location.href = "clientkeys.html"; });
   document.getElementById("cpTune").addEventListener("click", (e) => { e.preventDefault(); location.href = "tunepc.html"; });
   const psAuto = document.getElementById("psAuto");
-  invoke("get_settings").then(s => { psAuto.checked = !!(s && s.autostart); }).catch(() => {});
-  psAuto.addEventListener("change", () => invoke("set_setting", { key: "autostart", value: psAuto.checked }).catch(e => { soon.textContent = String(e); }));
+  // 17 Dec: "Start minimized" shows when Start with Windows is on (on unless switched off).
+  const psMin = document.getElementById("psMin"), psMinBox = document.getElementById("psMinBox");
+  invoke("get_settings").then(s => { psAuto.checked = !!(s && s.autostart); psMin.checked = !(s && s.start_minimized === false); psMinBox.hidden = !psAuto.checked; }).catch(() => {});
+  psAuto.addEventListener("change", () => { psMinBox.hidden = !psAuto.checked; invoke("set_setting", { key: "autostart", value: psAuto.checked }).catch(e => { soon.textContent = String(e); }); });
+  psMin.addEventListener("change", () => invoke("set_setting", { key: "start_minimized", value: psMin.checked }).catch(e => { soon.textContent = String(e); }));
   document.getElementById("psEveo").addEventListener("click", async () => { try { soon.textContent = await invoke("import_eveo"); } catch (e) { soon.textContent = String(e); } });
   document.getElementById("psUpdates").addEventListener("click", () => { invoke("check_updates").catch(() => {}); soon.textContent = "Checking for updates…"; });
 

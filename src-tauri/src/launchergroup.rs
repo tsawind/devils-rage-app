@@ -34,7 +34,11 @@ pub async fn launch_account(account: String) -> Result<String, String> {
 /// launcher is the window in front and nothing covers that spot; it's put back where it was.
 /// 30 Nov (Home): start one account, or one of its characters, with a chosen client profile:
 /// the launcher's profile for that account is set, the client starts, and after 12 s the
-/// account goes back to the profile it had (so its next normal launch is as before).
+/// account goes back to its own (default) profile (so its next normal launch is as before).
+/// 17 Dec (Tsa: "It's okay to launch with a certain profile, just make sure that the app puts it
+/// back to the accounts 'default' profile again"): it's put back whenever it was changed, also
+/// when the launch itself fails, and to the profile the launcher had before when Your accounts
+/// has no default for the account.
 #[tauri::command]
 pub async fn launch_with_profile(account: String, character: Option<String>, profile: Option<String>, own: Option<String>) -> Result<String, String> {
     let clean = |v: Option<String>| v.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
@@ -44,31 +48,48 @@ pub async fn launch_with_profile(account: String, character: Option<String>, pro
         // its own. A wrong one is set (and checked); if it can't be, nothing is launched.
         let wanted = profile.clone().or(own.clone());
         let mut said = Vec::new();
+        let mut before: Option<String> = None;
         if let Some(w) = &wanted {
-            let before = imp::set_profile(&account, w)?;
-            if !before.eq_ignore_ascii_case(w) {
-                said.push(format!("{account} was on profile \"{before}\": set to {w} for this launch."));
+            let was = imp::set_profile(&account, w)?;
+            if !was.eq_ignore_ascii_case(w) {
+                said.push(format!("{account} was on profile \"{was}\": set to {w} for this launch."));
             }
+            before = Some(was);
         }
+        // Where it goes back to: its own (default) profile, else what the launcher had.
+        let home = own.clone().or_else(|| before.clone().filter(|b| !b.trim().is_empty()));
+        let changed_for_now = match (&wanted, &home) {
+            (Some(w), Some(h)) => !w.eq_ignore_ascii_case(h),
+            _ => false,
+        };
         let started = match &character {
             Some(c) => imp::play_character(&account, c),
             None => imp::play_account(&account),
-        }?;
-        said.insert(0, started);
-        // Another profile than its own just for this launch: put its own back once the client
-        // has started, and read it again a few seconds later.
-        if let (Some(p), Some(o)) = (&profile, &own) {
-            if !p.eq_ignore_ascii_case(o) {
-                std::thread::sleep(std::time::Duration::from_secs(12));
-                let back = imp::set_profile(&account, o).and_then(|_| {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    imp::profile_now(&account)
-                });
-                match back {
-                    Ok(now) if now.trim().eq_ignore_ascii_case(o) => said.push(format!("{account} is back on its own profile {o} (checked).")),
-                    Ok(now) => said.push(format!("⚠ {account} shows profile \"{now}\", not its own {o}: set it by hand before launching it again.")),
-                    Err(e) => said.push(format!("⚠ {account} may not be back on profile {o}: {e}")),
+        };
+        let started = match started {
+            Ok(s) => s,
+            Err(e) => {
+                if let (true, Some(h)) = (changed_for_now, &home) {
+                    let back = imp::set_profile(&account, h).map(|_| format!(" {account} was put back on profile {h}.")).unwrap_or_else(|e2| format!(" ⚠ {account} may still be on profile {}: set it back to {h} by hand ({e2}).", wanted.clone().unwrap_or_default()));
+                    return Err(format!("{e}{back}"));
                 }
+                return Err(e);
+            }
+        };
+        said.insert(0, started);
+        // Another profile than its default just for this launch: put the default back once the
+        // client has started, and read it again a few seconds later.
+        if let (true, Some(h)) = (changed_for_now, &home) {
+            std::thread::sleep(std::time::Duration::from_secs(12));
+            let back = imp::set_profile(&account, h).and_then(|_| {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                imp::profile_now(&account)
+            });
+            let which = if own.is_some() { "its default profile" } else { "the profile it had" };
+            match back {
+                Ok(now) if now.trim().eq_ignore_ascii_case(h) => said.push(format!("{account} is back on {which} {h} (checked).")),
+                Ok(now) => said.push(format!("⚠ {account} shows profile \"{now}\", not {which} {h}: set it by hand before launching it again.")),
+                Err(e) => said.push(format!("⚠ {account} may not be back on {which} {h}: {e}")),
             }
         }
         Ok(said.join("\n"))

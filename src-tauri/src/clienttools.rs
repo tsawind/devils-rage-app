@@ -561,9 +561,13 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     crate::mailbox::start(crate::mailbox::To::Peepshow, peepshow_message);
     follow_app_files();
     let _ = crate::previews::open_previews(app.clone());
-    if !std::env::args().any(|a| a == "--hidden") {
+    // "--hidden": the Devils app started it (it runs alongside, in the tray). Started with
+    // Windows: in the tray too unless Settings → Start minimized is off (17 Dec).
+    let hidden = std::env::args().any(|a| a == "--hidden") || (crate::started_with_windows() && crate::settings::load(app).start_minimized());
+    if !hidden {
         std::thread::spawn(|| open_window(None));
     }
+    crate::refresh_autostart(app);
     #[cfg(desktop)]
     crate::updates::start(app.clone());
     Ok(())

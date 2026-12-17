@@ -477,6 +477,31 @@ fn own_taskbar_identity(id: &str) {
     }
 }
 
+/// 17 Dec: what Windows passes a program it starts at log-in (the autostart entry).
+pub const STARTED_WITH_WINDOWS: &str = "--autostart";
+
+/// Started by Windows at log-in (Start with Windows), not by hand.
+pub fn started_with_windows() -> bool {
+    std::env::args().any(|a| a == STARTED_WITH_WINDOWS)
+}
+
+/// 17 Dec: an autostart entry made by an older build had no "--autostart" (or Peepshow's
+/// "--hidden"): writing it again gives it the current one. Only when it's on.
+pub fn refresh_autostart(app: &tauri::AppHandle) {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        let launcher = app.autolaunch();
+        if launcher.is_enabled().unwrap_or(false) {
+            if let Err(e) = launcher.enable() {
+                log::warn!("couldn't refresh the Start with Windows entry: {e}");
+            }
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+}
+
 /// The Devils app (src/main.rs), or Peepshow when `run_peepshow` set it.
 pub fn run(context: tauri::Context<tauri::Wry>) {
     mainthread::log_panics();
@@ -546,8 +571,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             )
             .plugin(tauri_plugin_autostart::init(
                 tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-                // Peepshow started with Windows stays in the tray (no window).
-                if tools { Some(vec!["--hidden"]) } else { None },
+                // 17 Dec: both programs started with Windows say so; Settings → "Start minimized"
+                // (on unless switched off) then decides: the Devils app's window minimized,
+                // Peepshow in the tray (no window). Older entries are rewritten at start.
+                Some(vec![STARTED_WITH_WINDOWS]),
             ));
     }
 
@@ -991,6 +1018,11 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             mainwindow::remember(&handle, &window);
             layout(&window);
             let _ = window.show();
+            if started_with_windows() && settings::load(&handle).start_minimized() {
+                log::info!("started with Windows: the window starts minimized (Settings → Start minimized)");
+                let _ = window.minimize();
+            }
+            refresh_autostart(&handle);
             watch_first_load();
             mainwindow::follow_pages(handle.clone());
             location::start(handle.clone());

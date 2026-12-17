@@ -61,6 +61,11 @@
       <div class="l">Start with Windows<small>Opens the app when you log in to Windows</small></div>
       <button class="tg" data-key="autostart" aria-label="Start with Windows"></button>
     </div>
+    <!-- 17 Dec: shown when Start with Windows is on. -->
+    <div class="row" id="startMinRow" hidden>
+      <div class="l">Start minimized<small>Started with Windows, the app's window starts minimized on the taskbar</small></div>
+      <button class="tg" data-key="start_minimized" aria-label="Start minimized"></button>
+    </div>
   </section>
 
   <section>
@@ -212,6 +217,7 @@
       seg.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.v === value));
     });
     document.querySelectorAll(".tg").forEach(t => t.classList.toggle("on", !!state[t.dataset.key]));
+    document.getElementById("startMinRow").hidden = !state.autostart;
     document.querySelectorAll(".dev").forEach(r => r.hidden = !state.developer);
     if (state.last_check_secs_ago != null) {
       $("lastWhen").textContent = `Last checked ${ago(state.last_check_secs_ago)}`;
