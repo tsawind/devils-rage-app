@@ -1182,12 +1182,17 @@ pub fn find(view: &View, sky: &mut Sky, rings: Option<(Rings, f64)>) -> Option<F
     let g = m.grey.as_ref().unwrap();
     let w = m.w as i64;
     let mm_base = transpose(&stand());
-    let mut found: Vec<(f64, f64, f64)> = Vec::new();
-    let mut row_at = vec![0usize; using.len()];
-    let mut col_at = vec![0i64; using.len()];
-    let mut keep = vec![true; using.len()];
+    // dev.423 (Tsa on VIII: the search while the sky is lost cost 70-200 ms of a picture): the
+    // pitches shared out over the cores, each worked out exactly as before and put back in order,
+    // so the answer is the same, only sooner.
+    let mut pitches = Vec::new();
     let mut pitch = -PI;
     while pitch < PI - 1e-9 {
+        pitches.push(pitch);
+        pitch += step;
+    }
+    let using = &using;
+    let one_pitch = |pitch: f64, row_at: &mut [usize], col_at: &mut [i64], keep: &mut [bool], out: &mut Vec<(f64, f64, f64)>| {
         let mm = mul(&mm_base, &rotation_about(&[1.0, 0.0, 0.0], -pitch));
         let axis = axis_for_pitch(pitch);
         let mut kept = 0;
@@ -1225,13 +1230,33 @@ pub fn find(view: &View, sky: &mut Sky, rings: Option<(Rings, f64)>) -> Option<F
             if c >= need {
                 let (va, vb) = (saa - sa * sa / c, sbb - sb * sb / c);
                 if va > 0.0 && vb > 0.0 {
-                    found.push((yaw, pitch, (sab - sa * sb / c) / (va * vb).sqrt()));
+                    out.push((yaw, pitch, (sab - sa * sb / c) / (va * vb).sqrt()));
                 }
             }
             yaw += step;
         }
-        pitch += step;
-    }
+    };
+    let one_pitch = &one_pitch;
+    let chunk = pitches.len().div_ceil(paint_cores()).max(1);
+    let mut found: Vec<(f64, f64, f64)> = std::thread::scope(|sc| {
+        let parts: Vec<_> = pitches
+            .chunks(chunk)
+            .map(|part| {
+                sc.spawn(move || {
+                    background_thread();
+                    let mut row_at = vec![0usize; using.len()];
+                    let mut col_at = vec![0i64; using.len()];
+                    let mut keep = vec![true; using.len()];
+                    let mut out = Vec::new();
+                    for &pitch in part {
+                        one_pitch(pitch, &mut row_at, &mut col_at, &mut keep, &mut out);
+                    }
+                    out
+                })
+            })
+            .collect();
+        parts.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
     if found.is_empty() {
         return None;
     }

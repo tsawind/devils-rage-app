@@ -1,0 +1,15 @@
+[package]
+name = "pshar"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+jpeg-encoder = "0.6"
+log = "0.4"
+tauri = { path = "stubs/tauri" }
+tokio = { path = "stubs/tokio" }
+[profile.release]
+debug = false
+opt-level = 3

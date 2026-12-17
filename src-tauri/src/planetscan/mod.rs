@@ -52,6 +52,9 @@ const MIN_SKY: f64 = 0.25;
 /// Following from the last facing (a small search near it) needs less: a broad ring leaves about
 /// a third of the picture as sky even near level with it.
 const FOLLOW_MIN_SKY: f64 = 0.15;
+/// dev.423: how long after the last facing the follow also looks where the turn was heading (a
+/// facing found there must match the coarse sky at least 0.5, where an ordinary follow takes 0.45).
+const COAST_FOR: Duration = Duration::from_millis(600);
 
 pub struct Frame {
     pub w: usize,
@@ -303,6 +306,9 @@ struct Session {
     live_painted: Option<(f64, f64, Instant)>,
     /// The facing this picture came from the live sky (never painted from).
     by_live: bool,
+    /// dev.423: the last facing the sky gave, how fast it was turning then (radians a second, yaw
+    /// and pitch) and when.
+    motion: Option<(f64, f64, f64, f64, Instant)>,
 }
 
 /// Measuring a gas giant's rings from over its poles: the top first, then the bottom (with what
@@ -314,8 +320,13 @@ enum RingPole {
 
 /// Recording for testing: a picture every 200 ms (full size, JPEG) with a note of what the app
 /// made of it, to one file in the recordings folder; at most 3 minutes. Written by its own thread.
+/// dev.423: a recording's first 45 s keep every picture the scan works on (the rig replays them at
+/// the pace they came: 5 a second can't show how the facing is followed through a fast turn), then
+/// 5 a second. Pictures the writer can't keep up with are left out (their numbers show the gap).
+const RECORD_FULL_FOR: Duration = Duration::from_secs(45);
+
 struct Recorder {
-    tx: std::sync::mpsc::Sender<(Arc<Frame>, String)>,
+    tx: std::sync::mpsc::SyncSender<(Arc<Frame>, String)>,
     started: Instant,
     last: Option<Instant>,
     frames: u32,
@@ -414,6 +425,7 @@ impl Default for Session {
             live_sky: None,
             live_painted: None,
             by_live: false,
+            motion: None,
         }
     }
 }
@@ -468,7 +480,7 @@ impl Engine {
         }
         let dir = crate::devrec::recordings(app)?;
         let path = dir.join(format!("scan2-{stamp}.bin"));
-        let (tx, rx) = std::sync::mpsc::channel::<(Arc<Frame>, String)>();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Arc<Frame>, String)>(8);
         let inner = self.0.clone();
         let out = path.clone();
         std::thread::Builder::new()
@@ -611,7 +623,7 @@ impl Session {
     fn record(&mut self, f: &Arc<Frame>, engine: &Inner) {
         let (expired, due, ms) = match self.recorder.as_ref() {
             None => return,
-            Some(r) => (r.started.elapsed() > Duration::from_secs(3600), r.last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)), r.started.elapsed().as_millis() as u64),
+            Some(r) => (r.started.elapsed() > Duration::from_secs(3600), r.started.elapsed() < RECORD_FULL_FOR || r.last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)), r.started.elapsed().as_millis() as u64),
         };
         if expired {
             self.recorder = None;
@@ -625,9 +637,10 @@ impl Session {
         let note = json!({ "ms": ms, "frame": f.n, "w": f.w, "h": f.h, "say": say, "status": self.status(engine) }).to_string();
         let Some(rec) = self.recorder.as_mut() else { return };
         rec.last = Some(Instant::now());
-        rec.frames += 1;
-        if rec.tx.send((f.clone(), note)).is_err() {
-            self.recorder = None;
+        match rec.tx.try_send((f.clone(), note)) {
+            Ok(()) => rec.frames += 1,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => self.recorder = None,
         }
     }
     fn ui_path(&self) -> Option<PathBuf> {
@@ -937,6 +950,36 @@ impl Session {
                     break;
                 }
             }
+            // dev.423 (Tsa on VIII: "it keeps losing the sky"; he turns 100° a second): a picture or
+            // two after letting go, the facing has run on past the ±10° the follow looks round the
+            // last one. Look round where the turn was heading too (the follow's own checks).
+            if !pose.placed && sky_usable {
+                if let Some((my, mp, vy, vp, at)) = self.motion.filter(|m| m.4.elapsed() < COAST_FOR && m.2.hypot(m.3) > 15.0 * DEG) {
+                    let ahead = at.elapsed().as_secs_f64();
+                    let coast = (my + vy * ahead, (mp + vp * ahead).clamp(-89.0 * DEG, 89.0 * DEG));
+                    if apart(coast, now) > 3.0 * DEG {
+                        for id in tries.iter() {
+                            let Some(sky) = self.skies.get_mut(id) else { continue };
+                            if sky.mirrored != pose.mirrored {
+                                continue;
+                            }
+                            // A little surer than an ordinary follow: it's where the turn was heading, not where it was.
+                            if let Some(fo) = sky::follow(&view, sky, coast, None).ok().filter(|fo| fo.coarse >= 0.5) {
+                                self.fast_turn = true;
+                                pose.before = Some(now);
+                                pose.yaw = fo.yaw;
+                                pose.pitch = fo.pitch;
+                                pose.placed = true;
+                                pose.coarse = fo.coarse;
+                                pose.stars = fo.stars;
+                                pose.level = fo.level;
+                                pose.sky_of = Some(*id);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             // dev.348: the sky as it looks right now (darkened while a resource is lit).
             if !pose.placed && sky_usable {
                 if let Some((pid, key, live)) = self.live_sky.as_mut() {
@@ -975,6 +1018,18 @@ impl Session {
                 self.lost_since = None;
             } else if self.lost_since.is_none() {
                 self.lost_since = Some(Instant::now());
+            }
+            // dev.423: how fast it's turning, from the sky's facings (not the planet map's).
+            if pose.placed && !pose.by_planet {
+                let at = Instant::now();
+                self.motion = Some(match self.motion {
+                    Some((y, p, vy, vp, t)) if at.duration_since(t) <= Duration::from_millis(300) => {
+                        let dt = at.duration_since(t).as_secs_f64().max(0.005);
+                        let dy = (pose.yaw - y).sin().atan2((pose.yaw - y).cos());
+                        (pose.yaw, pose.pitch, 0.5 * vy + 0.5 * dy / dt, 0.5 * vp + 0.5 * (pose.pitch - p) / dt, at)
+                    }
+                    _ => (pose.yaw, pose.pitch, 0.0, 0.0, at),
+                });
             }
         }
         let lost_long = self.lost_since.is_some_and(|t| t.elapsed() > Duration::from_millis(400));
@@ -2150,7 +2205,41 @@ fn record_loop(inner: Arc<Inner>, rx: std::sync::mpsc::Receiver<(Arc<Frame>, Str
     let part_path = |k: u32| PathBuf::from(format!("{}-{k:03}.bin", stem.display()));
     let (mut part, mut n, mut bytes, mut files) = (0u32, 0u32, 0u64, 0u32);
     let mut out: Option<(std::io::BufWriter<std::fs::File>, Instant)> = None;
-    while let Ok((f, note)) = rx.recv() {
+    // dev.423: up to 3 pictures at a time, made JPEG side by side (one at a time kept up with 8 a
+    // second at most), then written in order.
+    let mut batch: Vec<(Arc<Frame>, String)> = Vec::new();
+    let mut done: std::collections::VecDeque<(String, Option<Vec<u8>>)> = std::collections::VecDeque::new();
+    'pictures: loop {
+        if done.is_empty() {
+            batch.clear();
+            match rx.recv() {
+                Ok(first) => batch.push(first),
+                Err(_) => break,
+            }
+            while batch.len() < 3 {
+                match rx.try_recv() {
+                    Ok(more) => batch.push(more),
+                    Err(_) => break,
+                }
+            }
+            let jpegs: Vec<Option<Vec<u8>>> = std::thread::scope(|sc| {
+                let jobs: Vec<_> = batch
+                    .iter()
+                    .map(|(f, _)| {
+                        sc.spawn(move || {
+                            sky::background_thread();
+                            let mut jpeg = Vec::with_capacity(512 * 1024);
+                            jpeg_encoder::Encoder::new(&mut jpeg, 85).encode(&f.bgra, f.w as u16, f.h as u16, jpeg_encoder::ColorType::Bgra).ok().map(|_| jpeg)
+                        })
+                    })
+                    .collect();
+                jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
+            });
+            for ((_, note), jpeg) in batch.drain(..).zip(jpegs) {
+                done.push_back((note, jpeg));
+            }
+        }
+        let Some((note, jpeg)) = done.pop_front() else { continue };
         if out.as_ref().is_none_or(|(_, t)| t.elapsed() >= Duration::from_secs(30)) {
             if let Some((mut w, _)) = out.take() {
                 let _ = w.flush();
@@ -2167,18 +2256,15 @@ fn record_loop(inner: Arc<Inner>, rx: std::sync::mpsc::Receiver<(Arc<Frame>, Str
                 Err(e) => {
                     inner.state.lock().unwrap().event(json!({ "kind": "error", "text": format!("Recording: couldn't write {} ({e})", p.display()) }));
                     inner.state.lock().unwrap().recorder = None;
-                    break;
+                    break 'pictures;
                 }
             }
         }
-        let Some((w, _)) = out.as_mut() else { break };
-        let mut jpeg = Vec::with_capacity(512 * 1024);
-        if jpeg_encoder::Encoder::new(&mut jpeg, 85).encode(&f.bgra, f.w as u16, f.h as u16, jpeg_encoder::ColorType::Bgra).is_err() {
-            continue;
-        }
+        let Some((w, _)) = out.as_mut() else { break 'pictures };
+        let Some(jpeg) = jpeg else { continue };
         let ok = w.write_all(&(note.len() as u32).to_le_bytes()).is_ok() && w.write_all(note.as_bytes()).is_ok() && w.write_all(&(jpeg.len() as u32).to_le_bytes()).is_ok() && w.write_all(&jpeg).is_ok();
         if !ok {
-            break;
+            break 'pictures;
         }
         n += 1;
         bytes += 8 + note.len() as u64 + jpeg.len() as u64;
