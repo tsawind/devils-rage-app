@@ -172,6 +172,9 @@ pub struct SeatCharacter {
     pub docked: Option<bool>,
     #[serde(default)]
     pub system: Option<String>,
+    /// 17 Dec: the ship it's in (SeAT's last ESI copy), for the in-space warning ("in an Archon").
+    #[serde(default)]
+    pub ship: Option<String>,
     /// 6 Dec: when it last logged in (ESI, unix seconds), from any PC.
     #[serde(default)]
     pub last_login: Option<i64>,
@@ -322,41 +325,140 @@ fn write_json(path: PathBuf, value: &impl Serialize) -> Result<(), String> {
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
-/// 30 Nov (Tsa: "we need a warning check if logging into characters that are in space"): which of
-/// these characters SeAT last saw in space (name, system).
-pub fn in_space(app: &AppHandle, names: &[String]) -> Vec<(String, String)> {
+/// 30 Nov (Tsa: "we need a warning check if logging into characters that are in space").
+/// 17 Dec (Tsa: launching his PI 2 group put a character in an Archon in space, with no
+/// warning): where each character is, from SeAT itself when it answers (the app's key, a few
+/// seconds at most), else this PC's copy of Your accounts, which is only as new as the last time
+/// that page synced. Name (lower case) → (docked, system, ship).
+async fn whereabouts(app: &AppHandle) -> HashMap<String, (Option<bool>, String, Option<String>)> {
+    let mut out: HashMap<String, (Option<bool>, String, Option<String>)> = HashMap::new();
+    for c in load_seat(app).accounts.iter().flat_map(|a| a.characters.iter()) {
+        out.insert(c.name.to_lowercase(), (c.docked, c.system.clone().unwrap_or_default(), c.ship.clone()));
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(6), crate::seatapi::get_json(app, "launch-groups.json")).await {
+        Ok(Ok(v)) => {
+            for c in v["accounts"].as_array().into_iter().flatten().flat_map(|a| a["characters"].as_array().cloned().unwrap_or_default()) {
+                if let Some(n) = c["name"].as_str() {
+                    out.insert(n.to_lowercase(), (c["docked"].as_bool(), c["system"].as_str().unwrap_or_default().to_string(), c["ship"].as_str().map(str::to_string)));
+                }
+            }
+        }
+        Ok(Err(e)) => log::info!("in-space check: SeAT not asked ({e}); using this PC's copy"),
+        Err(_) => log::info!("in-space check: SeAT took too long; using this PC's copy"),
+    }
+    out
+}
+
+/// "J145735 · in an Archon" (what's known of it).
+fn where_text(system: &str, ship: Option<&str>) -> String {
+    let ship = ship.map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("in {} {s}", if s.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" }));
+    [Some(system.trim().to_string()).filter(|s| !s.is_empty()), ship].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// The characters SeAT last saw in space, of these names: (name, "system · in a ship").
+pub async fn in_space_now(app: &AppHandle, names: &[String]) -> Vec<(String, String)> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let at = whereabouts(app).await;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for n in names {
+        if let Some((Some(false), system, ship)) = at.get(&n.trim().to_lowercase()) {
+            if !out.iter().any(|(m, _)| m.eq_ignore_ascii_case(n.trim())) {
+                out.push((n.trim().to_string(), where_text(system, ship.as_deref())));
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn characters_in_space(app: AppHandle, names: Vec<String>) -> Vec<(String, String)> {
+    in_space_now(&app, &names).await
+}
+
+/// The characters a launch group logs in: the launcher's group as Peepshow last read it ("Read
+/// every account") and the group of that name in Your accounts, both (17 Dec: a group changed in
+/// the launcher since the last read was missed). Whether either knows the group at all.
+pub fn group_characters(app: &AppHandle, group: &str) -> (Vec<String>, bool) {
+    let survey = read_survey(app);
+    let mut known = false;
+    let mut names: Vec<String> = Vec::new();
+    for g in survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().filter(|g| g["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(group.trim()))) {
+        known = true;
+        names.extend(g["members"].as_array().into_iter().flatten().filter_map(|m| m["character"].as_str()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
+    }
     let seat = load_seat(app);
-    seat.accounts
-        .iter()
-        .flat_map(|a| a.characters.iter())
-        .filter(|c| c.docked == Some(false) && names.iter().any(|n| n.trim().eq_ignore_ascii_case(&c.name)))
-        .map(|c| (c.name.clone(), c.system.clone().unwrap_or_default()))
-        .collect()
+    if let Some(g) = seat.groups.iter().find(|g| g.name.eq_ignore_ascii_case(group.trim())) {
+        known = true;
+        let prefs = load_prefs(app).groups.get(&g.id.to_string()).cloned().unwrap_or_default();
+        let logins_off = prefs.skipped.iter().any(|s| s == crate::cycle::LOGIN_SCREENS);
+        names.extend(group_entries(g, &prefs, &login_labels(&seat), logins_off).into_iter().map(|(_, _, c)| c).filter(|c| !c.is_empty()));
+    }
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    (names, known)
 }
 
+/// The characters a launch group logs in that SeAT last saw in space.
 #[tauri::command]
-pub fn characters_in_space(app: AppHandle, names: Vec<String>) -> Vec<(String, String)> {
-    in_space(&app, &names)
+pub async fn launch_group_in_space(app: AppHandle, group: String) -> Vec<(String, String)> {
+    let (names, _) = group_characters(&app, &group);
+    in_space_now(&app, &names).await
 }
 
-/// The characters a launcher launch group logs in (from Peepshow's last "Read every account"),
-/// SeAT last saw in space.
+/// 17 Dec: before launching a group: who's in space, and whether the app knows who's in it.
 #[tauri::command]
-pub fn launch_group_in_space(app: AppHandle, group: String) -> Vec<(String, String)> {
-    let survey: serde_json::Value = crate::shared::app_config(&app, "launcher-survey.json")
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
-    let names: Vec<String> = survey["manage_launch_groups"]["groups"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|g| g["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(group.trim())))
-        .flat_map(|g| g["members"].as_array().cloned().unwrap_or_default())
-        .filter_map(|m| m["character"].as_str().map(str::to_string))
-        .filter(|n| !n.is_empty())
-        .collect();
-    in_space(&app, &names)
+pub async fn launch_group_check(app: AppHandle, group: String) -> serde_json::Value {
+    let (names, known) = group_characters(&app, &group);
+    let away = in_space_now(&app, &names).await;
+    serde_json::json!({ "away": away, "known": known, "characters": names })
+}
+
+/// 17 Dec: a PI launch group, by its name: "PI", "pi2", "PI 3", "PI-alts" (not "Pilots").
+pub fn is_pi_group(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    n.strip_prefix("pi").is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphabetic()))
+}
+
+/// 17 Dec (Tsa: the PI page's Log in "should get tied together with having a PI launchgroup ...
+/// then if any characters need to be launched separately"; "default for a single character should
+/// be the default account profile, only use the PI profiles if it's part of a launch group for
+/// that"): who's due goes in through the PI launch groups that have them (each row with the
+/// profile the group gives it), in the launcher's order; anyone due in no PI group is logged in
+/// on its own with its account's own profile (the launcher's account setting is never changed).
+/// Characters already in game are left out. `due`: the PI page's due characters, in its order.
+pub async fn pi_login_plan(app: &AppHandle, due: &[String]) -> serde_json::Value {
+    let survey = read_survey(app);
+    let mut pi_groups: Vec<String> = survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str()).filter(|n| is_pi_group(n)).map(str::to_string).collect();
+    for g in load_seat(app).groups.iter().filter(|g| is_pi_group(&g.name)) {
+        if !pi_groups.iter().any(|n| n.eq_ignore_ascii_case(&g.name)) {
+            pi_groups.push(g.name.clone());
+        }
+    }
+    let open: Vec<String> = crate::clipboard::open_eve_windows().into_iter().map(|(n, _)| n.to_lowercase()).collect();
+    let is_open = |n: &str| open.iter().any(|o| o == &n.trim().to_lowercase());
+    let mut left: Vec<String> = due.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !is_open(n)).collect();
+    let mut groups = Vec::new();
+    let mut everyone: Vec<String> = Vec::new();
+    for g in &pi_groups {
+        let (chars, _) = group_characters(app, g);
+        let has = |n: &str| chars.iter().any(|c| c.eq_ignore_ascii_case(n));
+        let covers: Vec<String> = left.iter().filter(|n| has(n)).cloned().collect();
+        if covers.is_empty() {
+            continue;
+        }
+        left.retain(|n| !has(n));
+        let others: Vec<String> = chars.iter().filter(|c| !covers.iter().any(|d| d.eq_ignore_ascii_case(c)) && !is_open(c)).cloned().collect();
+        let in_game: Vec<String> = chars.iter().filter(|c| is_open(c)).cloned().collect();
+        everyone.extend(covers.iter().cloned());
+        everyone.extend(others.iter().cloned());
+        groups.push(serde_json::json!({ "name": g, "due": covers, "also": others, "in_game": in_game }));
+    }
+    everyone.extend(left.iter().cloned());
+    let alone: Vec<serde_json::Value> = left.iter().map(|n| serde_json::json!({ "name": n, "account": login_of_character(app, n) })).collect();
+    let away = in_space_now(app, &everyone).await;
+    let in_game: Vec<&String> = due.iter().filter(|n| is_open(n)).collect();
+    serde_json::json!({ "pi_groups": pi_groups, "groups": groups, "alone": alone, "in_game": in_game, "away": away })
 }
 
 /// 30 Nov: the EVE launcher's launch groups (names), from Peepshow's last "Read every account".
@@ -2581,6 +2683,24 @@ mod order_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_groups_are_told_by_name() {
+        for yes in ["PI", "pi2", "PI 3", "PI-alts", " pi1 "] {
+            assert!(is_pi_group(yes), "{yes}");
+        }
+        for no in ["Pilots", "Pirates", "Daisy", "", "API"] {
+            assert!(!is_pi_group(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn the_warning_names_the_ship() {
+        assert_eq!(where_text("J145735", Some("Archon")), "J145735 · in an Archon");
+        assert_eq!(where_text("J145735", Some("Loki")), "J145735 · in a Loki");
+        assert_eq!(where_text("J145735", None), "J145735");
+        assert_eq!(where_text("", Some("Epithal")), "in an Epithal");
+    }
 
     #[test]
     fn numbers_at_the_end_of_names() {

@@ -772,6 +772,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             lastlogin::enter_character,
             launch::characters_in_space,
             launch::launch_group_in_space,
+            launch::launch_group_check,
             launch::launcher_group_names,
             launch::launcher_logins,
             launch::launch_character_named,
@@ -1246,6 +1247,35 @@ fn new_window_handler(
                         log::info!("PI page log in: {character}: {said}");
                         if let Some(view) = app.get_webview(&me) {
                             let detail = serde_json::json!({ "said": said });
+                            let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:played', {{ detail: {detail} }}));"));
+                        }
+                    });
+                }
+                // 17 Dec: the PI page's Log in: which PI launch groups bring in who's due, and who
+                // goes in on their own (launch.rs pi_login_plan). Answered into that page only.
+                "/pi-login-plan" if from_seat(&app, &me) => {
+                    let due: Vec<String> = url.query_pairs().filter(|(k, _)| k == "due").map(|(_, v)| v.chars().take(40).collect()).take(200).collect();
+                    let (app, me) = (app.clone(), me.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let plan = launch::pi_login_plan(&app, &due).await;
+                        if let Some(view) = app.get_webview(&me) {
+                            let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:pi-plan', {{ detail: {plan} }}));"));
+                        }
+                    });
+                }
+                // 17 Dec: start one of the launcher's launch groups (the page asked first about anyone
+                // in space).
+                "/pi-launch-group" if from_seat(&app, &me) => {
+                    let group: String = url.query_pairs().find(|(k, _)| k == "name").map(|(_, v)| v.chars().take(60).collect()).unwrap_or_default();
+                    let (app, me) = (app.clone(), me.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let said = match launchergroup::launch_group(group.clone()).await {
+                            Ok(s) => s,
+                            Err(e) => e,
+                        };
+                        log::info!("PI page launch group {group}: {said}");
+                        if let Some(view) = app.get_webview(&me) {
+                            let detail = serde_json::json!({ "said": said, "group": group });
                             let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:played', {{ detail: {detail} }}));"));
                         }
                     });

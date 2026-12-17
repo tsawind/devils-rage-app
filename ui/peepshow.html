@@ -423,9 +423,18 @@
     const groups = launchGroup.split(";").map(g => g.trim()).filter(Boolean);
     const said = [];
     // 30 Nov: SeAT's last location: ask before logging in characters that are in space.
-    const away = [];
-    for (const g of groups) away.push(...(await invoke("launch_group_in_space", { group: g }).catch(() => [])));
-    if (away.length && !confirm("In space (SeAT's last ESI location):\n" + away.map(([n, s]) => "• " + n + (s ? " in " + s : "")).join("\n") + "\n\nLaunch anyway?")) { qLaunch.disabled = false; soon.textContent = "Not launched."; return; }
+    // 17 Dec (Tsa: a PI group put a character in an Archon in space, no warning): asked of SeAT
+    // itself, and said when the app doesn't know who a group logs in.
+    const away = [], unknown = [];
+    for (const g of groups) {
+      const r = await invoke("launch_group_check", { group: g }).catch(() => ({ away: [], known: true }));
+      away.push(...r.away);
+      if (!r.known) unknown.push(g);
+    }
+    const ask = [];
+    if (away.length) ask.push("In space (SeAT's last ESI location):\n" + away.map(([n, s]) => "• " + n + (s ? " · " + s : "")).join("\n"));
+    if (unknown.length) ask.push("Who " + unknown.join(", ") + " logs in isn't known to the app (after changing a group in the launcher, use Peepshow's Read every account), so nobody in it was checked for being in space.");
+    if (ask.length && !confirm(ask.join("\n\n") + "\n\nLaunch anyway?")) { qLaunch.disabled = false; soon.textContent = "Not launched."; return; }
     for (const [i, g] of groups.entries()) {
       soon.textContent = "Starting " + g + " in the launcher…";
       try { said.push(await invoke("launch_group", { group: g })); }

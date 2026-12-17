@@ -375,10 +375,12 @@
   // ---- Launch groups ---------------------------------------------------------------------------
   const launchOk = new Map();
   async function launchNamed(name) {
-    const away = await invoke("launch_group_in_space", { group: name }).catch(() => []);
-    if (away.length && !(launchOk.get(name) > Date.now())) {
+    // 17 Dec: asked of SeAT itself; said when the app doesn't know who the group logs in.
+    const r = await invoke("launch_group_check", { group: name }).catch(() => ({ away: [], known: true }));
+    if ((r.away.length || !r.known) && !(launchOk.get(name) > Date.now())) {
       launchOk.set(name, Date.now() + 8000);
-      status("In space (SeAT's last ESI location): " + away.map(([n, s]) => n + (s ? " in " + s : "")).join(", ") + ". Press Launch again within 8 s to launch anyway.");
+      const why = r.away.length ? "In space (SeAT's last ESI location): " + r.away.map(([n, s]) => n + (s ? " · " + s : "")).join(", ") + "." : "Who " + name + " logs in isn't known to the app (after changing a group in the launcher, use Peepshow's Read every account), so nobody in it was checked for being in space.";
+      status("⚠ " + why + " Press Launch again within 8 s to launch anyway.");
       return;
     }
     launchOk.delete(name);
