@@ -399,6 +399,12 @@ fn peepshow_message(_app: &AppHandle, message: serde_json::Value) {
             let names: Vec<String> = message.get("names").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             crate::clientbar::set_camera_on(names);
         }
+        // 19 Dec: the hole watch saw something on a client: keep its instant replay (replay.rs).
+        "replay-save" => {
+            if let Some(name) = message.get("name").and_then(serde_json::Value::as_str) {
+                crate::replay::save_after_event(name.to_string());
+            }
+        }
         "open_previews" => {
             crate::mainthread::run(|app| {
                 let _ = crate::previews::open_previews(app.clone());

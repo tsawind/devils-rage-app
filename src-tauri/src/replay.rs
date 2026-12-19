@@ -464,6 +464,32 @@ pub fn save_from_hotkey(app: &AppHandle) {
     });
 }
 
+/// 19 Dec: the hole watch saw something on this client: its instant replay is saved 20 s later
+/// (so the moment and what followed are both in it). Only when it has a replay running; at most
+/// one save a client a minute (an incident's later hits join the first).
+pub fn save_after_event(name: String) {
+    static LAST: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+    if !camrec::is_running(&name, Purpose::Replay) {
+        return;
+    }
+    {
+        let mut last = LAST.lock().unwrap();
+        last.retain(|(_, t)| t.elapsed() < Duration::from_secs(60));
+        if last.iter().any(|(n, _)| *n == name) {
+            return;
+        }
+        last.push((name.clone(), Instant::now()));
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        let Some(app) = crate::mainthread::app() else { return };
+        match save(app, &name) {
+            Ok(text) => log::info!("replay (camera): {text}"),
+            Err(e) => log::warn!("replay (camera): {e}"),
+        }
+    });
+}
+
 // ---------- commands ----------
 
 /// Turn a client's instant replay or surveillance on or off (remembered; it starts by itself

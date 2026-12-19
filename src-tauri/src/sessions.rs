@@ -158,6 +158,15 @@ pub fn note_copy(name: &str, text: &str) {
     s.events += 1;
 }
 
+/// Something the hole watch saw on `name`'s client (an activation, ships in or out): logged
+/// into its session, if it's watching.
+pub fn note_event(name: &str, kind: &str) {
+    let mut guard = ACTIVE.lock().unwrap();
+    let Some(s) = guard.as_mut().and_then(|a| a.get_mut(name)) else { return };
+    append(&s.dir, serde_json::json!({ "t": now_secs(), "kind": "camera", "summary": format!("camera: {kind}"), "system": s.system }));
+    s.events += 1;
+}
+
 /// Remove sessions older than KEEP_DAYS (by their newest file), unless they have a `keep` file
 /// or are running now.
 fn tidy(root: &Path, now: SystemTime) {

@@ -1360,6 +1360,20 @@ fn new_window_handler(
                     }
                 }
                 // 30 Nov: Share a camera says which clients' cameras are on (the bars' 👁).
+                // 19 Dec: a new hole-watch incident on a client (Share a camera): into its watch
+                // session's log, and its instant replay is kept (replay.rs), where it runs.
+                "/camera-hit" if from_mapper(&app, &me) => {
+                    let get = |k: &str| url.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.chars().take(60).collect::<String>()).unwrap_or_default();
+                    let (name, kind) = (get("name"), get("kind"));
+                    if !name.is_empty() {
+                        sessions::note_event(&name, &kind);
+                        if clienttools::peepshow_owns() {
+                            mailbox::send(mailbox::To::Peepshow, serde_json::json!({ "do": "replay-save", "name": name }));
+                        } else {
+                            replay::save_after_event(name);
+                        }
+                    }
+                }
                 "/camera-state" if from_mapper(&app, &me) => {
                     let names: Vec<String> = url.query_pairs().filter(|(k, _)| k == "c").map(|(_, v)| v.chars().take(60).collect()).collect();
                     clientbar::set_camera_on(names);
