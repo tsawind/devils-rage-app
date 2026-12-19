@@ -45,6 +45,7 @@ mod incognito;
 // `deduce` is kept for the profile-folder cleanup (which account each folder belongs to).
 #[allow(dead_code)]
 mod pcaccounts;
+mod eveptemplates;
 mod launch;
 mod lastlogin;
 mod launchergroup;
@@ -1026,6 +1027,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             watch_first_load();
             mainwindow::follow_pages(handle.clone());
             location::start(handle.clone());
+            eveptemplates::start(handle.clone());
             incognito::load(&handle);
             devrec::move_old_recordings(&handle);
             launch::load_account_logins(&handle);
@@ -1282,6 +1284,28 @@ fn new_window_handler(
                             let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:played', {{ detail: {detail} }}));"));
                         }
                     });
+                }
+                // 18 Dec: a template from the PI page into EVE's templates folder (taken out again
+                // after one cycle, or with "Take them out"): eveptemplates.rs.
+                "/pi-template-to-eve" if from_seat(&app, &me) => {
+                    let get = |k: &str| url.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
+                    let (who, planet, what, day) = (get("who"), get("planet"), get("what"), get("day"));
+                    let body = get("body");
+                    let said = match eveptemplates::put(&app, &[&who, &planet, &what], &day, &body) {
+                        Ok(name) => format!("In EVE's templates as “{}”: open the colony's Templates in game. The app takes it out again after one cycle.", name.trim_end_matches(".json")),
+                        Err(e) => e,
+                    };
+                    if let Some(view) = app.get_webview(&me) {
+                        let detail = serde_json::json!({ "said": said });
+                        let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:pi-template', {{ detail: {detail} }}));"));
+                    }
+                }
+                "/pi-template-clear" if from_seat(&app, &me) => {
+                    let gone = eveptemplates::clear(&app, true);
+                    if let Some(view) = app.get_webview(&me) {
+                        let detail = serde_json::json!({ "said": format!("Took {gone} template(s) the app had put in out of EVE's templates folder.") });
+                        let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:pi-template', {{ detail: {detail} }}));"));
+                    }
                 }
                 // 17 Dec: the PI page's Log in: which PI launch groups bring in who's due, and who
                 // goes in on their own (launch.rs pi_login_plan). Answered into that page only.
