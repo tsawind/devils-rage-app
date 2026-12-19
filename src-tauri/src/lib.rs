@@ -325,6 +325,12 @@ fn reload_stale_kept(app: &AppHandle) {
     }
 }
 
+/// The window a page (webview) is in: the main window for "main" and "bar",
+/// its own window for pop-outs.
+pub fn window_of(app: &AppHandle, label: &str) -> Option<Window> {
+    app.get_webview(label).map(|view| view.window())
+}
+
 /// Opens `url` in the main window: mapper pages in the mapper's page, the rest in the other.
 pub(crate) fn go(app: &AppHandle, url: Url) {
     let label = view_for(&url);
