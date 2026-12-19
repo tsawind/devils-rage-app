@@ -1568,7 +1568,7 @@ impl Session {
                 // Beside it, what the scan was made with (SeAT keeps only the levels): EVE's colour
                 // slider above all, since it changes which level each colour stands for.
                 let about = json!({ "planet_id": pid, "planet": pname, "resource": resource, "at": stamp, "coverage": coverage, "slider": slider,
-                    "size": [size.0, size.1], "app": env!("CARGO_PKG_VERSION") });
+                    "size": [size.0, size.1], "app": crate::mainthread::app().map(|a| a.package_info().version.to_string()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()) });
                 jobs.push(Job::WriteFile { path: dir.join("scans").join(format!("{pid}-{}-{stamp}.json", safe_name(&resource))), bytes: about.to_string().into_bytes() });
             }
             if autosave {
