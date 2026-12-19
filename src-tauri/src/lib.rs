@@ -133,6 +133,12 @@ fn main_view_may_go(app: &AppHandle, me: &str, url: &Url) -> bool {
     }
     let belongs = if is_mapper_page(url) {
         MAPPER_VIEW
+    } else if let Some(kept) = kept_view_for(url) {
+        kept
+    } else if is_kept_view(me) && host == host_of(SEAT_URL) {
+        // SeAT's sign-in (and anything else on SeAT) carries on where it started, so signing in
+        // from the PI page comes back to it.
+        return true;
     } else if host == host_of(SEAT_URL) || host == "tauri.localhost" || host == "localhost" || host == host_of(MAPPER_URL) {
         PAGES_VIEW
     } else {
@@ -204,6 +210,39 @@ const BAR_HEIGHT: f64 = 30.0;
 /// SeAT, Your accounts, PI, admin).
 pub const MAPPER_VIEW: &str = "main";
 pub const PAGES_VIEW: &str = "pages";
+/// 18 Dec (Tsa: the PI tab is sluggish; Your accounts should open straight away and sync in the
+/// background): PI and Your accounts each keep their own page loaded under the bar, hidden
+/// while you're elsewhere, so opening them is instant; a hidden one is reloaded quietly when it's
+/// older than KEPT_FRESH (never while you're looking at it). (label, SeAT path, bar site)
+pub const KEPT_VIEWS: [(&str, &str, &str); 2] = [("pi", "/devilsrage/pi", "pi"), ("accounts", "/devilsrage/your-accounts", "accounts")];
+/// Every page under the bar.
+const ALL_VIEWS: [&str; 4] = [MAPPER_VIEW, PAGES_VIEW, KEPT_VIEWS[0].0, KEPT_VIEWS[1].0];
+/// How old a hidden kept page may get before it's reloaded in the background.
+const KEPT_FRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// When each kept page last finished loading.
+static KEPT_LOADED: std::sync::Mutex<[Option<std::time::Instant>; 2]> = std::sync::Mutex::new([None, None]);
+
+/// The kept page (PI, Your accounts) a SeAT address is, if any.
+fn kept_view_for(url: &Url) -> Option<&'static str> {
+    if url.host_str() != Some(host_of(SEAT_URL)) {
+        return None;
+    }
+    let path = url.path().trim_end_matches('/');
+    KEPT_VIEWS.iter().find(|(_, kept, _)| path == *kept).map(|(label, _, _)| *label)
+}
+
+fn is_kept_view(label: &str) -> bool {
+    KEPT_VIEWS.iter().any(|(l, _, _)| *l == label)
+}
+
+/// Which page under the bar an address of ours opens in.
+fn view_for(url: &Url) -> &'static str {
+    if is_mapper_page(url) {
+        MAPPER_VIEW
+    } else {
+        kept_view_for(url).unwrap_or(PAGES_VIEW)
+    }
+}
 
 /// Which of the two is showing.
 static SHOWN: std::sync::Mutex<&'static str> = std::sync::Mutex::new(PAGES_VIEW);
@@ -218,28 +257,77 @@ pub fn shown_view(app: &AppHandle) -> Option<Webview> {
     app.get_webview(*SHOWN.lock().unwrap())
 }
 
-/// Shows one of the main window's two pages and hides the other.
+/// Shows one of the main window's pages and hides the others.
 fn show_view(app: &AppHandle, label: &'static str) {
     *SHOWN.lock().unwrap() = label;
-    let other = if label == MAPPER_VIEW { PAGES_VIEW } else { MAPPER_VIEW };
     if let Some(view) = app.get_webview(label) {
         let _ = view.show();
         let _ = view.set_focus();
     }
-    if let Some(view) = app.get_webview(other) {
-        let _ = view.hide();
+    for other in ALL_VIEWS.into_iter().filter(|l| *l != label) {
+        if let Some(view) = app.get_webview(other) {
+            let _ = view.hide();
+        }
     }
 }
 
-/// The window a page (webview) is in: the main window for "main" and "bar",
-/// its own window for pop-outs.
-pub fn window_of(app: &AppHandle, label: &str) -> Option<Window> {
-    app.get_webview(label).map(|view| view.window())
+/// PI / Your accounts: shows the kept page straight away. It's loaded (again) only if it isn't
+/// on its page any more (signed out, or you went elsewhere on SeAT in it).
+fn show_kept(app: &AppHandle, site: &str) {
+    let Some(&(label, path, _)) = KEPT_VIEWS.iter().find(|(_, _, s)| *s == site) else { return };
+    let Some(view) = app.get_webview(label) else {
+        if let Some(url) = site_url(app, site) {
+            go(app, url);
+        }
+        return;
+    };
+    let on_page = view.url().ok().is_some_and(|u| u.host_str() == Some(host_of(SEAT_URL)) && u.path().trim_end_matches('/') == path);
+    if !on_page {
+        if let Some(url) = site_url(app, site) {
+            let _ = view.navigate(url);
+        }
+    }
+    show_view(app, label);
+}
+
+/// Reloads hidden kept pages that are older than KEPT_FRESH (every minute; not while the
+/// main window is minimized, and never the one you're looking at).
+fn refresh_kept() {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let _ = tauri::async_runtime::spawn_blocking(|| mainthread::run(reload_stale_kept)).await;
+        }
+    });
+}
+
+fn reload_stale_kept(app: &AppHandle) {
+    if app.get_window(MAIN_WINDOW).and_then(|w| w.is_minimized().ok()).unwrap_or(true) {
+        return;
+    }
+    let shown = *SHOWN.lock().unwrap();
+    let loaded = *KEPT_LOADED.lock().unwrap();
+    for (i, (label, path, _)) in KEPT_VIEWS.iter().enumerate() {
+        let stale = match loaded[i] {
+            Some(at) => at.elapsed() >= KEPT_FRESH,
+            None => false,
+        };
+        if *label == shown || !stale {
+            continue;
+        }
+        let Some(view) = app.get_webview(label) else { continue };
+        let on_page = view.url().ok().is_some_and(|u| u.host_str() == Some(host_of(SEAT_URL)) && u.path().trim_end_matches('/') == *path);
+        if on_page {
+            log::info!("{label}: reloading in the background (older than {} min)", KEPT_FRESH.as_secs() / 60);
+            let _ = view.eval("location.reload()");
+            KEPT_LOADED.lock().unwrap()[i] = Some(std::time::Instant::now());
+        }
+    }
 }
 
 /// Opens `url` in the main window: mapper pages in the mapper's page, the rest in the other.
 pub(crate) fn go(app: &AppHandle, url: Url) {
-    let label = if is_mapper_page(&url) { MAPPER_VIEW } else { PAGES_VIEW };
+    let label = view_for(&url);
     if let Some(view) = app.get_webview(label) {
         let _ = view.navigate(url);
     }
@@ -271,7 +359,7 @@ fn layout(window: &Window) {
         let _ = bar.set_position(LogicalPosition::new(0.0, 0.0));
         let _ = bar.set_size(LogicalSize::new(size.width, BAR_HEIGHT));
     }
-    for label in [MAPPER_VIEW, PAGES_VIEW] {
+    for label in ALL_VIEWS {
         if let Some(page) = app.get_webview(label) {
             let _ = page.set_position(LogicalPosition::new(0.0, BAR_HEIGHT));
             let _ = page.set_size(LogicalSize::new(size.width, (size.height - BAR_HEIGHT).max(0.0)));
@@ -316,7 +404,8 @@ pub fn bar_action(app: &AppHandle, action: &str) {
     match action {
         "home" => go(app, home_url()),
         "mapper" => show_mapper(app),
-        "seat" | "accounts" | "pi" => {
+        "accounts" | "pi" => show_kept(app, action),
+        "seat" => {
             if let Some(url) = site_url(app, action) {
                 go(app, url);
             }
@@ -737,6 +826,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::save_stack_order,
             launch::seat_assets,
             launch::seat_asset_mode,
+            launch::seat_asset_watch,
             launch::group_accounts_from_launcher,
             previews::import_eveo,
             launch::launch_groups,
@@ -966,7 +1056,15 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             // The mapper's page starts loading straight away (hidden until you open it), so
             // it's ready, and live location and scans have somewhere to go.
             let mapper_start = site_url(&handle, "mapper").map(WebviewUrl::External).unwrap_or(WebviewUrl::App("index.html".into()));
-            for (label, start) in [(MAPPER_VIEW, mapper_start), (PAGES_VIEW, WebviewUrl::App("index.html".into()))] {
+            // 18 Dec: PI and Your accounts start loading too, hidden, so they open at once.
+            let kept_start = |site: &str| site_url(&handle, site).map(WebviewUrl::External).unwrap_or(WebviewUrl::App("index.html".into()));
+            let views: [(&'static str, WebviewUrl); 4] = [
+                (MAPPER_VIEW, mapper_start),
+                (PAGES_VIEW, WebviewUrl::App("index.html".into())),
+                (KEPT_VIEWS[0].0, kept_start(KEPT_VIEWS[0].2)),
+                (KEPT_VIEWS[1].0, kept_start(KEPT_VIEWS[1].2)),
+            ];
+            for (label, start) in views {
                 let view = window.add_child(
                     WebviewBuilder::new(label, start)
                         .background_color(Color(13, 13, 16, 255))
@@ -987,13 +1085,18 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                                 if label == PAGES_VIEW && matches!(payload.event(), PageLoadEvent::Finished) {
                                     PAGES_LOADED.store(true, std::sync::atomic::Ordering::SeqCst);
                                 }
+                                if let Some(i) = KEPT_VIEWS.iter().position(|(l, _, _)| *l == label) {
+                                    if matches!(payload.event(), PageLoadEvent::Finished) {
+                                        KEPT_LOADED.lock().unwrap()[i] = Some(std::time::Instant::now());
+                                    }
+                                }
                             }
                         })
                         .on_new_window(new_window_handler(handle.clone(), marker.clone(), label.into())),
                     LogicalPosition::new(0.0, BAR_HEIGHT),
                     LogicalSize::new(inner.width, (inner.height - BAR_HEIGHT).max(0.0)),
                 )?;
-                if label == MAPPER_VIEW {
+                if label != PAGES_VIEW {
                     let _ = view.hide();
                 }
             }
@@ -1029,6 +1132,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             refresh_autostart(&handle);
             watch_first_load();
             mainwindow::follow_pages(handle.clone());
+            refresh_kept();
             location::start(handle.clone());
             eveptemplates::start(handle.clone());
             incognito::load(&handle);
@@ -1309,6 +1413,46 @@ fn new_window_handler(
                         let detail = serde_json::json!({ "said": format!("Took {gone} template(s) the app had put in out of EVE's templates folder.") });
                         let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:pi-template', {{ detail: {detail} }}));"));
                     }
+                }
+                // 18 Dec (Tsa: one Your accounts page; the launcher scan and the spy signs on it):
+                // SeAT's Your accounts asks for this PC's launcher summary and spy check, answered
+                // into that page only (it shows them and sends them nowhere). Mark / unmark a spy,
+                // read the launcher again, check for app updates.
+                "/pc-intel" | "/pc-spy" | "/launcher-read" | "/check-updates" if me == "accounts" && from_seat(&app, &me) => {
+                    let get = |k: &str| url.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
+                    let path = url.path().to_string();
+                    let (name, on) = (get("name"), get("on") == "1");
+                    let (app, me) = (app.clone(), me.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let mut said = String::new();
+                        match path.as_str() {
+                            "/pc-spy" => {
+                                if let Err(e) = pcaccounts::pc_set_spy(app.clone(), name.clone(), on) {
+                                    said = e;
+                                } else {
+                                    said = format!("{name}: {}", if on { "marked as a spy on this PC" } else { "not a spy any more" });
+                                }
+                            }
+                            "/launcher-read" => {
+                                said = match launchergroup::launcher_survey().await {
+                                    Ok(text) | Err(text) => text,
+                                };
+                            }
+                            "/check-updates" => {
+                                commands::check_updates(app.clone());
+                                said = "Checking for app updates…".into();
+                            }
+                            _ => {}
+                        }
+                        let for_read = app.clone();
+                        let (launcher, spies) = tauri::async_runtime::spawn_blocking(move || (launcherintel::launcher_summary(for_read.clone()), launcherintel::spy_check(for_read)))
+                            .await
+                            .unwrap_or_default();
+                        let detail = serde_json::json!({ "launcher": launcher, "spies": spies, "said": said });
+                        if let Some(view) = app.get_webview(&me) {
+                            let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:pc-intel', {{ detail: {detail} }}));"));
+                        }
+                    });
                 }
                 // 17 Dec: the PI page's Log in: which PI launch groups bring in who's due, and who
                 // goes in on their own (launch.rs pi_login_plan). Answered into that page only.

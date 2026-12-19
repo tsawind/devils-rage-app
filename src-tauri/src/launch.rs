@@ -1411,6 +1411,51 @@ async fn asset_mode_on_seat(app: &AppHandle, scope: &str, mode: &Option<String>,
     Ok(said["message"].as_str().unwrap_or("Saved.").to_string())
 }
 
+/// 18 Dec (Tsa: Discord bot alerts added and removed per row on Assets): one system's alert on or
+/// off (SeAT asks the mapper, whose bot DMs you when an exit opens near there). This PC's saved
+/// copy gets the change too, so the bell stays as set.
+#[tauri::command]
+pub async fn seat_asset_watch(app: AppHandle, system: i64, on: bool, max_jumps: Option<u8>) -> Result<String, String> {
+    let body = serde_json::json!({ "system": system, "on": on, "max_jumps": max_jumps.unwrap_or(5) });
+    let said: serde_json::Value = if crate::seatapi::key(&app).is_some() {
+        let (status, said) = crate::seatapi::post_json(&app, "assets/watch", body).await?;
+        if status >= 300 {
+            return Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
+        }
+        said
+    } else {
+        let (cookies, xsrf) = crate::launch::seat_write_session(&app).await?;
+        let response = crate::http_client()
+            .post(format!("{}/devilsrage/assets/watch", crate::SEAT_URL))
+            .header("Accept", "application/json")
+            .header("Cookie", cookies)
+            .header("X-XSRF-TOKEN", xsrf)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = response.status();
+        let said: serde_json::Value = response.json().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
+        }
+        said
+    };
+    if let Some(path) = config_file(&app, "assets-snapshot.json") {
+        if let Some(mut saved) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
+            if let Some(places) = saved["places"].as_array_mut() {
+                for place in places.iter_mut().filter(|p| p["id"].as_i64() == Some(system)) {
+                    place["watch"] = if on { serde_json::json!(max_jumps.unwrap_or(5)) } else { serde_json::Value::Null };
+                }
+            }
+            let _ = write_json(path, &saved);
+        }
+    }
+    Ok(said["message"].as_str().unwrap_or("Saved.").to_string())
+}
+
 /// 7 Dec (Tsa: Assets "should be easy"): the Devils app keeps this PC's Assets copy fresh in the
 /// background (every 30 minutes, with its key), so the page opens current and works offline.
 pub fn start_assets_refresh(app: AppHandle) {

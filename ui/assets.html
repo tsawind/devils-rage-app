@@ -114,6 +114,15 @@
   .acts li.off { opacity: .4; }
   .kv { display: grid; grid-template-columns: 170px 1fr; gap: 4px 12px; font-size: 13px; }
   .kv b { color: var(--muted); font-weight: 500; }
+  .collbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+  .collbar input[type=search] { background: #0d0d10; border: 1px solid var(--line); border-radius: 6px; color: var(--text); padding: 2px 8px; font: inherit; min-width: 200px; }
+  table.t td.num, table.t th.num { text-align: right; white-space: nowrap; }
+  .bell { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; color: var(--muted); }
+  .bell.on { border-color: var(--warn); color: var(--warn); }
+  .route { font-size: 12px; color: var(--muted); }
+  .route b { color: var(--text); font-weight: 500; }
+  .near { color: var(--ok); }
+  .planline { font-size: 12px; color: #f0c040; }
 </style>
 </head>
 <body>
@@ -137,6 +146,9 @@
   <div class="card scope" id="scope" hidden></div>
   <div class="grid" id="overview"></div>
 
+
+  <details class="section" id="collSection" open><summary><h2>Everything you have <span class="note">where it is, on whom, what it is · routes from home through the chain · 🔔 = the Discord bot DMs you when an exit opens near there</span></h2></summary>
+  <div class="card" id="collection"><span class="note">Load from SeAT first.</span></div></details>
 
   <details class="section" open><summary><h2>If nothing is done</h2></summary>
   <div class="card" id="nothing"><span class="note">Load from SeAT first.</span></div></details>
@@ -1045,7 +1057,102 @@
       ${empty.length ? `<div class="note" style="margin-top:4px">Coffin hulls with nobody who can fly them: <span class="short">${empty.map(r => esc(r.h.type) + (r.h.name ? " “" + esc(r.h.name) + "”" : "")).join(", ")}</span> (see Pilots needed in the plan)</div>` : ""}
       ${body ? `<table class="t"><tr><th>Coffin</th><th>Hull</th><th>Holds</th><th>Would carry</th><th>Status</th></tr>${body}</table>` : `<p class="note">No coffins ticked yet: tick Coffins (or Can coffin) on the characters in Your accounts.</p>`}`;
   }
-  function render() { scope(); overview(); corpBanner(); nothing(); roles(); coffins(); clones(); hulls(); needs(); draw(); }
+  // ---------- 18 Dec: everything you have (where / who / what) ----------
+  let coll = { by: store.get("collBy", "where"), q: "", open: new Set() };
+  const secTxt = (s) => s == null ? "" : ` (${Number(s).toFixed(1)})`;
+  // What the plan says for a place, in the mode that applies (the same list, not a separate page).
+  function placePlan(p) {
+    if (!mode) return "";
+    const r = p.route || {};
+    const out = r.exit ? `out via ${r.exit.name}${r.hub ? ` → ${r.hub.name} (${r.exit.jumps + r.hub.jumps} gate jumps)` : ""}` : "";
+    if (p.home) return mode === "vacation" ? "Pack what's worth it (Plan below); the rest stays" : mode === "war" ? "Fight from here; pack what you don't fight in" : "Everything into coffins (Plan below)" + (out ? ` · or move ${out}` : "");
+    if (mode === "eviction" && r.from_home != null && r.from_home <= 3 && !r.wormhole) return "Close to home: a landing spot for what comes out";
+    return "Safe where it is";
+  }
+  function routeTxt(p) {
+    const r = p.route;
+    if (p.home) return `<span class="route"><b>${esc(HOME())}</b> (home)</span>`;
+    if (!r) return data.mapper ? `<span class="route">no route</span>` : `<span class="route">mapper not reached</span>`;
+    const bits = [];
+    if (r.from_home != null) bits.push(`<b>${r.from_home}</b> jumps from ${esc(HOME())}`);
+    if (r.exit) bits.push(r.exit.jumps === 0 ? `<span class="near">is an exit</span>` : `<span class="${r.exit.jumps <= 5 ? "near" : ""}">${r.exit.jumps} from exit ${esc(r.exit.name)}</span>`);
+    if (r.hub) bits.push(r.hub.jumps === 0 ? `trade hub` : `${r.hub.jumps} to ${esc(r.hub.name)}`);
+    if (!bits.length) bits.push(r.wormhole ? "wormhole, not on the chain now" : "no route now");
+    return `<span class="route">${bits.join(" · ")}</span>`;
+  }
+  function collection() {
+    const el = $("collection");
+    if (!data) return;
+    const items = data.items || [], places = data.places || [], clonesL = data.clones || [];
+    const q = coll.q.trim().toLowerCase();
+    const hit = (t) => !q || String(t || "").toLowerCase().includes(q);
+    const total = places.reduce((a, p) => a + (p.value || 0), 0);
+    let h = `<div class="collbar"><span class="pills">${[["where", "Where"], ["who", "Who"], ["what", "What"]].map(([k, t]) => `<button class="pill${coll.by === k ? " on" : ""}" data-by="${k}">${t}</button>`).join("")}</span>
+      <input type="search" id="collQ" placeholder="find a ship, item, place or character" value="${esc(coll.q)}">
+      <span class="note">${isk(total)} ISK in ${places.length} systems · ${items.length.toLocaleString()} stacks · ${clonesL.length} jump clones${data.count > items.length ? ` (first ${items.length.toLocaleString()} of ${data.count.toLocaleString()})` : ""}</span></div>`;
+    if (data.mapper && data.mapper.exits && data.mapper.exits.length) h += `<p class="note">Exits on ${esc((data.mapper.maps || []).join(", "))} now: ${data.mapper.exits.map(esc).join(", ")}${data.mapper.discord ? "" : " · link Discord on the mapper for 🔔 alerts"}</p>`;
+    const itemsAt = (pred) => items.filter(pred).filter(x => hit(x.type) || hit(x.name) || hit(x.place) || hit(x.owner) || hit(x.group));
+    const list = (xs, n = 40) => `<table class="t"><tr><th>What</th><th>Whose</th><th>Where</th><th class="num">Qty</th><th class="num">ISK</th></tr>${xs.slice(0, n).map(x => `<tr><td>${esc(x.type)}${x.name ? ` <span class="note">“${esc(x.name)}”</span>` : ""}${x.ship && x.assembled ? ' <span class="tag">assembled</span>' : ""}${x.in ? ` <span class="note">in ${esc(x.in)}</span>` : ""}</td><td>${esc(x.owner)}</td><td>${esc(x.place)}</td><td class="num">${x.qty.toLocaleString()}</td><td class="num">${isk(x.value)}</td></tr>`).join("")}${xs.length > n ? `<tr><td colspan="5" class="note">…and ${xs.length - n} more</td></tr>` : ""}</table>`;
+    if (coll.by === "where") {
+      h += `<table class="t"><tr><th>System</th><th>Route</th><th class="num">ISK</th><th>What's there</th>${mode ? "<th>Plan</th>" : ""}<th></th></tr>`;
+      for (const p of places) {
+        const here = itemsAt(x => x.system === p.id);
+        const cl = clonesL.filter(c => c.system === p.id);
+        if (q && !here.length && !hit(p.name) && !(p.pilots || []).some(hit) && !cl.some(c => hit(c.character))) continue;
+        const open = coll.open.has("w" + p.id);
+        h += `<tr><td><a class="jump" data-open="w${p.id}">${esc(p.name)}</a>${secTxt(p.security)}${p.home ? ' <span class="tag hi">home</span>' : ""}</td><td>${routeTxt(p)}</td><td class="num">${isk(p.value)}</td>
+          <td class="note">${p.items} stacks${p.ships ? ` · ${p.ships} ships` : ""}${p.clones ? ` · ${p.clones} clones` : ""}${(p.pilots || []).length ? ` · here now: ${p.pilots.map(esc).join(", ")}` : ""}${p.owners && p.owners.length ? `<br>${p.owners.slice(0, 4).map(esc).join(", ")}${p.owners.length > 4 ? "…" : ""}` : ""}</td>
+          ${mode ? `<td class="planline">${esc(placePlan(p))}</td>` : ""}
+          <td>${p.home || (p.route && p.route.wormhole) ? "" : `<button class="bell${p.watch != null ? " on" : ""}" data-bell="${p.id}" title="${p.watch != null ? `On: a DM when an exit opens within ${p.watch} jumps. Click to stop.` : "Get a Discord DM when an exit opens within 5 jumps of here"}">🔔</button>`}</td></tr>`;
+        if (open) h += `<tr><td colspan="${mode ? 6 : 5}">${list(here.sort((a, b) => b.value - a.value))}${cl.length ? `<div class="note">Jump clones: ${cl.map(c => `${esc(c.character)} (${c.implants} implants, ${isk(c.value)})`).join(", ")}</div>` : ""}</td></tr>`;
+      }
+      h += `</table>`;
+    } else if (coll.by === "who") {
+      const owners = new Map();
+      for (const x of items) { const o = owners.get(x.owner) || { name: x.owner, value: 0, n: 0, ships: 0, places: new Set(), division: x.division }; o.value += x.value; o.n++; o.ships += x.ship ? 1 : 0; o.places.add(x.place); owners.set(x.owner, o); }
+      for (const c of clonesL) { const o = owners.get(c.character) || { name: c.character, value: 0, n: 0, ships: 0, places: new Set(), division: null }; o.value += c.value; owners.set(c.character, o); }
+      const pilotBy = new Map(pilots().map(p => [p.name, p]));
+      h += `<table class="t"><tr><th>Who</th><th>Now</th><th class="num">ISK</th><th>Has</th></tr>`;
+      for (const o of [...owners.values()].sort((a, b) => b.value - a.value)) {
+        const mine = itemsAt(x => x.owner === o.name), cl = clonesL.filter(c => c.character === o.name);
+        if (q && !mine.length && !hit(o.name)) continue;
+        const p = pilotBy.get(o.name), open = coll.open.has("o" + o.name);
+        h += `<tr><td><a class="jump" data-open="o${esc(o.name)}">${esc(o.name)}</a>${o.division ? ' <span class="tag">division</span>' : ""}${p && p.alpha != null ? ` <span class="tag ${p.alpha ? "alpha" : "omega"}">${p.alpha ? "α" : "Ω"}</span>` : ""}</td>
+          <td class="note">${p ? `${esc(p.system || "?")}${p.ship ? " · " + esc(p.ship) : ""}${p.implants ? ` · ${p.implants} implants (${isk(p.implants_value)})` : ""}` : ""}</td><td class="num">${isk(o.value)}</td>
+          <td class="note">${o.n} stacks${o.ships ? ` · ${o.ships} ships` : ""} in ${o.places.size} places${cl.length ? ` · ${cl.length} jump clones` : ""}</td></tr>`;
+        if (open) h += `<tr><td colspan="4">${list(mine.sort((a, b) => b.value - a.value))}${cl.length ? `<table class="t"><tr><th>Clone</th><th>Where</th><th>Implants</th><th class="num">ISK</th></tr>${cl.map(c => `<tr><td>${esc(c.name || "jump clone")}</td><td>${esc(c.place)}${c.home ? ' <span class="tag hi">home</span>' : ""}</td><td class="note">${(c.implant_names || []).map(esc).join(", ") || "none"}</td><td class="num">${isk(c.value)}</td></tr>`).join("")}</table>` : ""}</td></tr>`;
+      }
+      h += `</table>`;
+    } else {
+      const groups = new Map();
+      for (const x of items) { const g = groups.get(x.group || "Other") || { name: x.group || "Other", value: 0, n: 0, places: new Set() }; g.value += x.value; g.n += x.qty; g.places.add(x.place); groups.set(g.name, g); }
+      h += `<table class="t"><tr><th>What</th><th class="num">Count</th><th class="num">ISK</th><th>Where</th></tr>`;
+      for (const g of [...groups.values()].sort((a, b) => b.value - a.value)) {
+        const mine = itemsAt(x => (x.group || "Other") === g.name);
+        if (q && !mine.length && !hit(g.name)) continue;
+        const open = coll.open.has("g" + g.name);
+        h += `<tr><td><a class="jump" data-open="g${esc(g.name)}">${esc(g.name)}</a></td><td class="num">${g.n.toLocaleString()}</td><td class="num">${isk(g.value)}</td><td class="note">${[...g.places].slice(0, 3).map(esc).join(", ")}${g.places.size > 3 ? ` +${g.places.size - 3}` : ""}</td></tr>`;
+        if (open) h += `<tr><td colspan="4">${list(mine.sort((a, b) => b.value - a.value))}</td></tr>`;
+      }
+      h += `</table>`;
+    }
+    h += `<p class="note" id="collSay"></p>`;
+    el.innerHTML = h;
+    el.querySelectorAll("[data-by]").forEach(b => b.onclick = () => { coll.by = b.dataset.by; store.set("collBy", coll.by); collection(); });
+    el.querySelectorAll("[data-open]").forEach(a => a.onclick = () => { const k = a.dataset.open; coll.open.has(k) ? coll.open.delete(k) : coll.open.add(k); collection(); });
+    const qi = $("collQ");
+    qi.oninput = () => { coll.q = qi.value; clearTimeout(qi._t); qi._t = setTimeout(() => { collection(); const n = $("collQ"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
+    el.querySelectorAll("[data-bell]").forEach(b => b.onclick = async () => {
+      if (data.viewing_as) { $("collSay").textContent = "Read only while viewing as someone."; return; }
+      const id = Number(b.dataset.bell), p = places.find(x => x.id === id), on = p.watch == null;
+      b.disabled = true;
+      try { $("collSay").textContent = await invoke("seat_asset_watch", { system: id, on, maxJumps: 5 }); p.watch = on ? 5 : null; }
+      catch (e) { $("collSay").textContent = String(e); }
+      collection();
+    });
+  }
+
+  function render() { scope(); overview(); corpBanner(); collection(); nothing(); roles(); coffins(); clones(); hulls(); needs(); draw(); }
 
   // ---------- actions ----------
   async function load(offline) {
