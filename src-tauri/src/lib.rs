@@ -56,6 +56,7 @@ mod commands;
 mod clienttools;
 mod devrec;
 mod replay;
+mod sessions;
 mod mailbox;
 mod mainthread;
 mod shared;
@@ -745,6 +746,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             replay::replay_settings_set,
             replay::replay_status,
             replay::replay_open,
+            sessions::sessions_list,
+            sessions::sessions_act,
             previews::preview_clients,
             previews::preview_frame,
             previews::preview_gpu,
@@ -1151,6 +1154,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             devrec::move_old_recordings(&handle);
             launch::load_account_logins(&handle);
             clipboard::start(handle.clone());
+            // 19 Dec: 👁 watch sessions (recording + log of copies and jumps).
+            sessions::start(handle.clone());
             // 22 Nov: Devil's Peepshow shows the previews, bars, spots and hotkeys when it's
             // installed; without it (Linux, a dev run) the app does them itself as before.
             // 30 Nov: Peepshow's launcher survey → Omega dates and PLEX in Your accounts.

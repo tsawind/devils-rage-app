@@ -95,6 +95,12 @@
     </div>
     <table id="bgRun" style="margin-top:8px"></table>
   </div>
+  <h2>👁 Watch sessions</h2>
+  <div class="card">
+    <p class="note" style="margin-top:0">While a client's 👁 Watch (its cameras) is on, it's recorded and every copy made in it (d-scan, local, probe scan, show info)
+      and every jump is logged, in Sessions\&lt;character&gt;\&lt;time system&gt;. Kept 14 days; ☆ keeps one for good.</p>
+    <table id="sessions"></table>
+  </div>
   <div class="status" id="say"></div>
 </main>
 <script>
@@ -170,7 +176,7 @@
     const row = (cells) => { const tr = document.createElement("tr"); cells.forEach(([text, cls]) => { const td = document.createElement("td"); if (cls) td.className = cls; td.textContent = text; tr.append(td); }); t.append(tr); };
     row([["Replay buffers"], [size(r.bytes.replay), "n"], ["Surveillance"], [size(r.bytes.watch), "n"], ["Saved replays"], [size(r.bytes.saved), "n"]]);
     const on = new Set([...(r.replay_clients || []).map(n => n + "|replay"), ...(r.watch_clients || []).map(n => n + "|watch")]);
-    for (const x of r.running || []) { on.delete(x.name + "|" + x.what); row([[x.name], [x.what === "replay" ? "⏪ replay" : "🛡 surveillance"], ["running " + mmss(x.secs), "n"], [x.mb + " MB this part", "n"]]); }
+    for (const x of r.running || []) { on.delete(x.name + "|" + x.what); row([[x.name], [x.what === "replay" ? "⏪ replay" : x.what === "session" ? "👁 watch session" : "🛡 surveillance"], ["running " + mmss(x.secs), "n"], [x.mb + " MB this part", "n"]]); }
     for (const k of on) { const [n, w] = k.split("|"); row([[n], [w === "replay" ? "⏪ replay" : "🛡 surveillance"], ["waiting for the client", "n"], [""]]); }
     if (r.paused_for_space) row([["⚠ Paused: the drive is below its floor (" + size(r.floor) + " free wanted, " + size(r.free) + " free)."]]);
   }
@@ -183,6 +189,31 @@
   $("openWatch").addEventListener("click", () => invoke("replay_open", { what: "watch" }).catch(e => { $("bgSay").textContent = String(e); }));
   bg();
   setInterval(bg, 5000);
+  // 19 Dec: watch sessions (sessions.rs).
+  async function sessions() {
+    const list = await invoke("sessions_list").catch(() => []);
+    const t = $("sessions"); t.innerHTML = "";
+    if (!list.length) { t.innerHTML = '<tr><td class="note">No watch sessions yet.</td></tr>'; return; }
+    for (const x of list) {
+      const tr = document.createElement("tr");
+      const a = document.createElement("td");
+      a.innerHTML = "<b></b> <span class='note'></span><div class='note'></div>";
+      a.querySelector("b").textContent = x.character;
+      a.querySelector("span").textContent = x.folder + (x.running ? " · watching now" : "");
+      a.querySelector("div").textContent = (x.latest || []).join(" | ");
+      const n = document.createElement("td"); n.className = "n"; n.textContent = `${x.events} copies · ${x.jumps} jumps · ${x.mb} MB`;
+      const b = document.createElement("td"); b.className = "n";
+      const open = document.createElement("button"); open.className = "btn small"; open.textContent = "Open";
+      open.addEventListener("click", () => invoke("sessions_act", { path: x.path, what: "open" }).catch(e => say(String(e), "bad")));
+      const keep = document.createElement("button"); keep.className = "btn small"; keep.textContent = x.kept ? "★ kept" : "☆ keep";
+      keep.addEventListener("click", async () => { await invoke("sessions_act", { path: x.path, what: x.kept ? "unkeep" : "keep" }).catch(e => say(String(e), "bad")); sessions(); });
+      b.append(open, " ", keep);
+      tr.append(a, n, b);
+      t.append(tr);
+    }
+  }
+  sessions();
+  setInterval(sessions, 15000);
   $("home").addEventListener("click", () => { location.href = PP ? "peepshow.html" : "index.html"; });
   load();
 </script>

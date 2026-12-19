@@ -36,6 +36,8 @@ pub enum Purpose {
     Record,
     Replay,
     Watch,
+    /// A 👁 watch session (sessions.rs).
+    Session,
 }
 
 impl Purpose {
@@ -46,6 +48,7 @@ impl Purpose {
             Purpose::Record => name.to_string(),
             Purpose::Replay => format!("replay:{name}"),
             Purpose::Watch => format!("watch:{name}"),
+            Purpose::Session => format!("session:{name}"),
         }
     }
 
@@ -54,6 +57,7 @@ impl Purpose {
             Purpose::Record => "record",
             Purpose::Replay => "replay",
             Purpose::Watch => "watch",
+            Purpose::Session => "session",
         }
     }
 }
@@ -255,7 +259,7 @@ impl Avi {
 }
 
 /// "2026-11-27 22-41-05" in this PC's time.
-fn local_stamp() -> String {
+pub fn local_stamp() -> String {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::SYSTEMTIME;

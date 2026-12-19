@@ -321,7 +321,7 @@ fn tick(app: &AppHandle) {
         let wanted = match purpose {
             Purpose::Replay => p.replay_clients.contains(&who),
             Purpose::Watch => p.watch_clients.contains(&who),
-            Purpose::Record => true,
+            Purpose::Record | Purpose::Session => true,
         };
         if !wanted {
             camrec::stop_background(&who, purpose);

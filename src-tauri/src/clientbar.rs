@@ -1644,6 +1644,11 @@ pub fn clientbar_camera(app: AppHandle, name: String, on: bool) -> Result<String
 /// a camera last said (through the app; Peepshow gets it by the mailbox).
 static CAMERA_ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The clients whose cameras are on (watching) now.
+pub fn camera_on_list() -> Vec<String> {
+    CAMERA_ON.lock().unwrap().clone()
+}
+
 pub fn set_camera_on(names: Vec<String>) {
     *CAMERA_ON.lock().unwrap() = names;
     if !crate::clienttools::on() && crate::clienttools::peepshow_owns() {

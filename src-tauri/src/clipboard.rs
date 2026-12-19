@@ -76,6 +76,10 @@ pub fn start(app: AppHandle) {
                 continue;
             }
 
+            // 19 Dec: a copy made in a watching client goes into its watch session (sessions.rs).
+            if let Some(name) = foreground_eve_character() {
+                crate::sessions::note_copy(&name, &text);
+            }
             let count = probe_scan_lines(&text);
             if count == 0 {
                 // Patch 57: a D-scan or overview rows with structures go into the pilot's system intel.

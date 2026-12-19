@@ -39,6 +39,12 @@ pub fn character_id(name: &str) -> Option<i64> {
     })
 }
 
+/// 19 Dec: the system a character is in now, as its Local chat log last said (watch sessions).
+pub fn system_of(name: &str) -> Option<String> {
+    let id = character_id(name)?;
+    LATEST.lock().unwrap().as_ref()?.get(&id).cloned()
+}
+
 pub fn status() -> (Option<String>, usize) {
     STATUS.lock().unwrap().clone().unwrap_or((None, 0))
 }
