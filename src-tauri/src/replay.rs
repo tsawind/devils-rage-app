@@ -420,19 +420,11 @@ pub fn save_from_hotkey(app: &AppHandle) {
             match save(&app, &name) {
                 Ok(text) => {
                     log::info!("replay hotkey: {text}");
-                    saved_sound();
                 }
                 Err(e) => log::warn!("replay hotkey: {e}"),
             }
         }
     });
-}
-
-/// A short "done" sound when the hotkey saved a replay (there's no window to show it in).
-fn saved_sound() {
-    // SAFETY: plays the system's "OK" sound; nothing else.
-    #[cfg(windows)]
-    let _ = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::MessageBeep(windows_sys::Win32::UI::WindowsAndMessaging::MB_OK) };
 }
 
 // ---------- commands ----------
