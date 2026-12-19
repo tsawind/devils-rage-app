@@ -38,6 +38,13 @@ pub struct ClientLayout {
     /// client vs. Windows' title bar and invisible borders), so it's only moved to, never sized to.
     #[serde(default)]
     pub fixed: BTreeMap<String, bool>,
+    /// 18 Dec (Tsa: DailyLogin's 1024×768 ended up in settings_18 again; "the settings should be
+    /// tied into the profiles"): the client settings profile each spot was remembered on. A spot
+    /// is only sized to on a client running that same profile; on another profile (or one not
+    /// known yet) it's at most moved to, its own size kept, because EVE saves a client's size
+    /// into whatever profile it runs.
+    #[serde(default)]
+    pub profiles: BTreeMap<String, String>,
 }
 
 static LAYOUT: Mutex<Option<ClientLayout>> = Mutex::new(None);
@@ -179,6 +186,22 @@ fn place_named(app: &AppHandle, name: &str, handle: isize, spot: Spot) -> bool {
     if crate::clientbar::is_fullscreen(handle) || (crate::clientbar::screen_sized(handle) && !spot_is_screen_sized(spot)) {
         return false;
     }
+    // 18 Dec: the spot's size only on the profile it was remembered on (EVE saves the size into
+    // the profile the client runs).
+    let profile_now = crate::startline::known_profile_of_window(handle).flatten();
+    if !size_fits_profile(app, name, profile_now.as_deref()) {
+        let same_size = window_spot(handle).is_some_and(|now| now.w == spot.w && now.h == spot.h);
+        if !same_size {
+            return match crate::clientbar::near_spot(app, handle, spot) {
+                Some(to) => {
+                    log::info!("{name}: on profile {} (its spot is from {}): moved there, its own size kept", profile_now.as_deref().unwrap_or("not known yet"), spot_profile(app, name).unwrap_or_else(|| "before profiles were noted".into()));
+                    crate::clientbar::note_ours(handle);
+                    win::place(handle, to)
+                }
+                None => false,
+            };
+        }
+    }
     if with(app, |layout| same_mode(layout, name, handle, spot)) {
         crate::clientbar::note_ours(handle);
         return win::place(handle, spot);
@@ -253,6 +276,10 @@ pub fn hold(app: &AppHandle) {
         if !with(app, |layout| same_mode(layout, &name, handle, spot)) {
             continue;
         }
+        // 18 Dec: the spot's size only on the profile it was remembered on; on another one only
+        // its place is kept.
+        let fits = size_fits_profile(app, &name, crate::startline::known_profile_of_window(handle).flatten().as_deref());
+        let spot = if fits { spot } else { Spot { w: now.w, h: now.h, ..spot } };
         // Moved off its spot, or resized by more than rounding: put it back.
         if (now.x - spot.x).abs() > 4 || (now.y - spot.y).abs() > 4 || !same_size(now, spot) {
             crate::clientbar::note_ours(handle);
@@ -308,13 +335,48 @@ fn follow_moves(app: &AppHandle) {
     }
 }
 
+/// 18 Dec: the settings profile an open client runs: Some(profile) once known, None while it's
+/// still being read or the client isn't open.
+pub fn profile_of_open(name: &str) -> Option<String> {
+    let handle = crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name)?.1;
+    crate::startline::known_profile_of_window(handle).flatten()
+}
+
+/// 18 Dec: whether a client on `profile_now` may take the size of `name`'s remembered spot: only
+/// on the profile it was remembered on. Spots from before 18 Dec (no profile noted) count for the
+/// account's own numbered profiles, never a named one (DailyLogin, PI1, Scan…). A profile not
+/// known yet: no.
+pub fn size_fits_profile(app: &AppHandle, name: &str, profile_now: Option<&str>) -> bool {
+    let was = with(app, |layout| layout.profiles.get(name).cloned());
+    profile_fits(was.as_deref(), profile_now)
+}
+
+fn profile_fits(was: Option<&str>, now: Option<&str>) -> bool {
+    let Some(now) = now.map(str::trim).filter(|p| !p.is_empty()) else { return false };
+    match was {
+        Some(was) => was.trim().eq_ignore_ascii_case(now),
+        None => now.chars().all(|c| c.is_ascii_digit()),
+    }
+}
+
+/// 18 Dec: the profile `name`'s spot was remembered on, if noted.
+pub fn spot_profile(app: &AppHandle, name: &str) -> Option<String> {
+    with(app, |layout| layout.profiles.get(name).cloned())
+}
+
 /// Patch 74: remember one client's new spot (dropped from its bar), in its stack's spot when it's in one.
 pub fn remember_one(app: &AppHandle, name: &str, spot: Spot) {
     if !keeps_a_spot(name) || spot_is_screen_sized(spot) {
         return;
     }
     let fixed = mode_of_open(name);
+    // 18 Dec: noted with the profile it was taken on; not remembered at all while that's unknown.
+    let Some(profile) = profile_of_open(name) else {
+        log::info!("{name}: its spot isn't remembered: its settings profile isn't known yet");
+        return;
+    };
     with(app, |layout| {
+        layout.profiles.insert(name.to_string(), profile.clone());
         match layout.in_stack.get(name).cloned() {
             Some(stack) => {
                 layout.stacks.entry(stack).or_default().insert(name.to_string(), spot);
@@ -542,6 +604,19 @@ pub fn on_new_clients(app: &AppHandle, names: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spot_is_only_sized_to_on_its_own_profile() {
+        assert!(profile_fits(Some("18"), Some("18")));
+        assert!(!profile_fits(Some("DailyLogin"), Some("18")));
+        assert!(!profile_fits(Some("18"), Some("DailyLogin")));
+        // Spots from before profiles were noted: the accounts' own numbered profiles only.
+        assert!(profile_fits(None, Some("18")));
+        assert!(!profile_fits(None, Some("PI1")));
+        // Not known yet: never.
+        assert!(!profile_fits(Some("18"), None));
+        assert!(!profile_fits(None, None));
+    }
 
     const TOP_LEFT: Spot = Spot { x: 0, y: 0, w: 1280, h: 720 };
     const BOTTOM_LEFT: Spot = Spot { x: 0, y: 720, w: 1280, h: 720 };

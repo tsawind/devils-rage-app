@@ -35,10 +35,27 @@ pub fn last_check() -> Option<(u64, String)> {
     })
 }
 
+/// 18 Dec (Tsa: yesterday's update asked, installed and restarted Peepshow while he was flying):
+/// the automatic check never asks while an EVE client is open. It waits, looking every minute,
+/// and asks once they're all closed. "Check for updates" still asks at once (and says so).
+const WAIT_LOOK: Duration = Duration::from_secs(60);
+
+fn eve_open() -> usize {
+    crate::clipboard::open_eve_windows().len()
+}
+
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
+            let mut said = false;
+            while eve_open() > 0 {
+                if !said {
+                    log::info!("update check waits: {} EVE client(s) open", eve_open());
+                    said = true;
+                }
+                tokio::time::sleep(WAIT_LOOK).await;
+            }
             if let Err(err) = check(&app, false).await {
                 // Offline, GitHub down, etc. Try again next round.
                 // (Phase 0.3 sends this to the log file / developer panel.)
@@ -95,12 +112,19 @@ async fn check(app: &AppHandle, manual: bool) -> Result<(), String> {
     };
 
     record(format!("Version {} is ready", update.version));
+    let open = eve_open();
+    if !manual && open > 0 {
+        // EVE opened between the wait and this answer: next round.
+        record(format!("Version {} is ready: waiting until EVE is closed", update.version));
+        return Ok(());
+    }
     let question = format!(
-        "{} {} is ready ({} channel). You have {}.\n\nInstall it and restart now?",
+        "{} {} is ready ({} channel). You have {}.\n\nInstall it and restart now?{}",
         if crate::clienttools::on() { "Devil's Peepshow" } else { "Devil's Rage" },
         update.version,
         channel.as_str(),
-        update.current_version
+        update.current_version,
+        if open > 0 { format!("\n\n{open} EVE client(s) are open: the previews, bars and pedal keys stop for a few seconds while it restarts.") } else { String::new() }
     );
     if !ask(app, question).await {
         return Ok(()); // "Later": ask again at the next check

@@ -365,28 +365,84 @@ pub fn view<'a>(buf: &'a mut ViewBuffers, pic: &Pic, mask: &SkyMask, lens: f64) 
     buf.sky.resize(size, 0);
     buf.lum[..=w].fill(0);
     buf.sky[..=w].fill(0);
-    for y in 0..h {
-        let (mut row_l, mut row_s) = (0u32, 0u32);
-        let base = (y + 1) * w1;
-        let up = y * w1;
-        buf.lum[base] = 0;
-        buf.sky[base] = 0;
-        let px = &pic.bgra[y * w * 4..(y + 1) * w * 4];
-        let bits = &mask.bits[y * w..(y + 1) * w];
-        let (lum_up, lum_row) = buf.lum.split_at_mut(base);
-        let (sky_up, sky_row) = buf.sky.split_at_mut(base);
-        let lum_up = &lum_up[up..up + w1];
-        let sky_up = &sky_up[up..up + w1];
-        for x in 0..w {
-            let m = bits[x] as u32;
-            let k = x * 4;
-            row_l += m * ((28 * px[k] as u32 + 151 * px[k + 1] as u32 + 77 * px[k + 2] as u32) >> 8);
-            row_s += m;
-            lum_row[x + 1] = lum_up[x + 1] + row_l;
-            sky_row[x + 1] = sky_up[x + 1] + row_s;
+    // dev.425 (Tsa: "do the GPU build first"; the view was ~5 ms of every picture): the sums in
+    // two passes shared over the cores: each row's running sum along the row, then each band of
+    // columns down the rows. The same additions as before (wrapping u32), so the same numbers.
+    let cores = track_cores();
+    let rows_pass = |ys: std::ops::Range<usize>, lum: &mut [u32], sky: &mut [u32]| {
+        for (k, y) in ys.enumerate() {
+            let (mut row_l, mut row_s) = (0u32, 0u32);
+            let base = k * w1;
+            lum[base] = 0;
+            sky[base] = 0;
+            let px = &pic.bgra[y * w * 4..(y + 1) * w * 4];
+            let bits = &mask.bits[y * w..(y + 1) * w];
+            for x in 0..w {
+                let m = bits[x] as u32;
+                let i = x * 4;
+                row_l = row_l.wrapping_add(m * ((28 * px[i] as u32 + 151 * px[i + 1] as u32 + 77 * px[i + 2] as u32) >> 8));
+                row_s = row_s.wrapping_add(m);
+                lum[base + x + 1] = row_l;
+                sky[base + x + 1] = row_s;
+            }
+        }
+    };
+    {
+        let (lum, sky) = (&mut buf.lum[w1..], &mut buf.sky[w1..]);
+        if cores <= 1 || h < 64 {
+            rows_pass(0..h, lum, sky);
+        } else {
+            let per = h.div_ceil(cores);
+            std::thread::scope(|sc| {
+                for ((k, l), s) in lum.chunks_mut(per * w1).enumerate().zip(sky.chunks_mut(per * w1)) {
+                    let y0 = k * per;
+                    let y1 = (y0 + per).min(h);
+                    let rows_pass = &rows_pass;
+                    sc.spawn(move || rows_pass(y0..y1, l, s));
+                }
+            });
         }
     }
+    // Down the rows, a band of columns per thread (each band is its own memory: raw pointers).
+    struct Grid(*mut u32, *mut u32);
+    unsafe impl Send for Grid {}
+    unsafe impl Sync for Grid {}
+    let grid = Grid(buf.lum.as_mut_ptr(), buf.sky.as_mut_ptr());
+    let down = |x0: usize, x1: usize, grid: &Grid| {
+        for y in 1..=h {
+            let (base, up) = (y * w1, (y - 1) * w1);
+            for x in x0..x1 {
+                // SAFETY: every index is below (h + 1) * w1 = the buffers' length, and each thread
+                // only touches its own columns x0..x1 (plus reads of the same columns a row up).
+                unsafe {
+                    *grid.0.add(base + x) = (*grid.0.add(base + x)).wrapping_add(*grid.0.add(up + x));
+                    *grid.1.add(base + x) = (*grid.1.add(base + x)).wrapping_add(*grid.1.add(up + x));
+                }
+            }
+        }
+    };
+    if cores <= 1 || w < 256 {
+        down(1, w1, &grid);
+    } else {
+        let per = w.div_ceil(cores);
+        std::thread::scope(|sc| {
+            for k in 0..cores {
+                let x0 = 1 + k * per;
+                let x1 = (x0 + per).min(w1);
+                if x0 < x1 {
+                    let (down, grid) = (&down, &grid);
+                    sc.spawn(move || down(x0, x1, grid));
+                }
+            }
+        });
+    }
     View { w, h, lens, cx0: w as f64 / 2.0, cy0: h as f64 / 2.0, ppd: lens * DEG, lum: &buf.lum, sky: &buf.sky }
+}
+
+/// dev.425: threads for following the facing picture by picture (the view and the searches): one
+/// per real core, at most 4, so the painters and EVE keep theirs.
+pub fn track_cores() -> usize {
+    (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) / 2).clamp(1, 4)
 }
 
 impl View<'_> {
@@ -439,7 +495,8 @@ const MATCH_CAP: [usize; 3] = [800, 3000, 6000];
 
 /// Sky features for matching: on the level's grid, thinned out evenly to the level's cap.
 pub fn match_points(view: &View, level: usize) -> Vec<Pt> {
-    let all = points(view, level, SPECS[level].matching);
+    // dev.425: the rows shared over the cores (in order: the same points).
+    let all = points_on(view, level, SPECS[level].matching, track_cores());
     let cap = MATCH_CAP[level];
     if all.len() <= cap {
         return all;
@@ -904,13 +961,30 @@ pub fn align_box(points: &[Pt], sky: &mut Sky, level: usize, around: (f64, f64),
     let m = &sky.levels[level];
     let g = m.grey.as_ref().unwrap();
     let mut best: Option<Found> = None;
+    // dev.425: a grid's pitches worked out side by side when it's big enough to be worth it, then
+    // looked through in the same order as before (so ties go the same way).
+    let cores = track_cores();
     let grid = |cy: f64, cp: f64, half: (i64, i64), st: f64, best: &mut Option<Found>| {
         let yaws: Vec<f64> = (-half.0..=half.0).map(|k| cy + k as f64 * st).collect();
-        for j in -half.1..=half.1 {
-            let pitch = cp + j as f64 * st;
-            for (k, (score, seen)) in scan_pitch(points, m, g, pitch, &yaws, min_seen, rings, smooth).into_iter().enumerate() {
+        let pitches: Vec<f64> = (-half.1..=half.1).map(|j| cp + j as f64 * st).collect();
+        let work = points.len() * yaws.len() * pitches.len();
+        let rows: Vec<Vec<(f64, f64)>> = if cores <= 1 || pitches.len() < 2 || work < 40_000 {
+            pitches.iter().map(|&pitch| scan_pitch(points, m, g, pitch, &yaws, min_seen, rings, smooth)).collect()
+        } else {
+            let per = pitches.len().div_ceil(cores);
+            let yaws = &yaws;
+            std::thread::scope(|sc| {
+                let parts: Vec<_> = pitches
+                    .chunks(per)
+                    .map(|part| sc.spawn(move || part.iter().map(|&pitch| scan_pitch(points, m, g, pitch, yaws, min_seen, rings, smooth)).collect::<Vec<_>>()))
+                    .collect();
+                parts.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+            })
+        };
+        for (pitch, row) in pitches.iter().zip(rows) {
+            for (k, (score, seen)) in row.into_iter().enumerate() {
                 if score.is_finite() && best.is_none_or(|b| score > b.score) {
-                    *best = Some(Found { yaw: yaws[k], pitch, score, seen });
+                    *best = Some(Found { yaw: yaws[k], pitch: *pitch, score, seen });
                 }
             }
         }

@@ -2961,7 +2961,13 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
         // login screens' spots remembered during the 7 Dec launch were all 1918×1024 and resized
         // every DailyLogin client, which EVE then saved into the shared profile.
         let named_profile = profile.as_deref().is_some_and(|p| !p.is_empty() && !p.chars().all(|c| c.is_ascii_digit()));
-        let at = if named_profile { None } else { crate::clientwindows::remembered_fixed(app, name) };
+        // 18 Dec (Tsa: settings_18 got DailyLogin's 1024×768 again): and only a spot remembered on
+        // this same profile; a login screen keeps the size its profile opens it at.
+        let at = if named_profile || crate::launch::login_number(name).is_some() || !crate::clientwindows::size_fits_profile(app, name, profile.as_deref()) {
+            None
+        } else {
+            crate::clientwindows::remembered_fixed(app, name)
+        };
         let floating = wanted.floating.contains(name) || (by_profile && profile_key.as_ref().is_some_and(|k| wanted.floating.contains(k)));
         match make_bare(app, handle, floating, at.map(|s| (s.w, s.h)), at) {
             Ok(to) => log::info!("{name}: opened in Window mode, Windows' frame off as remembered ({}×{})", to.w, to.h),
