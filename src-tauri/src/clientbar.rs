@@ -1004,6 +1004,9 @@ fn follow_switches(app: &AppHandle, seen: &mut HashMap<String, (bool, Spot, Opti
 /// that client is what you see there, closed with the client.
 pub fn start(app: AppHandle) {
     crate::windowfix::sweep_fullscreen_soon(std::time::Duration::from_secs(20));
+    // 19 Dec: instant replays and surveillance follow their clients (replay.rs), on their own
+    // thread so the bars never wait for it.
+    crate::replay::start(app.clone());
     std::thread::Builder::new()
         .name("client-bars".into())
         .spawn(move || {

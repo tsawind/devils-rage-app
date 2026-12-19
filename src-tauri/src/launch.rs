@@ -2458,6 +2458,17 @@ mod hotkeys {
                 }
             }
         }
+        // 19 Dec: "Save replay" (replay.rs), held only while some client has an instant replay.
+        let rp = crate::replay::prefs(app);
+        if !rp.replay_clients.is_empty() && !rp.replay_key.trim().is_empty() {
+            let upper = rp.replay_key.to_ascii_uppercase();
+            if group_keys.contains(&upper) {
+                log::warn!("the replay key {} is already a pedal / login key: not used for replays", rp.replay_key);
+            } else if let Some(shortcut) = get(&rp.replay_key) {
+                group_keys.insert(upper);
+                bound.push((shortcut, "replay:save".to_string(), true));
+            }
+        }
         // 30 Nov: a key per client (Stream Deck / F13–F24): bound as "client:<name>"; a key a
         // group already uses stays the group's.
         let mut client_keys: HashSet<String> = HashSet::new();
@@ -2498,6 +2509,10 @@ mod hotkeys {
     pub fn fired(app: &AppHandle, shortcut: &Shortcut) {
         let hits: Vec<(String, bool)> = BOUND.lock().unwrap().iter().filter(|(s, _, _)| s == shortcut).map(|(_, id, fwd)| (id.clone(), *fwd)).collect();
         let Some((first, _)) = hits.first() else { return };
+        if first == "replay:save" {
+            crate::replay::save_from_hotkey(app);
+            return;
+        }
         if let Some(client) = first.strip_prefix("client:") {
             crate::clientkeys::bring(app, client);
             return;

@@ -296,7 +296,7 @@ pub async fn recordings_space(app: AppHandle) -> Result<serde_json::Value, Strin
 
 /// (free, total) bytes on the drive a folder is on.
 #[cfg(windows)]
-fn disk_space(dir: &std::path::Path) -> Option<(u64, u64)> {
+pub fn disk_space(dir: &std::path::Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let wide: Vec<u16> = dir
         .as_os_str()
@@ -311,7 +311,7 @@ fn disk_space(dir: &std::path::Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(windows))]
-fn disk_space(_dir: &std::path::Path) -> Option<(u64, u64)> {
+pub fn disk_space(_dir: &std::path::Path) -> Option<(u64, u64)> {
     None
 }
 

@@ -55,6 +55,7 @@ mod clientaudio;
 mod commands;
 mod clienttools;
 mod devrec;
+mod replay;
 mod mailbox;
 mod mainthread;
 mod shared;
@@ -739,6 +740,11 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             soundcheck::soundcheck_stop,
             camrec::camrec_stop,
             camrec::camrec_status,
+            replay::replay_toggle,
+            replay::replay_save,
+            replay::replay_settings_set,
+            replay::replay_status,
+            replay::replay_open,
             previews::preview_clients,
             previews::preview_frame,
             previews::preview_gpu,

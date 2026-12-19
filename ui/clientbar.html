@@ -163,6 +163,10 @@
   </select></div>
   <div class="m" id="fpsNote"></div>
   <button class="it" id="rec">⏺ Start</button>
+  <h4 style="margin-top:8px">Always running <span class="m" style="margin:0" id="bgNote"></span></h4>
+  <label class="it mode"><input type="checkbox" id="replayOn"> ⏪ <b>Instant replay</b><span id="replaySpan">Keeps the last few minutes; Save replay (or its hotkey) keeps them for good.</span></label>
+  <button class="it" id="replaySave" hidden>💾 Save replay now</button>
+  <label class="it mode"><input type="checkbox" id="watchOn"> 🛡 <b>Surveillance</b><span id="watchSpan">Records all the time in 5-minute pieces; the oldest go first at the limits (Recordings page).</span></label>
   <button class="it" id="vidFolder">📁 Open the Videos folder</button>
   <button class="it" id="vidWhere" title="Pick the drive / folder Videos, Pictures and Scans are saved in (for example D:). Files already saved stay where they are.">💾 Save videos in…</button>
   <button class="it" id="snap">📷 Snapshot of this client</button>
@@ -456,7 +460,7 @@
     if (menu === "camMenu") { closeMenus(); back(); return; }
     $("camTitle").textContent = "Camera · " + NAME;
     renderCamMode();
-    openMenu("camMenu");
+    openMenu("camMenu"); bgState();
   }
   $("cam").addEventListener("contextmenu", (e) => { e.preventDefault(); openCamera(); });
   $("gCam").addEventListener("click", () => { closeMenus(); openCamera(); });
@@ -470,7 +474,32 @@
   });
   $("vidFolder").addEventListener("click", () => invoke("dev_open_kind", { kind: "videos" }).then(m => say("camSay", "Opened " + m)).catch(e => say("camSay", String(e), "bad")));
   let camTick = 0;
-  setInterval(() => { camTick++; if (menu === "camMenu" || camTick % 3 === 0) videoState(); }, 1000);
+  setInterval(() => { camTick++; if (menu === "camMenu" || camTick % 3 === 0) videoState(); if (menu === "camMenu" && camTick % 2 === 0) bgState(); }, 1000);
+  // 19 Dec: instant replay and surveillance for this client (replay.rs).
+  async function bgState() {
+    const r = await invoke("replay_status").catch(() => null);
+    if (!r || !NAME) return;
+    const mine = (w) => (r.running || []).find(x => x.name === NAME && x.what === w);
+    $("replayOn").checked = (r.replay_clients || []).includes(NAME);
+    $("watchOn").checked = (r.watch_clients || []).includes(NAME);
+    const rp = mine("replay"), wt = mine("watch");
+    $("replaySave").hidden = !rp;
+    $("replaySpan").textContent = `Keeps the last ${r.replay_minutes} min at ${r.replay_fps}/s${r.replay_key ? "; " + r.replay_key + " saves it" : ""}.` + (rp ? " Running." : $("replayOn").checked ? " Starts when the client is open." : "");
+    $("watchSpan").textContent = `5-minute pieces at ${r.watch_fps}/s, kept ${r.watch_hours} h / ${r.watch_gb} GB.` + (wt ? " Running." : $("watchOn").checked ? " Starts when the client is open." : "");
+    $("bgNote").textContent = r.paused_for_space ? "· paused: the drive is nearly full" : "";
+    // The menu window grows with it (the Save button appears once the replay runs).
+    if (menu === "camMenu") { const h = $("camMenu").offsetHeight + EXTRA; if (h !== bgState.h) { bgState.h = h; invoke("clientbar_menu", { height: h }).catch(() => {}); } }
+  }
+  for (const [id, what] of [["replayOn", "replay"], ["watchOn", "watch"]]) {
+    $(id).addEventListener("change", async () => {
+      try { say("camSay", await invoke("replay_toggle", { name: NAME, what, on: $(id).checked }), "ok"); } catch (e) { say("camSay", String(e), "bad"); }
+      setTimeout(bgState, 1200);
+    });
+  }
+  $("replaySave").addEventListener("click", async () => {
+    say("camSay", "Saving…");
+    try { say("camSay", await invoke("replay_save", { name: NAME }), "ok"); } catch (e) { say("camSay", String(e), "bad"); }
+  });
   $("camShare").addEventListener("click", async () => {
     // 30 Nov: brings Share a camera onto the screen (it runs in the background otherwise).
     try { say("camSay", await invoke("clientbar_share_show")); } catch (e) { say("camSay", String(e), "bad"); }

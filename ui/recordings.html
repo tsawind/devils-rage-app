@@ -34,6 +34,8 @@
   .bar.ok i { background: #3d8b5a; }
   table { width: 100%; border-collapse: collapse; }
   td { padding: 6px 4px; border-bottom: 1px solid #1f1f25; font-size: 13px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 6px 14px; font-size: 13px; }
+  .grid2 input { background: #0d0d10; border: 1px solid var(--line); border-radius: 6px; color: var(--text); padding: 2px 6px; width: 64px; font: inherit; }
   td.n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
   td b { font-weight: 600; }
   .status { min-height: 1.4em; color: var(--muted); font-size: 13px; margin-top: 8px; }
@@ -71,6 +73,27 @@
       <button class="btn" id="tidy" title="Everything in EVE's settings folder and your recordings: tick what can go">Clear space in Tidy…</button>
       <button class="btn small" id="again">↻ Look again</button>
     </div>
+  </div>
+  <h2>Instant replay and surveillance</h2>
+  <div class="card" id="bg">
+    <p class="note" style="margin-top:0">Turn them on per client in the client bar's 📹 menu (right-click 📹). They start by themselves whenever that client is open,
+      use the graphics card's encoder, and never fill the drive: below the floor the oldest surveillance goes first, then both pause until there's room.</p>
+    <div class="grid2">
+      <label>⏪ Replay keeps the last <input type="number" id="rMin" min="1" max="30"> min</label>
+      <label>at <input type="number" id="rFps" min="1" max="30"> pictures a second</label>
+      <label>Save replay key <input type="text" id="rKey" placeholder="Ctrl+Shift+F10" style="width:140px"></label>
+      <label>🛡 Surveillance kept <input type="number" id="wHours" min="1" max="720"> hours</label>
+      <label>and at most <input type="number" id="wGb" min="1" max="4000"> GB</label>
+      <label>at <input type="number" id="wFps" min="1" max="15"> pictures a second</label>
+      <label>Keep the drive at least <input type="number" id="floor" min="2" max="50"> % free (never under 5 GB)</label>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn small" id="bgSave">Save these</button>
+      <button class="btn small" id="openSaved">📁 Saved replays</button>
+      <button class="btn small" id="openWatch">📁 Surveillance</button>
+      <span class="note" id="bgSay"></span>
+    </div>
+    <table id="bgRun" style="margin-top:8px"></table>
   </div>
   <div class="status" id="say"></div>
 </main>
@@ -131,7 +154,35 @@
     load();
   });
   $("tidy").addEventListener("click", () => { location.href = "tidy.html"; });
-  $("again").addEventListener("click", load);
+  $("again").addEventListener("click", () => { load(); bg(); });
+  // 19 Dec: instant replay and surveillance (replay.rs).
+  const mmss = (t) => `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+  let bgLoaded = false;
+  async function bg() {
+    const r = await invoke("replay_status").catch(e => { $("bgSay").textContent = String(e); return null; });
+    if (!r) return;
+    if (!bgLoaded) {
+      bgLoaded = true;
+      $("rMin").value = r.replay_minutes; $("rFps").value = r.replay_fps; $("rKey").value = r.replay_key;
+      $("wHours").value = r.watch_hours; $("wGb").value = r.watch_gb; $("wFps").value = r.watch_fps; $("floor").value = r.floor_pct;
+    }
+    const t = $("bgRun"); t.innerHTML = "";
+    const row = (cells) => { const tr = document.createElement("tr"); cells.forEach(([text, cls]) => { const td = document.createElement("td"); if (cls) td.className = cls; td.textContent = text; tr.append(td); }); t.append(tr); };
+    row([["Replay buffers"], [size(r.bytes.replay), "n"], ["Surveillance"], [size(r.bytes.watch), "n"], ["Saved replays"], [size(r.bytes.saved), "n"]]);
+    const on = new Set([...(r.replay_clients || []).map(n => n + "|replay"), ...(r.watch_clients || []).map(n => n + "|watch")]);
+    for (const x of r.running || []) { on.delete(x.name + "|" + x.what); row([[x.name], [x.what === "replay" ? "⏪ replay" : "🛡 surveillance"], ["running " + mmss(x.secs), "n"], [x.mb + " MB this part", "n"]]); }
+    for (const k of on) { const [n, w] = k.split("|"); row([[n], [w === "replay" ? "⏪ replay" : "🛡 surveillance"], ["waiting for the client", "n"], [""]]); }
+    if (r.paused_for_space) row([["⚠ Paused: the drive is below its floor (" + size(r.floor) + " free wanted, " + size(r.free) + " free)."]]);
+  }
+  $("bgSave").addEventListener("click", async () => {
+    const settings = { replay_minutes: +$("rMin").value, replay_fps: +$("rFps").value, replay_key: $("rKey").value, watch_hours: +$("wHours").value, watch_gb: +$("wGb").value, watch_fps: +$("wFps").value, floor_pct: +$("floor").value };
+    try { await invoke("replay_settings_set", { settings }); $("bgSay").textContent = "Saved. A changed picture rate restarts the running ones within a few seconds."; bgLoaded = false; bg(); }
+    catch (e) { $("bgSay").textContent = String(e); }
+  });
+  $("openSaved").addEventListener("click", () => invoke("replay_open", { what: "saved" }).catch(e => { $("bgSay").textContent = String(e); }));
+  $("openWatch").addEventListener("click", () => invoke("replay_open", { what: "watch" }).catch(e => { $("bgSay").textContent = String(e); }));
+  bg();
+  setInterval(bg, 5000);
   $("home").addEventListener("click", () => { location.href = PP ? "peepshow.html" : "index.html"; });
   load();
 </script>

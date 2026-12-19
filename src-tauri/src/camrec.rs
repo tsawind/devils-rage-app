@@ -28,12 +28,46 @@ fn look_for(kind: &str) -> (u32, u8) {
 }
 pub const AUDIO_RATE: u32 = 48_000;
 
+/// 19 Dec: what a recording is for. 📹's own recording is kept as it is; the instant replay
+/// keeps a rolling few minutes in short parts (replay.rs saves them on demand); always-on
+/// surveillance writes 5-minute segments, the oldest removed at the age / space limits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Purpose {
+    Record,
+    Replay,
+    Watch,
+}
+
+impl Purpose {
+    /// Its key in RECORDINGS: 📹's own under the character's name (as before), the others apart,
+    /// so a client can have all three at once.
+    pub fn key(self, name: &str) -> String {
+        match self {
+            Purpose::Record => name.to_string(),
+            Purpose::Replay => format!("replay:{name}"),
+            Purpose::Watch => format!("watch:{name}"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Purpose::Record => "record",
+            Purpose::Replay => "replay",
+            Purpose::Watch => "watch",
+        }
+    }
+}
+
 struct Recording {
     stop: Arc<AtomicBool>,
     started: Instant,
     fps: u32,
     /// The file being written, bytes so far (all parts), parts, whether sound is in it.
     state: Arc<Mutex<(PathBuf, u64, u32, bool)>>,
+    purpose: Purpose,
+    who: String,
+    /// Set: finish the part being written now and start the next (saving a replay).
+    cut: Arc<AtomicBool>,
 }
 
 static RECORDINGS: LazyLock<Mutex<HashMap<String, Recording>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -238,8 +272,27 @@ fn local_stamp() -> String {
 }
 
 fn file_name(character: &str, ext: &str) -> String {
+    format!("cam {} {}.{ext}", safe_name(character), local_stamp())
+}
+
+/// A character's name as a file or folder name.
+pub fn safe_name(character: &str) -> String {
     let safe: String = character.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '\'' { c } else { '_' }).collect();
-    format!("cam {} {}.{ext}", safe.trim(), local_stamp())
+    safe.trim().to_string()
+}
+
+/// `dir/name`, or `dir/stem (2).ext` and so on when that file is already there (two parts
+/// started in the same second, a replay saved twice).
+pub fn unused_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = name.rsplit_once('.').map_or((name, ""), |(s, e)| (s, e));
+    (2..1000)
+        .map(|n| dir.join(if ext.is_empty() { format!("{stem} ({n})") } else { format!("{stem} ({n}).{ext}") }))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
 }
 
 /// 7 Dec: what a recording is written as: an MP4 from the graphics card's encoder, or the old AVI.
@@ -296,7 +349,7 @@ fn open_out(dir: &Path, name: &str, codec: &str, w: u32, h: u32, fps: u32, with_
             }
         }
         for c in tries {
-            let path = dir.join(file_name(name, "mp4"));
+            let path = unused_path(dir, &file_name(name, "mp4"));
             match crate::mfrec::Mp4::create(&path, w, h, fps, c, with_sound) {
                 Ok(m) => {
                     log::info!("camera: {name}: {} {}x{} at {fps}/s{}", c.label(), m.w, m.h, if with_sound { " with sound" } else { "" });
@@ -310,7 +363,7 @@ fn open_out(dir: &Path, name: &str, codec: &str, w: u32, h: u32, fps: u32, with_
         }
     }
     let _ = codec;
-    let path = dir.join(file_name(name, "avi"));
+    let path = unused_path(dir, &file_name(name, "avi"));
     match Avi::create(&path, w, h, fps, with_sound) {
         Ok(a) => Ok((Out::Avi(a), path)),
         Err(e) => Err(format!("couldn't write {} ({e})", path.display())),
@@ -326,17 +379,41 @@ fn handle_of(character: &str) -> Option<isize> {
 pub fn camrec_start(app: AppHandle, name: String, fps: Option<u32>, kind: Option<String>) -> Result<String, String> {
     let fps = fps.unwrap_or(5).clamp(1, 60);
     let kind = kind.unwrap_or_else(|| "intel".into());
-    let (width, quality) = look_for(&kind);
-    let mut all = RECORDINGS.lock().unwrap();
-    if all.contains_key(&name) {
+    if RECORDINGS.lock().unwrap().contains_key(&name) {
         return Ok(format!("Already recording {name}."));
     }
-    let handle = handle_of(&name).ok_or_else(|| format!("{name}'s client isn't open."))?;
     let dir = crate::devrec::kind_dir(&app, crate::devrec::Kind::Videos)?;
+    start_purpose(&app, &name, fps, &kind, Purpose::Record, dir, PART)?;
+    log::info!("camera: recording {name} ({kind}) at {fps}/s");
+    Ok(format!("Recording {name} to {}.", crate::devrec::kind_dir(&app, crate::devrec::Kind::Videos).map(|d| d.display().to_string()).unwrap_or_default()))
+}
+
+/// 19 Dec: the instant replay or surveillance of one client (replay.rs), into its own folder in
+/// parts of `part`. Already running: nothing changes.
+pub fn start_background(app: &AppHandle, name: &str, purpose: Purpose, fps: u32, dir: PathBuf, part: Duration) -> Result<(), String> {
+    if RECORDINGS.lock().unwrap().contains_key(&purpose.key(name)) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    start_purpose(app, name, fps.clamp(1, 30), "intel", purpose, dir, part)?;
+    log::info!("camera: {} for {name} on at {fps}/s", purpose.label());
+    Ok(())
+}
+
+fn start_purpose(app: &AppHandle, name: &str, fps: u32, kind: &str, purpose: Purpose, dir: PathBuf, part: Duration) -> Result<(), String> {
+    let (width, quality) = look_for(kind);
+    let key = purpose.key(name);
+    let mut all = RECORDINGS.lock().unwrap();
+    if all.contains_key(&key) {
+        return Ok(());
+    }
+    let handle = handle_of(name).ok_or_else(|| format!("{name}'s client isn't open."))?;
     let stop = Arc::new(AtomicBool::new(false));
+    let cut = Arc::new(AtomicBool::new(false));
     let state = Arc::new(Mutex::new((PathBuf::new(), 0u64, 0u32, false)));
-    all.insert(name.clone(), Recording { stop: stop.clone(), started: Instant::now(), fps, state: state.clone() });
+    all.insert(key.clone(), Recording { stop: stop.clone(), started: Instant::now(), fps, state: state.clone(), purpose, who: name.to_string(), cut: cut.clone() });
     drop(all);
+    let name = name.to_string();
 
     // 7 Dec: H.265 by default (📹's settings: H.265, H.264 or MJPEG).
     let codec = crate::clientbar::clientbar_cam_prefs(app.clone())["codec"].as_str().unwrap_or("hevc").to_string();
@@ -346,20 +423,22 @@ pub fn camrec_start(app: AppHandle, name: String, fps: Option<u32>, kind: Option
     sound::start(&name, sound.clone(), hearing.clone(), stop.clone());
 
     let who = name.clone();
-    std::thread::Builder::new()
-        .name("camrec".into())
+    let spawned = std::thread::Builder::new()
+        .name(format!("camrec-{}", purpose.label()))
         .spawn(move || {
-            record(&who, handle, &dir, fps, (width, quality), &codec, &stop, &state, &sound, &hearing);
-            RECORDINGS.lock().unwrap().remove(&who);
+            record(&who, handle, &dir, fps, (width, quality), &codec, part, (&stop, &cut), &state, &sound, &hearing);
+            RECORDINGS.lock().unwrap().remove(&key);
             stop.store(true, Ordering::SeqCst);
-        })
-        .map_err(|e| e.to_string())?;
-    log::info!("camera: recording {name} ({kind}) at {fps}/s");
-    Ok(format!("Recording {name} to {}.", crate::devrec::kind_dir(&app, crate::devrec::Kind::Videos).map(|d| d.display().to_string()).unwrap_or_default()))
+        });
+    if let Err(e) = spawned {
+        RECORDINGS.lock().unwrap().remove(&purpose.key(&name));
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality): (u32, u8), codec: &str, stop: &AtomicBool, state: &Mutex<(PathBuf, u64, u32, bool)>, sound: &Mutex<Vec<u8>>, hearing: &AtomicBool) {
+fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality): (u32, u8), codec: &str, part: Duration, (stop, cut): (&AtomicBool, &AtomicBool), state: &Mutex<(PathBuf, u64, u32, bool)>, sound: &Mutex<Vec<u8>>, hearing: &AtomicBool) {
     let every = Duration::from_secs_f64(1.0 / fps as f64);
     // Give the sound a moment to start, so the first file knows whether it has sound.
     std::thread::sleep(Duration::from_millis(400));
@@ -395,9 +474,16 @@ fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality):
             continue;
         };
         let (w, h) = (pic.width & !1, pic.height & !1);
-        // A new file every 10 minutes, past 900 MB, or when the size changes.
-        let new_file = out.as_ref().is_none_or(|(o, t, _)| t.elapsed() >= PART || o.bytes() >= PART_BYTES || o.size() != (w, h) && o.size() != (pic.width, pic.height));
+        // A new file every part (10 minutes for 📹), past 900 MB, when the size changes, or when a
+        // saved replay asks for the part being written.
+        let cut_now = out.is_some() && cut.swap(false, Ordering::SeqCst);
+        let new_file = cut_now || out.as_ref().is_none_or(|(o, t, _)| t.elapsed() >= part || o.bytes() >= PART_BYTES || o.size() != (w, h) && o.size() != (pic.width, pic.height));
         if new_file {
+            // 19 Dec: never fill the drive (a full drive takes EVE's own files down with it).
+            if crate::replay::drive_too_full(dir) {
+                log::warn!("camera: {name}: the recordings drive is nearly full: recording stopped");
+                break;
+            }
             if let Some((old, _, _)) = out.take() {
                 total_before += old.bytes();
                 if let Err(e) = old.finish() {
@@ -467,13 +553,15 @@ pub fn camrec_stop(name: String) -> String {
     }
 }
 
-/// Every recording now: name, seconds, MB, file, parts, whether it has sound.
+/// Every recording 📹 made now: name, seconds, MB, file, parts, whether it has sound (the
+/// instant replays and surveillance aren't in it: background_status).
 #[tauri::command]
 pub fn camrec_status() -> Vec<serde_json::Value> {
     RECORDINGS
         .lock()
         .unwrap()
         .iter()
+        .filter(|(_, r)| r.purpose == Purpose::Record)
         .map(|(name, r)| {
             let s = r.state.lock().unwrap();
             serde_json::json!({
@@ -488,6 +576,59 @@ pub fn camrec_status() -> Vec<serde_json::Value> {
 
 pub fn is_recording(name: &str) -> bool {
     RECORDINGS.lock().unwrap().contains_key(name)
+}
+
+/// 19 Dec: the instant replays and surveillance running: (character, purpose, seconds, bytes,
+/// the file being written).
+pub fn background_status() -> Vec<(String, Purpose, u64, u64, PathBuf)> {
+    RECORDINGS
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|r| r.purpose != Purpose::Record)
+        .map(|r| {
+            let s = r.state.lock().unwrap();
+            (r.who.clone(), r.purpose, r.started.elapsed().as_secs(), s.1, s.0.clone())
+        })
+        .collect()
+}
+
+pub fn is_running(name: &str, purpose: Purpose) -> bool {
+    RECORDINGS.lock().unwrap().contains_key(&purpose.key(name))
+}
+
+/// Stop one client's replay or surveillance (its last part is finished).
+pub fn stop_background(name: &str, purpose: Purpose) {
+    if let Some(r) = RECORDINGS.lock().unwrap().get(&purpose.key(name)) {
+        r.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Finish the part being written now (a replay being saved): the file it was writing, once
+/// that file is closed and the next one has started (at most `wait`), else None.
+pub fn cut_and_wait(name: &str, purpose: Purpose, wait: Duration) -> Option<PathBuf> {
+    let (cut, state) = {
+        let all = RECORDINGS.lock().unwrap();
+        let r = all.get(&purpose.key(name))?;
+        (r.cut.clone(), r.state.clone())
+    };
+    let (was, parts) = {
+        let s = state.lock().unwrap();
+        (s.0.clone(), s.2)
+    };
+    cut.store(true, Ordering::SeqCst);
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        if state.lock().unwrap().2 != parts {
+            return Some(was);
+        }
+        if !RECORDINGS.lock().unwrap().contains_key(&purpose.key(name)) {
+            // Stopped meanwhile: its last part was finished on the way out.
+            return Some(was);
+        }
+    }
+    None
 }
 
 /// Stop every recording (the app is closing): their files are finished.
