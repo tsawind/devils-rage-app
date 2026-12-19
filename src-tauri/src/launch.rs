@@ -471,7 +471,7 @@ pub fn launcher_group_names(app: AppHandle) -> Vec<String> {
     survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str().map(str::to_string)).collect()
 }
 
-fn read_survey(app: &AppHandle) -> serde_json::Value {
+pub fn read_survey(app: &AppHandle) -> serde_json::Value {
     crate::shared::app_config(app, "launcher-survey.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 

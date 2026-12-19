@@ -46,6 +46,7 @@ mod incognito;
 #[allow(dead_code)]
 mod pcaccounts;
 mod eveptemplates;
+mod launcherintel;
 mod launch;
 mod lastlogin;
 mod launchergroup;
@@ -801,6 +802,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::characters_in_space,
             launch::launch_group_in_space,
             launch::launch_group_check,
+            launcherintel::launcher_summary,
+            launcherintel::spy_check,
             launch::launcher_group_names,
             launch::launcher_logins,
             launch::launch_character_named,

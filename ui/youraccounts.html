@@ -54,6 +54,15 @@
     <div id="suggestions"></div>
   </div>
 
+  <!-- 18 Dec (Tsa: an easier way to see the questionable intel and mark spies, "mainly local files and
+       in-game launcher intel should bring up major signs"). This PC only: nothing here is sent anywhere. -->
+  <div class="card" id="spies">
+    <h2>🕵 Spy check <span class="muted" style="font-weight:400;font-size:13px">· this PC only, never sent anywhere</span></h2>
+    <p class="note" style="margin-bottom:6px">Every character this PC knows (the launcher's accounts and launch groups, EVE's Local chat logs of the last 60 days), with the signs that it's a spy or not one of ours: flying for another corp, not on Your accounts / SeAT, and sharing an account with your known characters. Since Fenris's breach (disclosed 11 Dec 2026), characters on one account or one email can be linked together, so a spy on the same account as a main is burned. Marking one as a spy hides it everywhere the app talks to SeAT or the mapper.</p>
+    <div class="row"><label><input type="checkbox" id="spyAll"> Show characters with no signs too</label><span class="status" id="spySay"></span></div>
+    <table><thead><tr><th>Character</th><th>Account</th><th>Corp</th><th>Signs</th><th></th></tr></thead><tbody id="spyRows"></tbody></table>
+  </div>
+
   <div class="card">
     <h2>Accounts</h2>
     <table>
@@ -105,6 +114,31 @@
   const when = (t) => t ? new Date(t * 1000).toLocaleString() : "never";
   const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
   let data = null;
+
+  // 18 Dec: the spy check (launcherintel.rs spy_check; marks: pc_set_spy).
+  async function loadSpies() {
+    const r = await invoke("spy_check").catch((e) => { $("spySay").textContent = String(e); return null; });
+    if (!r) return;
+    const all = $("spyAll").checked;
+    const rows = r.rows.filter((x) => all || x.spy || x.signs.length);
+    $("spySay").textContent = (r.launcher_read ? "" : "The launcher hasn't been read yet (Home → Read the launcher). ") + rows.length + " shown" + (r.home_corp ? ", home corp " + r.home_corp : "");
+    const body = $("spyRows"); body.innerHTML = "";
+    rows.forEach((x) => {
+      const tr = el("tr");
+      const name = el("td"); name.append(el("b", null, x.name)); if (x.spy) name.append(el("span", "chip", "spy")); else if (!x.public) name.append(el("span", "chip", "incognito"));
+      tr.append(name);
+      tr.append(el("td", "muted", x.account || "—"));
+      tr.append(el("td", null, x.corp ? x.corp + (x.sec ? " (" + x.sec + ")" : "") : "—"));
+      const signs = el("td"); x.signs.forEach((t) => signs.append(el("div", t.includes("breach") ? "pending" : null, "• " + t))); if (!x.signs.length) signs.append(el("span", "muted", "none"));
+      tr.append(signs);
+      const act = el("td"); const b = el("button", "btn small" + (x.spy ? "" : " red"), x.spy ? "Not a spy" : "Mark as spy");
+      b.addEventListener("click", async () => { b.disabled = true; await invoke("pc_set_spy", { name: x.name, on: !x.spy }).catch((e) => { $("spySay").textContent = String(e); }); loadSpies(); });
+      act.append(b); tr.append(act);
+      body.append(tr);
+    });
+  }
+  $("spyAll").addEventListener("change", loadSpies);
+  loadSpies();
 
   async function load() {
     data = await invoke("your_accounts").catch((e) => { $("where").textContent = String(e); return null; });

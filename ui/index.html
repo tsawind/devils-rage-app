@@ -97,6 +97,15 @@
   .pcard details summary { cursor: pointer; }
   .pcard details[open] { display: flex; flex-direction: column; gap: 5px; }
   .soon { margin-top: 10px; color: #c98a5a; font-size: 13px; min-height: 1.5em; }
+  /* 18 Dec: the EVE launcher on Home: Omega, PLEX, accounts; read it again; spy check. */
+  .launcherBox { margin: 14px auto 0; max-width: 920px; border: 1px solid #2c2c33; border-radius: 10px; background: #16161a; padding: 10px 14px; text-align: left; font-size: 13px; }
+  .launcherBox .lb-top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .launcherBox .lb-top b { font-size: 14px; }
+  .launcherBox .lb-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .launcherBox button { font: inherit; border: 1px solid #2c2c33; border-radius: 8px; background: #121216; color: #e6e6ea; padding: 3px 10px; cursor: pointer; }
+  .launcherBox button:hover { border-color: #d6242c; }
+  .launcherBox .lb-soon { color: #f0c040; margin-top: 4px; }
+  .launcherBox .muted { color: #8a8a92; }
   .motd b { display: block; font-size: 11px; letter-spacing: .6px; color: #c98a5a; margin-bottom: 2px; font-weight: 600; }
 </style>
 </head>
@@ -142,8 +151,19 @@
     <button class="red" id="qlOneGo" title="Start this character (Quick launch), or the account at character select when no character is picked">▶ Launch</button>
     <span class="ql-say" id="qlSay"></span>
   </div>
+  <div class="launcherBox" id="launcherBox">
+    <div class="lb-top"><b>EVE launcher</b><span class="muted" id="lbLine">…</span></div>
+    <div class="lb-soon" id="lbSoon" hidden></div>
+    <div class="lb-acts">
+      <button id="lbRead" title="Clicks through every account in the launcher and its tabs (Omega, PLEX, clone state, profiles, launch groups) and saves what they say. Nothing is changed. About 2 minutes for 33 accounts; leave the launcher alone meanwhile.">↻ Read the launcher</button>
+      <button id="lbUpdates" title="Look for a new Devil's Rage now">Check for app updates</button>
+      <button id="lbSpies" title="Characters on this PC with signs they're spies or not ours: from the launcher and EVE's chat logs. Kept on this PC only.">🕵 Spy check</button>
+      <button id="lbLocal" title="This PC's copy of Your accounts: suggestions from the launcher, save files, the SeAT key">This PC's copy &amp; save files</button>
+      <span class="muted" id="lbSay"></span>
+    </div>
+  </div>
   <div class="sites hubs">
-    <button class="site" data-page="youraccounts.html" title="Kept on this PC (works without SeAT); SeAT's own page is linked from it">
+    <button class="site" data-site="accounts" title="The same Your accounts as the top bar's (18 Dec: one page). This PC's copy, save files and the spy check: the EVE launcher box below">
       <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="11" r="2.2"/>
         <path d="M5.8 16.5c.6-1.8 1.8-2.7 3.2-2.7s2.6.9 3.2 2.7M14.5 10h3.5M14.5 13.5h3.5"/></svg>
       <b>Your accounts</b><span>Logins, alts, order</span>
@@ -359,6 +379,28 @@
   document.getElementById("groupsTile").addEventListener("click", () => {
     invoke("open_peepshow", { page: "launch.html" }).catch(() => { location.href = "launch.html"; });
   });
+  // 18 Dec: the EVE launcher box.
+  const ago = (s) => s == null ? "never" : s < 120 ? "just now" : s < 7200 ? Math.round(s / 60) + " min ago" : s < 172800 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
+  const loadLauncher = async () => {
+    const r = await invoke("launcher_summary").catch(() => null);
+    if (!r) return;
+    document.getElementById("lbLine").textContent = r.accounts
+      ? "Read " + ago(r.read_secs_ago) + " · " + r.accounts + " accounts · " + r.omega + " Omega, " + r.alpha + " Alpha · " + r.plex.toLocaleString() + " PLEX"
+      : "Not read yet: press Read the launcher.";
+    const soon = document.getElementById("lbSoon");
+    soon.hidden = !r.soon.length;
+    soon.textContent = "Omega ends soon: " + r.soon.map((a) => a.login + " " + (a.days_left <= 0 ? "today" : "in " + a.days_left + " day" + (a.days_left === 1 ? "" : "s")) + " (" + a.omega_until + ")").join(" · ");
+  };
+  loadLauncher();
+  document.getElementById("lbRead").addEventListener("click", async (e) => {
+    const b = e.currentTarget, say = document.getElementById("lbSay");
+    b.disabled = true; say.textContent = "Reading the launcher… leave it alone for about 2 minutes.";
+    try { say.textContent = await invoke("launcher_survey"); } catch (err) { say.textContent = String(err); }
+    b.disabled = false; loadLauncher();
+  });
+  document.getElementById("lbUpdates").addEventListener("click", () => { invoke("check_updates").catch(() => {}); document.getElementById("lbSay").textContent = "Checking for updates…"; });
+  document.getElementById("lbSpies").addEventListener("click", () => { location.href = "youraccounts.html#spies"; });
+  document.getElementById("lbLocal").addEventListener("click", () => { location.href = "youraccounts.html"; });
   document.querySelectorAll("button.site[data-page]").forEach(btn => btn.addEventListener("click", () => { location.href = btn.dataset.page; }));
   if (location.hash === "#peep") showHub("peep");
   document.querySelectorAll("button.site[data-site]").forEach(btn => {
