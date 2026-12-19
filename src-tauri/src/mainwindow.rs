@@ -9,17 +9,57 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Url, Window, Win
 use crate::settings;
 
 /// Puts the window back where it was, if that spot is still on a screen.
+///
+/// 19 Dec (Maggie: the app came back on the mirrored main screen after a restart, Peepshow on
+/// its side screen): a maximised window goes back to the screen it was maximised on, and when
+/// Windows hasn't listed every screen yet (started with Windows), it tries again for 20 s.
 pub fn restore(app: &AppHandle, window: &Window) {
+    if place(app, window) {
+        RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
+        return;
+    }
+    std::thread::spawn(|| {
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_secs(1));
+            let placed = crate::mainthread::run(|app| app.get_window(crate::MAIN_WINDOW).map(|w| place(app, &w)).unwrap_or(true)).unwrap_or(false);
+            if placed {
+                log::info!("main window: back on its screen once Windows listed it");
+                break;
+            }
+        }
+        RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// The window is back where it was (or stopped trying): only then are new spots saved, so a
+/// start-up spot never overwrites the remembered one.
+static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True when the window is where it was (or there's nothing remembered).
+fn place(app: &AppHandle, window: &Window) -> bool {
     let s = settings::load(app);
+    let mut placed = true;
     if let Some([x, y, w, h]) = s.main_bounds {
         if on_a_screen(window, x, y) {
             let _ = window.set_size(PhysicalSize::new(w.max(800) as u32, h.max(500) as u32));
             let _ = window.set_position(PhysicalPosition::new(x, y));
+        } else {
+            placed = false;
         }
     }
     if s.main_maximized {
+        if let Some([x, y]) = s.main_max_at {
+            if on_a_screen(window, x, y) {
+                // Onto that screen first: Windows maximises on the screen the window is on.
+                let _ = window.unmaximize();
+                let _ = window.set_position(PhysicalPosition::new(x + 40, y + 40));
+            } else {
+                placed = false;
+            }
+        }
         let _ = window.maximize();
     }
+    placed
 }
 
 fn on_a_screen(window: &Window, x: i32, y: i32) -> bool {
@@ -36,12 +76,36 @@ fn on_a_screen(window: &Window, x: i32, y: i32) -> bool {
         .unwrap_or(false)
 }
 
-/// Follows moves and resizes; saves when the window closes. While maximised it
-/// keeps the size from before, so un-maximising next time goes back to it.
+/// What was last seen: bounds when not maximised, maximised, where it sat maximised.
+type Seen = (Option<[i32; 4]>, bool, Option<[i32; 2]>);
+
+/// Follows moves and resizes. 19 Dec: saved a couple of seconds after each change too, not
+/// only on close (Windows restarting or shutting down never closes the app politely, so the
+/// spot was lost). While maximised it keeps the size from before, so un-maximising next time
+/// goes back to it.
 pub fn remember(app: &AppHandle, window: &Window) {
-    let app = app.clone();
     let me = window.clone();
-    let last = Mutex::new((None::<[i32; 4]>, false));
+    let seen: std::sync::Arc<Mutex<(Seen, bool)>> = std::sync::Arc::new(Mutex::new(((None, false, None), false)));
+    {
+        let seen = seen.clone();
+        let app = app.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if !RESTORED.load(std::sync::atomic::Ordering::SeqCst) {
+                continue;
+            }
+            let now = {
+                let mut g = seen.lock().unwrap();
+                if !g.1 {
+                    continue;
+                }
+                g.1 = false;
+                g.0
+            };
+            save(&app, now);
+        });
+    }
+    let app = app.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             let maximized = me.is_maximized().unwrap_or(false);
@@ -49,27 +113,43 @@ pub fn remember(app: &AppHandle, window: &Window) {
             if minimized {
                 return;
             }
-            let mut state = last.lock().unwrap();
-            state.1 = maximized;
-            if !maximized {
-                if let (Ok(p), Ok(s)) = (me.outer_position(), me.inner_size()) {
+            let mut g = seen.lock().unwrap();
+            let mut next = g.0;
+            next.1 = maximized;
+            if let Ok(p) = me.outer_position() {
+                if maximized {
+                    next.2 = Some([p.x, p.y]);
+                } else if let Ok(s) = me.inner_size() {
                     if s.width > 0 && s.height > 0 {
-                        state.0 = Some([p.x, p.y, s.width as i32, s.height as i32]);
+                        next.0 = Some([p.x, p.y, s.width as i32, s.height as i32]);
                     }
                 }
             }
+            if next != g.0 {
+                g.0 = next;
+                g.1 = true;
+            }
         }
         WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
-            let state = last.lock().unwrap();
-            let mut s = settings::load(&app);
-            if state.0.is_some() {
-                s.main_bounds = state.0;
+            if RESTORED.load(std::sync::atomic::Ordering::SeqCst) {
+                let now = seen.lock().unwrap().0;
+                save(&app, now);
             }
-            s.main_maximized = state.1;
-            let _ = settings::save(&app, &s);
         }
         _ => {}
     });
+}
+
+fn save(app: &AppHandle, (bounds, maximized, max_at): Seen) {
+    let mut s = settings::load(app);
+    if bounds.is_some() {
+        s.main_bounds = bounds;
+    }
+    s.main_maximized = maximized;
+    if max_at.is_some() {
+        s.main_max_at = max_at;
+    }
+    let _ = settings::save(app, &s);
 }
 
 /// A remembered page that's still fine to reopen (older builds could remember

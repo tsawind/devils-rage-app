@@ -63,6 +63,10 @@ pub struct Settings {
     pub main_bounds: Option<[i32; 4]>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub main_maximized: bool,
+    /// 19 Dec: where the window sat while maximised (its screen), so it maximises on that
+    /// screen again (Maggie's side screen, not the mirrored main one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_max_at: Option<[i32; 2]>,
     /// The last mapper / SeAT page you were on (Mapper and SeAT reopen it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_mapper_page: Option<String>,

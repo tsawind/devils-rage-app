@@ -185,9 +185,14 @@ pub fn start_peepshow() -> bool {
     // A few seconds in: the app's own window loads first (two programs starting WebView2 at the
     // same moment is one guess for the black window Tsa saw, 22 Nov).
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        if held(PEEPSHOW_LOCK) {
-            return;
+        // 19 Dec: started with Windows, Peepshow's own "Start with Windows" may be starting it
+        // too (slowly, at sign-in): wait up to 20 s for it before starting a copy.
+        let waits = if crate::started_with_windows() { 20 } else { 3 };
+        for _ in 0..waits {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if held(PEEPSHOW_LOCK) {
+                return;
+            }
         }
         match spawn_detached(&exe, &["--hidden"]) {
             Ok(()) => log::info!("started Devil's Peepshow ({}): it shows the previews, bars and hotkeys", exe.display()),
@@ -541,9 +546,14 @@ mod spot {
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     log::info!("Devil's Peepshow {} starting", app.package_info().version);
     if !claim(PEEPSHOW_LOCK) {
-        // Already running: bring its window up instead.
-        log::info!("Devil's Peepshow is already running: this copy shows its window and closes");
-        crate::mailbox::send(crate::mailbox::To::Peepshow, serde_json::json!({ "do": "show" }));
+        // Already running: bring its window up instead. 19 Dec (Maggie: Peepshow started twice at
+        // sign-in, its own "Start with Windows" and the Devils app's): a quiet start (from the
+        // Devils app, or with Windows) closes without showing anything.
+        let quiet = std::env::args().any(|a| a == "--hidden") || crate::started_with_windows();
+        log::info!("Devil's Peepshow is already running: this copy {}closes", if quiet { "quietly " } else { "shows its window and " });
+        if !quiet {
+            crate::mailbox::send(crate::mailbox::To::Peepshow, serde_json::json!({ "do": "show" }));
+        }
         app.exit(0);
         return Ok(());
     }
