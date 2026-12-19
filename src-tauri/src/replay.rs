@@ -31,8 +31,8 @@ const FLOOR_MIN_BYTES: u64 = 5 << 30;
 /// Below this, no recording starts a new part at all (📹's own included).
 const HARD_FLOOR_BYTES: u64 = 2 << 30;
 
-/// The settings, kept in 📹's settings file (cam-prefs.json) so both programs and the camera
-/// menu agree.
+/// The settings, in one file both programs use (Peepshow's settings folder, replay.json): the
+/// Devils app's Recordings page and Peepshow's camera menu see the same.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prefs {
     pub replay_minutes: u32,
@@ -100,13 +100,48 @@ impl Prefs {
     }
 }
 
-pub fn prefs(app: &AppHandle) -> Prefs {
-    Prefs::from_json(&crate::clientbar::clientbar_cam_prefs(app.clone()))
+fn prefs_file() -> Option<PathBuf> {
+    crate::shared::peepshow_config("replay.json")
 }
 
-fn save_prefs(app: &AppHandle, p: &Prefs) -> Result<(), String> {
-    let all = p.into_json(crate::clientbar::clientbar_cam_prefs(app.clone()));
-    crate::clientbar::clientbar_cam_prefs_set(app.clone(), all)
+pub fn prefs(_app: &AppHandle) -> Prefs {
+    let raw = prefs_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+    Prefs::from_json(&raw)
+}
+
+fn save_prefs(_app: &AppHandle, p: &Prefs) -> Result<(), String> {
+    let path = prefs_file().ok_or("no settings folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let raw = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&p.into_json(raw)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/// The program looking after the replays (the one showing the client bars) writes what's
+/// running here every few seconds, so the other program's Recordings page can show it.
+fn running_file() -> Option<PathBuf> {
+    crate::shared::peepshow_local("replay-running.json")
+}
+
+static TICKING: AtomicBool = AtomicBool::new(false);
+
+fn running_now() -> Vec<serde_json::Value> {
+    camrec::background_status()
+        .into_iter()
+        .map(|(who, purpose, secs, bytes, _)| serde_json::json!({ "name": who, "what": purpose.label(), "secs": secs, "mb": bytes >> 20 }))
+        .collect()
+}
+
+fn write_running() {
+    let Some(path) = running_file() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let body = serde_json::json!({ "at": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "paused_for_space": PAUSED_FOR_SPACE.load(Ordering::SeqCst), "running": running_now() });
+    let _ = std::fs::write(path, body.to_string());
 }
 
 fn videos(app: &AppHandle) -> Result<PathBuf, String> {
@@ -283,6 +318,7 @@ static BACKOFF: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 
 /// Started with the client bars (whichever program shows them): looks every 5 seconds.
 pub fn start(app: AppHandle) {
+    TICKING.store(true, Ordering::SeqCst);
     let _ = std::thread::Builder::new().name("replay".into()).spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
         // A panic in one look must never stop the recordings being looked after.
@@ -316,6 +352,7 @@ fn tick(app: &AppHandle) {
     if tidy_due {
         tidy(app, &p);
     }
+    write_running();
     let open: Vec<String> = crate::clipboard::open_clients().into_iter().map(|(n, _)| n).collect();
     for (who, purpose, _, _, _) in camrec::background_status() {
         let wanted = match purpose {
@@ -449,8 +486,9 @@ pub fn replay_toggle(app: AppHandle, name: String, what: String, on: bool) -> Re
         camrec::stop_background(&name, purpose);
     }
     *LAST_LOOK.lock().unwrap() = None;
-    // The replay hotkey is only held while some client has a replay.
-    crate::launch::register_cycle_hotkeys(&app);
+    // The replay hotkey is only held while some client has a replay (Peepshow holds the keys
+    // when it runs: it's told to take them again).
+    crate::launch::resume_cycle_hotkeys(app.clone());
     Ok(format!("{label} {} for {name}.", if on { "on" } else { "off" }))
 }
 
@@ -495,7 +533,7 @@ pub fn replay_settings_set(app: AppHandle, settings: serde_json::Value) -> Resul
         }
         *LAST_LOOK.lock().unwrap() = None;
     }
-    crate::launch::register_cycle_hotkeys(&app);
+    crate::launch::resume_cycle_hotkeys(app.clone());
     Ok(())
 }
 
@@ -503,10 +541,18 @@ pub fn replay_settings_set(app: AppHandle, settings: serde_json::Value) -> Resul
 #[tauri::command]
 pub fn replay_status(app: AppHandle) -> serde_json::Value {
     let p = prefs(&app);
-    let running: Vec<serde_json::Value> = camrec::background_status()
-        .into_iter()
-        .map(|(who, purpose, secs, bytes, _)| serde_json::json!({ "name": who, "what": purpose.label(), "secs": secs, "mb": bytes >> 20 }))
-        .collect();
+    let mut running = running_now();
+    let mut paused = PAUSED_FOR_SPACE.load(Ordering::SeqCst);
+    // The other program looks after them: its last word (if it's recent), plus this program's
+    // own watch sessions.
+    if !TICKING.load(Ordering::SeqCst) {
+        let other = running_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if let Some(o) = other.filter(|o| now.saturating_sub(o["at"].as_u64().unwrap_or(0)) < 20) {
+            running.extend(o["running"].as_array().cloned().unwrap_or_default().into_iter().filter(|r| r["what"] != "session"));
+            paused = paused || o["paused_for_space"].as_bool().unwrap_or(false);
+        }
+    }
     let size = |d: Result<PathBuf, String>| d.map(|d| files_under(&d).iter().map(|(_, b, _)| *b).sum::<u64>()).unwrap_or(0);
     let (free, total) = videos(&app).ok().and_then(|v| crate::devrec::disk_space(&v)).unwrap_or((0, 0));
     serde_json::json!({
@@ -514,7 +560,7 @@ pub fn replay_status(app: AppHandle) -> serde_json::Value {
         "watch_hours": p.watch_hours, "watch_gb": p.watch_gb, "watch_fps": p.watch_fps, "floor_pct": p.floor_pct,
         "replay_clients": p.replay_clients, "watch_clients": p.watch_clients,
         "running": running,
-        "paused_for_space": PAUSED_FOR_SPACE.load(Ordering::SeqCst),
+        "paused_for_space": paused,
         "bytes": { "replay": size(videos(&app).map(|v| v.join("Replay buffer"))), "watch": size(watch_root(&app)), "saved": size(saved_root(&app)) },
         "free": free, "total": total, "floor": if total > 0 { p.floor_bytes(total) } else { 0 },
     })
