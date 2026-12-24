@@ -9,9 +9,9 @@
 //!   info / short copies), stopped;
 //! - each copy's text in `copies\`, so a d-scan can be read again later.
 //!
-//! Sessions older than 14 days are removed (a `keep` file in the folder keeps one). Nothing
+//! Sessions older than 4 days are removed (a `keep` file in the folder keeps one). Nothing
 //! leaves the PC. Decided without Tsa (he was away; the plan's open questions): sessions record
-//! the whole watch at the surveillance rate, keep 14 days, and post nothing to Discord yet.
+//! the whole watch at the surveillance rate, keep 4 days (Tsa, 24 Dec), and post nothing to Discord yet.
 
 use crate::camrec::{self, Purpose};
 use std::collections::HashMap;
@@ -22,7 +22,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tauri::AppHandle;
 
 const PART: Duration = Duration::from_secs(300);
-const KEEP_DAYS: u64 = 14;
+/// 24 Dec (Tsa: "more like 3-4 days should be fine unless we mark a job").
+const KEEP_DAYS: u64 = 4;
 
 struct Session {
     dir: PathBuf,

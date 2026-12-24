@@ -120,7 +120,8 @@
     const r = await invoke("spy_check").catch((e) => { $("spySay").textContent = String(e); return null; });
     if (!r) return;
     const all = $("spyAll").checked;
-    const rows = r.rows.filter((x) => all || x.spy || x.signs.length);
+    // 24 Dec: rows decided as full access / ally / public drop out of the list (still in "show all").
+    const rows = r.rows.filter((x) => all || x.spy || (x.signs.length && !x.level));
     $("spySay").textContent = (r.launcher_read ? "" : "The launcher hasn't been read yet (Home → Read the launcher). ") + rows.length + " shown" + (r.home_corp ? ", home corp " + r.home_corp : "");
     const body = $("spyRows"); body.innerHTML = "";
     rows.forEach((x) => {
@@ -131,8 +132,11 @@
       tr.append(el("td", null, x.corp ? x.corp + (x.sec ? " (" + x.sec + ")" : "") : "—"));
       const signs = el("td"); x.signs.forEach((t) => signs.append(el("div", t.includes("breach") ? "pending" : null, "• " + t))); if (!x.signs.length) signs.append(el("span", "muted", "none"));
       tr.append(signs);
-      const act = el("td"); const b = el("button", "btn small" + (x.spy ? "" : " red"), x.spy ? "Not a spy" : "Mark as spy");
-      b.addEventListener("click", async () => { b.disabled = true; await invoke("pc_set_spy", { name: x.name, on: !x.spy }).catch((e) => { $("spySay").textContent = String(e); }); loadSpies(); });
+      // 24 Dec: spy, or one of ours with the access it would have (full / ally / public).
+      const act = el("td"); const b = el("select");
+      for (const [v, t] of [["", "Not decided"], ["spy", "🕵 Spy (hidden)"], ["full", "Devil: full access"], ["ally", "Ally"], ["public", "Public"]]) { const o = el("option", null, t); o.value = v; b.append(o); }
+      b.value = x.spy ? "spy" : (x.level || "");
+      b.addEventListener("change", async () => { b.disabled = true; await invoke("pc_set_level", { name: x.name, level: b.value }).catch((e) => { $("spySay").textContent = String(e); }); loadSpies(); });
       act.append(b); tr.append(act);
       body.append(tr);
     });

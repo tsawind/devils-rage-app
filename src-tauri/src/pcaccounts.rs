@@ -608,3 +608,14 @@ pub fn pc_set_spy(app: tauri::AppHandle, name: String, on: bool) -> Result<(), S
     crate::incognito::set_spy(&app, &name, on);
     Ok(())
 }
+
+/// 24 Dec: the spy check's choice for a character: spy / full / ally / public / "" (undecided).
+#[tauri::command]
+pub fn pc_set_level(app: tauri::AppHandle, name: String, level: String) -> Result<(), String> {
+    let name: String = name.trim().chars().take(40).collect();
+    if name.is_empty() || !matches!(level.as_str(), "spy" | "full" | "ally" | "public" | "") {
+        return Err("no name or unknown level".into());
+    }
+    crate::incognito::set_level(&app, &name, &level);
+    Ok(())
+}

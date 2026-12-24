@@ -216,7 +216,9 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
             .map(|chars| chars.iter().filter(|c| !c.eq_ignore_ascii_case(&name) && crate::incognito::is_public_name(c)).cloned().collect())
             .unwrap_or_default();
         if !mates.is_empty() && (!public || spy) {
-            signs.push(format!("on the same account as {}: Fenris's December breach links them", mates.join(", ")));
+            // From this PC's own launcher (which characters share an account), never from leaked
+            // data: the point is that the December breach leaked exactly this link to others.
+            signs.push(format!("shares launcher account with {}: the December breach leaked which characters share an account, so others can link them", mates.join(", ")));
         }
         if let Some(ago) = seen.get(&name) {
             if !public {
@@ -226,7 +228,7 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
         let on_seat = seat.accounts.iter().any(|a| a.characters.iter().any(|c| c.name.eq_ignore_ascii_case(&name)));
         rows.push(serde_json::json!({
             "name": name, "account": account, "corp": corp.as_ref().map(|c| &c.1), "sec": corp.as_ref().map(|c| &c.0),
-            "public": public, "on_seat": on_seat, "spy": spy, "signs": signs,
+            "public": public, "on_seat": on_seat, "spy": spy, "signs": signs, "level": crate::incognito::checked_level(&name),
             "seen_secs_ago": seen.get(&name),
         }));
     }

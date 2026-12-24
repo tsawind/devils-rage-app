@@ -938,6 +938,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             pcaccounts::pc_account_profile,
             pcaccounts::pc_eve_apps,
             pcaccounts::pc_set_spy,
+            pcaccounts::pc_set_level,
             clientbar::clientbar_style,
             clientbar::clientbar_eve_fixed_size,
             clientbar::clientbar_move_bar,
@@ -1449,10 +1450,10 @@ fn new_window_handler(
                 // SeAT's Your accounts asks for this PC's launcher summary and spy check, answered
                 // into that page only (it shows them and sends them nowhere). Mark / unmark a spy,
                 // read the launcher again, check for app updates.
-                "/pc-intel" | "/pc-spy" | "/launcher-read" | "/check-updates" if me == "accounts" && from_seat(&app, &me) => {
+                "/pc-intel" | "/pc-spy" | "/pc-level" | "/launcher-read" | "/check-updates" if me == "accounts" && from_seat(&app, &me) => {
                     let get = |k: &str| url.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
                     let path = url.path().to_string();
-                    let (name, on) = (get("name"), get("on") == "1");
+                    let (name, on, level) = (get("name"), get("on") == "1", get("level"));
                     let (app, me) = (app.clone(), me.clone());
                     tauri::async_runtime::spawn(async move {
                         let mut said = String::new();
@@ -1463,6 +1464,12 @@ fn new_window_handler(
                                 } else {
                                     said = format!("{name}: {}", if on { "marked as a spy on this PC" } else { "not a spy any more" });
                                 }
+                            }
+                            "/pc-level" => {
+                                said = match pcaccounts::pc_set_level(app.clone(), name.clone(), level.clone()) {
+                                    Ok(()) => format!("{name}: {}", match level.as_str() { "spy" => "a spy (this PC only)", "full" => "full access", "ally" => "ally", "public" => "public", _ => "not decided" }),
+                                    Err(e) => e,
+                                };
                             }
                             "/launcher-read" => {
                                 said = match launchergroup::launcher_survey().await {

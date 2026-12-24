@@ -25,6 +25,11 @@ struct Saved {
     /// Patch 74: characters marked as spies on this PC (names): hidden too, and their rows locked.
     #[serde(default)]
     spies: Vec<String>,
+    /// 24 Dec (Tsa: the spy check needs "Full access", "Ally" and "Public" too, not only Mark as
+    /// spy): characters checked on this PC and not spies, with the access they'd have (name →
+    /// "full" / "ally" / "public"). Marks only: what's shared still comes from SeAT and the mapper.
+    #[serde(default)]
+    checked: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -142,11 +147,19 @@ pub fn mark(name: &str) -> Option<&'static str> {
     if known.saved.spies.iter().any(|s| key(s) == name) {
         return Some("spy");
     }
-    match known.levels.get(&name).map(String::as_str) {
+    let local = known.saved.checked.iter().find(|(n, _)| key(n) == name).map(|(_, l)| l.as_str());
+    match known.levels.get(&name).map(String::as_str).or(local) {
         Some("ally") => Some("ally"),
         Some("public") => Some("public"),
         _ => None,
     }
+}
+
+/// 24 Dec: the access a character was given in the spy check on this PC (full / ally / public),
+/// if any.
+pub fn checked_level(name: &str) -> Option<String> {
+    let guard = KNOWN.lock().unwrap();
+    guard.as_ref()?.saved.checked.iter().find(|(n, _)| key(n) == key(name)).map(|(_, l)| l.clone())
 }
 
 #[tauri::command]
@@ -166,10 +179,19 @@ pub fn incognito_state() -> serde_json::Value {
 /// Mark a character as a spy on this PC (or take the mark off). A spy is hidden like an
 /// incognito character, and Your accounts locks its row.
 pub fn set_spy(app: &AppHandle, name: &str, on: bool) {
+    set_level(app, name, if on { "spy" } else { "" });
+}
+
+/// 24 Dec: what a character is, decided in the spy check on this PC: "spy", "full" (one of ours,
+/// full access), "ally", "public", or "" (not decided). One choice at a time.
+pub fn set_level(app: &AppHandle, name: &str, level: &str) {
     let mut saved = KNOWN.lock().unwrap().as_ref().map(|k| k.saved.clone()).unwrap_or_default();
     saved.spies.retain(|n| key(n) != key(name));
-    if on {
-        saved.spies.push(name.trim().to_string());
+    saved.checked.retain(|(n, _)| key(n) != key(name));
+    match level {
+        "spy" => saved.spies.push(name.trim().to_string()),
+        "full" | "ally" | "public" => saved.checked.push((name.trim().to_string(), level.to_string())),
+        _ => {}
     }
     save(app, &saved);
     load(app);
