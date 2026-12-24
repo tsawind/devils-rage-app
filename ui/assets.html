@@ -1100,6 +1100,7 @@
     ["goo", "Moon goo", (x) => /Moon Materials|Intermediate Materials|Composite/.test(x.group)],
     ["big", "Over 1 b", (x) => x.value >= 1e9],
     ["far", "Not near an exit", null],
+    ["sell", "💰 At a trade hub", null],
   ];
   let coll = { by: store.get("collBy", "where"), sort: store.get("collSort", "distance"), chips: new Set(store.get("collChips", ["all"])), q: "", open: new Set(), more: {} };
   const secTxt = (s) => s == null ? "" : ` <span class="sec" style="color:${s >= 0.45 ? "#7fd18b" : s > 0 ? "#e0c060" : "#f08080"}">${Number(s).toFixed(1)}</span>`;
@@ -1131,7 +1132,9 @@
     });
     const bySys = new Map(places.map(p => [p.id, p]));
     const far = (x) => { const p = bySys.get(x.system); return !p || (!p.home && !(p.route && p.route.exit && p.route.exit.jumps <= 10)); };
-    const tests = CHIPS.filter(([k]) => coll.chips.has(k) && k !== "all").map(([k, , f]) => k === "far" ? far : f);
+    // What could be sold today: loose things at a trade hub (no assembled ships, fittings, containers or copies).
+    const sellable = (x) => { const p = bySys.get(x.system); return !!(p && p.route && p.route.hub && p.route.hub.jumps === 0) && !(x.ship && x.assembled) && !x.copy && !/Container/.test(x.group || "") && !/Slot|SubSystem/.test(x.flag || "") && x.value > 0; };
+    const tests = CHIPS.filter(([k]) => coll.chips.has(k) && k !== "all").map(([k, , f]) => k === "far" ? far : k === "sell" ? sellable : f);
     const q = coll.q.trim().toLowerCase();
     const hit = (x) => !q || [x.type, x.name, x.place, x.owner, x.group, x.in].some(t => String(t || "").toLowerCase().includes(q));
     const shown = items.filter(x => tests.every(f => f(x)) && hit(x));
@@ -1144,6 +1147,7 @@
       <div class="chips">${CHIPS.map(([k, t]) => `<button type="button" class="chip${coll.chips.has(k) ? " on" : ""}" data-chip="${k}">${t}</button>`).join("")}</div>`;
     if (data.mapper && data.mapper.exits && data.mapper.exits.length) h += `<p class="note">Exits on ${esc((data.mapper.maps || []).join(", "))} now: ${data.mapper.exits.map(esc).join(", ")}${data.mapper.discord ? "" : " · link Discord on the mapper for 🔔 alerts"}</p>`;
     else if (coll.by === "where") h += `<p class="note">${data.mapper ? "No known-space exit on the map right now, so “nearest” means jumps to a trade hub." : "The mapper didn't answer, so there are no routes."}</p>`;
+    if (coll.chips.has("sell")) h += `<p class="note"><button type="button" class="btn small" id="copySell">Copy as a list</button> name and amount per line, for an appraisal site or EVE's multi-sell. Market value: expect less after fees and undercutting. Things inside containers and ships are included.</p>`;
     // Groups: [key, label html, route html, owners, items, sortKeys]
     const sum = (xs, f) => xs.reduce((a, x) => a + (f(x) || 0), 0);
     const groupBy = (xs, f) => { const m = new Map(); for (const x of xs) { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; };
@@ -1213,6 +1217,11 @@
     h += `<p class="note" id="collSay"></p>`;
     el.innerHTML = h;
     const redraw = () => collection();
+    if ($("copySell")) $("copySell").onclick = async () => {
+      const sums = new Map(); for (const x of shown) sums.set(x.type, (sums.get(x.type) || 0) + x.qty);
+      try { await navigator.clipboard.writeText([...sums].map(([t, n]) => `${t}\t${n}`).join("\n")); $("copySell").textContent = `Copied ${sums.size} items`; }
+      catch (e) { $("copySell").textContent = "Couldn't copy: " + e; }
+    };
     el.querySelectorAll("[data-chip]").forEach(b => b.onclick = () => {
       const k = b.dataset.chip;
       if (k === "all") coll.chips = new Set(["all"]);
