@@ -1,27 +1,27 @@
 {
-  "version": "0.1.9-dev.432",
+  "version": "0.1.9-dev.433",
   "notes": "dev build. Windows: download the -setup.exe below.",
-  "pub_date": "2026-12-24T15:45:44.481Z",
+  "pub_date": "2026-12-24T15:57:52.833Z",
   "platforms": {
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aGFuZ2t6eVI0elhjN2t5QVJpb2NtUVhPTFFYZnBtUjRxWkUraGpFanY1cjNiRTNiWXFMVkFMOTRIRVhFQlRNUlJYaG95SXVxU3JZQWMrSGh5NWVoeFFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3MDQzCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzMl9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMS45LWRldi40MzIKUk91SFBhR2p0OWFNdmpNSkg1UDcwK2Q4eTBxeTFGTmgrdUFLdXZySzYyRzROSmZOVUtyek45a09Ddlk5dUxSZHNSdTRFTFhzY1FTQldLZm1OWnVnQ3c9PQo=",
-      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.432/Devils.Rage_0.1.9-dev.432_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aGVsQkNFN2xEcm5xeW1nbXRYOGxNMldPRXNDa0lXekx6dHZYMGM5UHlHQnRsR0FpR2ozbzcrejBYekxNTS9DWmdsY2FBbXhTWjJqaGkyb2NvcGdUYUFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3ODEyCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzM19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMS45LWRldi40MzMKSmwzRld2WW5sbFB2OWVpamRTNTVpR21xdkY1QVZURG5oSkZMY1NWa0V3VzlZT3RVVXRHN25VUDNDa2NhQ3BySngva2NRNDA5Q1BNNERlQVJXK3MxQkE9PQo=",
+      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.433/Devils.Rage_0.1.9-dev.433_amd64.AppImage"
     },
     "linux-x86_64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aGFuZ2t6eVI0elhjN2t5QVJpb2NtUVhPTFFYZnBtUjRxWkUraGpFanY1cjNiRTNiWXFMVkFMOTRIRVhFQlRNUlJYaG95SXVxU3JZQWMrSGh5NWVoeFFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3MDQzCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzMl9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMS45LWRldi40MzIKUk91SFBhR2p0OWFNdmpNSkg1UDcwK2Q4eTBxeTFGTmgrdUFLdXZySzYyRzROSmZOVUtyek45a09Ddlk5dUxSZHNSdTRFTFhzY1FTQldLZm1OWnVnQ3c9PQo=",
-      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.432/Devils.Rage_0.1.9-dev.432_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aGVsQkNFN2xEcm5xeW1nbXRYOGxNMldPRXNDa0lXekx6dHZYMGM5UHlHQnRsR0FpR2ozbzcrejBYekxNTS9DWmdsY2FBbXhTWjJqaGkyb2NvcGdUYUFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3ODEyCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzM19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMS45LWRldi40MzMKSmwzRld2WW5sbFB2OWVpamRTNTVpR21xdkY1QVZURG5oSkZMY1NWa0V3VzlZT3RVVXRHN25VUDNDa2NhQ3BySngva2NRNDA5Q1BNNERlQVJXK3MxQkE9PQo=",
+      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.433/Devils.Rage_0.1.9-dev.433_amd64.AppImage"
     },
     "linux-x86_64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aGZocmo5Um9LclJLeDg1QmMzNzBCZWd2QnFvTGYrVGpCSjBTL0cyR280Z1J2WDlUY0h2RW15VDRseDBDZzBoUHdWSXpwaDVLTU91L1BFTkQwcmZSTndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3MDQ0CWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzMl9hbWQ2NC5kZWIJdmVyc2lvbjowLjEuOS1kZXYuNDMyCkFHMUg2a1NQVXZDeE1BWHZvbkdEYW5QTHhQa1JtbktXZnNNZDRTQmlmRWhYMmZTblhmZ3RKaVV4SkcxRFVyQ2xqb1k4aUpXRFpoZlhOVFYzQTFvQ0FnPT0K",
-      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.432/Devils.Rage_0.1.9-dev.432_amd64.deb"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aGFqTzVEUTVwM3hVVENNU0RrY0ZPVzR4QWY5TUVoa0hyV2hvVU1KdThpWUlEQXZib1hUSC9BRzE4VllpOFlMQmdIRWZQdTRlWmsyMS81WmJCTzZLOUE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3ODEyCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzM19hbWQ2NC5kZWIJdmVyc2lvbjowLjEuOS1kZXYuNDMzCmJyWlkrTHNMeGErZHhCRUU4VFJDVHdYL0J4UHRha3NhbFc3TGhYMXI0bnlsNFdxR3NtQ0txam5sMVAydFhzZ3VpK2xDZ1JsOXlaR2U5eXBlNkk1eUJBPT0K",
+      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.433/Devils.Rage_0.1.9-dev.433_amd64.deb"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aFZyUDJvejdoaUlxUEt6Zkg5bjkyNDl4ejlveFJENExBWnFqOTBuWmFuWlZyQXJNSVBiSURrTFNndElZVnVEanFlZTd1L0Fkd2YrVU5acWk2VTNuSXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3MTQxCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjktZGV2LjQzMgpVNm10cnRNNlo2Qlordjh6SFNJUmNLYnJrTUJMRmh3eW1kTVFHTFBEUEpXOFoyTG5VaisxdjN4L2FNV1lnN01xMlcxOEhhNjBQS0YvRHZjTWdoSWxDUT09Cg==",
-      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.432/Devils.Rage_0.1.9-dev.432_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aFpXRW1lK3pGVXdUUlJMZDFtUldteGtXNWM3dm94aWZKTkk3VnFmWEZRY3hQeEFzQ2hYVGlETnhlUmZYRk5aVlViRFBGUVVkelBVSDlzSlpkWDRzUEFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3ODcwCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzM194NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjktZGV2LjQzMwppdUdWY2pGck8xMG5vRVV4RnRiY1BwS2diU1ZJZ1QyN29uUlBCZHUrQ205NGg5eFU4b3NvQlh1REo0L3ZQZ0VQWEMwZnlvcW1kOG9rS3N1a2U4dnNEdz09Cg==",
+      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.433/Devils.Rage_0.1.9-dev.433_x64-setup.exe"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aFZyUDJvejdoaUlxUEt6Zkg5bjkyNDl4ejlveFJENExBWnFqOTBuWmFuWlZyQXJNSVBiSURrTFNndElZVnVEanFlZTd1L0Fkd2YrVU5acWk2VTNuSXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3MTQxCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjktZGV2LjQzMgpVNm10cnRNNlo2Qlordjh6SFNJUmNLYnJrTUJMRmh3eW1kTVFHTFBEUEpXOFoyTG5VaisxdjN4L2FNV1lnN01xMlcxOEhhNjBQS0YvRHZjTWdoSWxDUT09Cg==",
-      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.432/Devils.Rage_0.1.9-dev.432_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aFpXRW1lK3pGVXdUUlJMZDFtUldteGtXNWM3dm94aWZKTkk3VnFmWEZRY3hQeEFzQ2hYVGlETnhlUmZYRk5aVlViRFBGUVVkelBVSDlzSlpkWDRzUEFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTI3ODcwCWZpbGU6RGV2aWxzIFJhZ2VfMC4xLjktZGV2LjQzM194NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjktZGV2LjQzMwppdUdWY2pGck8xMG5vRVV4RnRiY1BwS2diU1ZJZ1QyN29uUlBCZHUrQ205NGg5eFU4b3NvQlh1REo0L3ZQZ0VQWEMwZnlvcW1kOG9rS3N1a2U4dnNEdz09Cg==",
+      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.433/Devils.Rage_0.1.9-dev.433_x64-setup.exe"
     }
   }
 }
