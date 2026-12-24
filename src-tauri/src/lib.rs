@@ -444,8 +444,6 @@ pub fn bar_action(app: &AppHandle, action: &str) {
         }
         "settings" => go(app, app_url("settings.html")),
         "assets" => go(app, app_url("assets.html")),
-        // 24 Dec: Plans (coffins, Vacation / War / Being evicted), split off Assets.
-        "plans" => go(app, app_url("assets.html?view=plans")),
         "admin" => {
             if let Ok(url) = format!("{MAPPER_URL}/desktop-app/admin").parse() {
                 go(app, url);

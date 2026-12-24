@@ -7,6 +7,7 @@
 <style>
   :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92; --red:#a8181f; --red-hi:#d6242c; --ok:#5fc46a; --warn:#f0c040; --bad:#ff6b6b; }
   * { box-sizing: border-box; }
+  html { color-scheme: dark; }
   html, body { height: 100%; margin: 0; }
   body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; }
   header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
@@ -15,7 +16,7 @@
   header .grow { flex: 1; }
   button { font: inherit; cursor: pointer; }
   .back { background: none; border: 0; color: var(--muted); }
-  main { flex: 1; overflow: auto; padding: 16px 20px 40px; max-width: 1000px; width: 100%; margin: 0 auto; }
+  main { flex: 1; overflow: auto; padding: 16px 20px 40px; width: 100%; box-sizing: border-box; padding-left: max(20px, calc(50% - 700px)); padding-right: max(20px, calc(50% - 700px)); }
   h2 { font-size: 15px; margin: 22px 0 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .note { color: var(--muted); font-size: 13px; }
   .card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px 14px; margin-bottom: 12px; }
@@ -136,6 +137,9 @@
   table.tree .num { text-align: right; white-space: nowrap; }
   .caret { cursor: pointer; color: var(--muted); display: inline-block; width: 14px; }
   /* 24 Dec: Assets (the inventory) and Plans (modes, coffins, the move list) are two views of this page. */
+  .views .btn { text-decoration: none; }
+  body.view-assets #toAssets, body.view-plans #toPlans { border-color: var(--red-hi); background: #2a0f12; }
+  .caretrow { cursor: pointer; }
   body.view-assets .plans-only { display: none !important; }
   body.view-plans .assets-only { display: none !important; }
 </style>
@@ -225,7 +229,10 @@
   // Divisions the plan counts: yours by default; tick any you can see (directors see them all).
   // 0 is your personal things (every character's own hangars).
   const divKey = () => "divs2." + (data.viewing_as || "me");
-  const divs = () => new Set((store.get(divKey(), null) ?? [0, data.my_division]).filter(d => d === 0 || (data.divisions || []).includes(d)));
+  // Viewing as someone always starts from *their* own things and division; ticks there aren't kept.
+  let asDivs = null;
+  const ownDivision = () => data.my_division ?? ((data.people || []).find(p => p.main === (data.viewing_as || data.me)) || {}).division ?? null;
+  const divs = () => new Set((data.viewing_as ? (asDivs ?? [0, ownDivision()]) : (store.get(divKey(), null) ?? [0, ownDivision()])).filter(d => d === 0 || (data.divisions || []).includes(d)));
   const personalOn = () => divs().has(0);
   const inDiv = (x) => !!x.division && divs().has(x.division);
   const divName = (d) => d === 0 ? "personal" : d === 1 ? "corp" : ((data.people || []).find(p => p.division === d) || {}).main || (d === data.my_division ? "yours" : "");
@@ -310,21 +317,21 @@
     $("loaded").textContent = (data.offlineBecause ? "Saved copy (SeAT: " + data.offlineBecause + ") · " : "") + "from " + new Date(data.generated).toLocaleString();
     const card = (b, t) => `<div class="card stat"><b>${b}</b><span>${t}</span></div>`;
     $("overview").innerHTML = card(pilots().length, `Characters · ${pilots().length - alphas} Omega · ${alphas} Alpha · ${new Set(pilots().map(p => p.account && p.account.id).filter(Boolean)).size} accounts`)
-      + card(isk(sum(counted.filter(x => x.home))) + " ISK", `In ${HOME()}${HOME() === "Daisy" ? " (J145735)" : ""} (${countedName}): what this page plans for`)
+      + card(isk(sum(counted.filter(x => x.home))) + " ISK", `In ${HOME()}${HOME() === "Daisy" ? " (J145735)" : ""} (${countedName})${VIEW === "plans" ? ": what this page plans for" : ""}`)
       + card(isk(sum((data.items || []).filter(inDiv))) + " ISK", `Division ${[...divs()].filter(Boolean).sort((a, b) => a - b).join(", ") || "—"} hangar${[...divs()].filter(Boolean).length === 1 ? "" : "s"}`);
   }
   function scope() {
     const sys = data.systems || [], names = [...new Set([data.home_name || "J145735", ...sys.map(x => x.name)])], picked = divs();
     const val = (n) => (sys.find(x => x.name === n) || {}).value;
-    let h = `<label>Plan for <select id="sysPick">${names.map(n => `<option value="${esc(n)}"${n === data.home_name ? " selected" : ""}>${n === "J145735" ? "Daisy (J145735)" : esc(n)}${val(n) ? " · " + isk(val(n)) : ""}</option>`).join("")}</select></label>`;
-    h += `<span class="pills">Count: ${[0, ...(data.divisions || [])].sort((a, b) => a - b).map(d => `<button type="button" class="pill${picked.has(d) ? " on" : ""}" data-div="${d}">${d === 0 ? "Personal" : `${d} ${esc(divName(d) || "")}`.trim()}</button>`).join("")}</span>`;
+    let h = `<label${VIEW === "plans" ? "" : " hidden"}>Plan for <select id="sysPick">${names.map(n => `<option value="${esc(n)}"${n === data.home_name ? " selected" : ""}>${n === "J145735" ? "Daisy (J145735)" : esc(n)}${val(n) ? " · " + isk(val(n)) : ""}</option>`).join("")}</select></label>`;
+    h += `<span class="pills">${VIEW === "plans" ? "Count" : "Show"}: ${[0, ...(data.divisions || [])].sort((a, b) => a - b).map(d => `<button type="button" class="pill${picked.has(d) ? " on" : ""}" data-div="${d}">${d === 0 ? "Personal" : `${d} ${esc(divName(d) || "")}`.trim()}</button>`).join("")}</span>`;
     if (data.admin) h += `<label>View as <select id="asPick"><option value="">yourself</option>${(data.members || []).map(m => `<option value="${m.id}"${view.as === m.id ? " selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>`;
     if (data.viewing_as) h += `<span class="tag hi">viewing as ${esc(data.viewing_as)} · read only</span>`;
     $("scope").hidden = false; $("scope").innerHTML = h;
     $("sysPick").onchange = (e) => { view.system = e.target.value === "J145735" ? null : e.target.value; store.set("system", view.system); load(false); };
-    $("scope").querySelectorAll("[data-div]").forEach(b => b.onclick = () => { const set = divs(), d = +b.dataset.div; set.has(d) ? set.delete(d) : set.add(d); store.set(divKey(), [...set]); render(); });
+    $("scope").querySelectorAll("[data-div]").forEach(b => b.onclick = () => { const set = divs(), d = +b.dataset.div; set.has(d) ? set.delete(d) : set.add(d); data.viewing_as ? asDivs = [...set] : store.set(divKey(), [...set]); render(); });
     if ($("asPick")) $("asPick").onchange = (e) => {
-      view.as = e.target.value ? +e.target.value : null;
+      view.as = e.target.value ? +e.target.value : null; asDivs = null;
       // A new person starts from their real mode; back to yourself ends the simulation.
       sim = undefined; if (!view.as) { $("simTick").checked = false; $("simTick").disabled = false; }
       $("modeMsg").textContent = "";
@@ -1097,16 +1104,10 @@
   let coll = { by: store.get("collBy", "where"), sort: store.get("collSort", "distance"), chips: new Set(store.get("collChips", ["all"])), q: "", open: new Set(), more: {} };
   const secTxt = (s) => s == null ? "" : ` <span class="sec" style="color:${s >= 0.45 ? "#7fd18b" : s > 0 ? "#e0c060" : "#f08080"}">${Number(s).toFixed(1)}</span>`;
   const m3t = (v) => v >= 1e6 ? (v / 1e6).toFixed(2) + " M" : v >= 1e3 ? Math.round(v / 1e3) + " k" : Math.round(v);
-  function placePlan(p) {
-    if (!mode) return "";
-    const r = p.route || {};
-    const out = r.exit ? `out via ${r.exit.name}${r.hub ? ` → ${r.hub.name}` : ""}` : "";
-    if (p.home) return mode === "vacation" ? "Pack what's worth it (Plans)" : mode === "war" ? "Fight from here; pack the rest" : "Into coffins (Plans)" + (out ? ` · or ${out}` : "");
-    return "Safe where it is";
-  }
   function routeTxt(p) {
     const r = p.route;
     if (p.home) return `<span class="route">home</span>`;
+    if (p.unknown) return `<span class="route">SeAT can't name it: a structure you can't dock at, or a ship in space</span>`;
     if (!r) return `<span class="route">${data.mapper ? "no route" : "mapper not reached"}</span>`;
     const bits = [];
     if (r.hub && r.hub.jumps === 0) bits.push(`<b>trade hub</b>`);
@@ -1119,7 +1120,15 @@
   function collection() {
     const el = $("collection");
     if (!data) return;
-    const items = data.items || [], places = data.places || [], clonesL = data.clones || [];
+    const places = data.places || [], clonesL = data.clones || [];
+    const flown = new Map(pilots().filter(p => p.ship_item_id).map(p => [p.ship_item_id, p]));
+    // Follows the ticks above. SeAT sometimes has what's fitted to a ship but not the ship itself:
+    // when it's the one a character flies, it goes where that character is.
+    const items = (data.items || []).filter(x => x.division ? inDiv(x) : personalOn()).map(x => {
+      if (x.system || !/^\d+$/.test(String(x.place))) return x;
+      const p = flown.get(+x.place);
+      return p ? { ...x, system: p.system_id || 0, place: `Aboard ${p.name}'s ${p.ship || "ship"}` } : { ...x, place: `Unnamed place …${String(x.place).slice(-5)}` };
+    });
     const bySys = new Map(places.map(p => [p.id, p]));
     const far = (x) => { const p = bySys.get(x.system); return !p || (!p.home && !(p.route && p.route.exit && p.route.exit.jumps <= 10)); };
     const tests = CHIPS.filter(([k]) => coll.chips.has(k) && k !== "all").map(([k, , f]) => k === "far" ? far : f);
@@ -1130,10 +1139,11 @@
     let h = `<div class="collbar">
       <input type="search" id="collQ" placeholder="find a ship, item, place or character" value="${esc(coll.q)}">
       <label>Group by <select id="collBy">${[["where", "Where"], ["who", "Who"], ["what", "What"]].map(([k, t]) => `<option value="${k}"${coll.by === k ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-      <label>Sort <select id="collSort">${[["distance", "Distance from Daisy"], ["value", "Value"], ["name", "Name"], ["volume", "Volume"]].map(([k, t]) => `<option value="${k}"${coll.sort === k ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-      <span class="note">${isk(total)} ISK · ${m3t(vol)} m³ · ${shown.length.toLocaleString()} stacks${shown.length < items.length ? ` of ${items.length.toLocaleString()}` : ""}${data.count > items.length ? ` (first ${items.length.toLocaleString()} of ${data.count.toLocaleString()})` : ""}</span></div>
+      <label>Sort <select id="collSort">${[["distance", "Nearest first"], ["value", "Value"], ["name", "Name"], ["volume", "Volume"]].map(([k, t]) => `<option value="${k}"${coll.sort === k ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+      <span class="note">${isk(total)} ISK · ${m3t(vol)} m³ · ${shown.length.toLocaleString()} stacks${shown.length < items.length ? ` of ${items.length.toLocaleString()}` : ""}${data.count > (data.items || []).length ? ` · SeAT sent the ${(data.items || []).length.toLocaleString()} most valuable of ${data.count.toLocaleString()} stacks` : ""}</span></div>
       <div class="chips">${CHIPS.map(([k, t]) => `<button type="button" class="chip${coll.chips.has(k) ? " on" : ""}" data-chip="${k}">${t}</button>`).join("")}</div>`;
     if (data.mapper && data.mapper.exits && data.mapper.exits.length) h += `<p class="note">Exits on ${esc((data.mapper.maps || []).join(", "))} now: ${data.mapper.exits.map(esc).join(", ")}${data.mapper.discord ? "" : " · link Discord on the mapper for 🔔 alerts"}</p>`;
+    else if (coll.by === "where") h += `<p class="note">${data.mapper ? "No known-space exit on the map right now, so “nearest” means jumps to a trade hub." : "The mapper didn't answer, so there are no routes."}</p>`;
     // Groups: [key, label html, route html, owners, items, sortKeys]
     const sum = (xs, f) => xs.reduce((a, x) => a + (f(x) || 0), 0);
     const groupBy = (xs, f) => { const m = new Map(); for (const x of xs) { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; };
@@ -1146,10 +1156,10 @@
     let top = [];
     if (coll.by === "where") {
       for (const [sys, xs] of groupBy(shown, x => x.system)) {
-        const p = bySys.get(sys) || { id: sys, name: xs[0].place, home: xs[0].home };
+        const p = bySys.get(sys) || { id: sys, name: sys ? xs[0].place : "Place not known", home: xs[0].home, unknown: !sys };
         const r = p.route || {};
         const dist = p.home ? -1 : r.from_home != null ? r.from_home : r.exit ? 100 + r.exit.jumps : r.hub ? 200 + r.hub.jumps : 1e6;
-        top.push({ key: "s" + sys, label: p.name || xs[0].place, labelHtml: `<a class="jump">${esc(p.name || xs[0].place)}</a>${secTxt(p.security)}${p.home ? ' <span class="tag hi">home · Daisy</span>' : ""}`, route: routeTxt(p), who: [...new Set(xs.map(x => x.owner))], items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist, place: p, sub: (ys) => groupBy(ys, y => y.place) });
+        top.push({ key: "s" + sys, label: p.name || xs[0].place, labelHtml: `<b>${esc(p.name || xs[0].place)}</b>${secTxt(p.security)}${p.home ? ' <span class="tag hi">home · Daisy</span>' : ""}`, route: routeTxt(p), who: [...new Set(xs.map(x => x.owner))], items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist, place: p, sub: (ys) => groupBy(ys, y => y.place) });
       }
     } else if (coll.by === "who") {
       for (const [who, xs] of groupBy(shown, x => x.owner)) top.push({ key: "o" + who, label: who, labelHtml: esc(who), route: "", who: [who], items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist: 0, sub: (ys) => groupBy(ys, y => y.place) });
@@ -1159,23 +1169,40 @@
     top.sort(sorter);
     const whoTxt = (w) => w.length > 2 ? `${esc(w[0])} +${w.length - 1}` : w.map(esc).join(", ");
     const itemRow = (x, pad) => `<tr><td style="padding-left:${pad}px">${esc(x.type)}${x.qty > 1 ? ` <span class="note">×${x.qty.toLocaleString()}</span>` : ""}${x.name ? ` <span class="note">“${esc(x.name)}”</span>` : ""}${x.ship && x.assembled ? ' <span class="tag">assembled</span>' : ""}${x.rigged ? ' <span class="tag">rigged</span>' : ""}${x.in ? ` <span class="note">in ${esc(x.in)}</span>` : ""}</td><td></td><td class="note">${esc(x.owner)}</td><td class="num note">${m3t(x.m3)}</td><td class="num">${isk(x.value)}</td><td></td></tr>`;
+    const stacks = (n) => `${n.toLocaleString()} stack${n === 1 ? "" : "s"}`;
+    // The same thing lying in the same container several times is one line.
+    const merged = (ys) => { const m = new Map(), out = [];
+      for (const x of ys) {
+        if (x.name || (x.ship && x.assembled)) { out.push(x); continue; }
+        const key = [x.type, x.owner, x.in, x.place, x.copy ? 1 : 0].join("|"), had = m.get(key);
+        if (had) { had.qty += x.qty; had.value += x.value; had.m3 += x.m3; } else { const c = { ...x }; m.set(key, c); out.push(c); }
+      } return out; };
+    const itemRows = (ys, key, pad) => {
+      const list = merged(ys).sort((a, b) => coll.sort === "name" ? a.type.localeCompare(b.type) : coll.sort === "volume" ? b.m3 - a.m3 : b.value - a.value), n = coll.more[key] || 100;
+      return list.slice(0, n).map(x => itemRow(x, pad)).join("") + (list.length > n ? `<tr><td colspan="6" style="padding-left:${pad}px"><a class="jump" data-more="${esc(key)}">show ${Math.min(500, list.length - n).toLocaleString()} more of ${(list.length - n).toLocaleString()}</a></td></tr>` : "");
+    };
     let rows = "";
     const open = (k) => coll.open.has(k) || (q && shown.length < 400);
     for (const g of top) {
       const k = g.key, isOpen = open(k);
       const p = g.place;
-      const bell = p && !p.home && !(p.route && p.route.wormhole) ? `<button class="bell${p.watch != null ? " on" : ""}" data-bell="${p.id}" title="${p.watch != null ? `On: a DM when an exit opens within ${p.watch} jumps. Click to stop.` : "Get a Discord DM when an exit opens within 5 jumps of here"}">🔔${p.watch != null ? " " + p.watch + "j" : ""}</button>` : "";
-      rows += `<tr class="sys"><td><span class="caret" data-open="${esc(k)}">${isOpen ? "▾" : "▸"}</span> ${g.labelHtml}</td><td>${g.route}${mode && p ? `<div class="planline">${esc(placePlan(p))}</div>` : ""}</td><td class="note">${whoTxt(g.who)}</td><td class="num note">${m3t(g.m3)}</td><td class="num"><b>${isk(g.value)}</b></td><td class="num">${bell}</td></tr>`;
+      const bell = p && !p.home && !p.unknown && !(p.route && p.route.wormhole) ? `<button class="bell${p.watch != null ? " on" : ""}" data-bell="${p.id}" title="${p.watch != null ? `On: a DM when an exit opens within ${p.watch} jumps. Click to stop.` : "Get a Discord DM when an exit opens within 5 jumps of here"}">🔔${p.watch != null ? " " + p.watch + "j" : ""}</button>` : "";
+      rows += `<tr class="sys"><td class="caretrow" data-open="${esc(k)}"><span class="caret">${isOpen ? "▾" : "▸"}</span> ${g.labelHtml}</td><td>${g.route}</td><td class="note">${whoTxt(g.who)}</td><td class="num note">${m3t(g.m3)}</td><td class="num"><b>${isk(g.value)}</b></td><td class="num">${bell}</td></tr>`;
       if (!isOpen) continue;
       const subs = [...g.sub(g.items)].map(([name, ys]) => ({ name, ys, value: sum(ys, y => y.value), m3: sum(ys, y => y.m3) })).sort((a, b) => b.value - a.value);
       for (const sb of subs) {
         const k2 = k + "|" + sb.name, open2 = open(k2) || subs.length === 1;
-        rows += `<tr class="sub"><td style="padding-left:26px"><span class="caret" data-open="${esc(k2)}">${open2 ? "▾" : "▸"}</span> ${esc(sb.name)} <span class="note">· ${sb.ys.length.toLocaleString()} stacks</span></td><td></td><td class="note">${whoTxt([...new Set(sb.ys.map(y => y.owner))])}</td><td class="num note">${m3t(sb.m3)}</td><td class="num">${isk(sb.value)}</td><td></td></tr>`;
+        rows += `<tr class="sub"><td style="padding-left:26px" class="caretrow" data-open="${esc(k2)}"><span class="caret">${open2 ? "▾" : "▸"}</span> ${esc(sb.name)} <span class="note">· ${stacks(sb.ys.length)}</span></td><td></td><td class="note">${whoTxt([...new Set(sb.ys.map(y => y.owner))])}</td><td class="num note">${m3t(sb.m3)}</td><td class="num">${isk(sb.value)}</td><td></td></tr>`;
         if (!open2) continue;
-        const list = [...sb.ys].sort((a, b) => coll.sort === "name" ? a.type.localeCompare(b.type) : coll.sort === "volume" ? b.m3 - a.m3 : b.value - a.value);
-        const n = coll.more[k2] || 100;
-        rows += list.slice(0, n).map(x => itemRow(x, 52)).join("");
-        if (list.length > n) rows += `<tr><td colspan="6" style="padding-left:52px"><a class="jump" data-more="${esc(k2)}">show ${Math.min(500, list.length - n).toLocaleString()} more of ${(list.length - n).toLocaleString()}</a></td></tr>`;
+        const people = groupBy(sb.ys, y => y.owner);
+        if (coll.by !== "who" && people.size > 1) {
+          const ps = [...people].map(([name, ys]) => ({ name, ys, value: sum(ys, y => y.value), m3: sum(ys, y => y.m3) })).sort((a, b) => b.value - a.value);
+          for (const o of ps) {
+            const k3 = k2 + "|" + o.name, open3 = open(k3);
+            rows += `<tr class="sub"><td style="padding-left:48px" class="caretrow" data-open="${esc(k3)}"><span class="caret">${open3 ? "▾" : "▸"}</span> ${esc(o.name)} <span class="note">· ${stacks(o.ys.length)}</span></td><td></td><td></td><td class="num note">${m3t(o.m3)}</td><td class="num">${isk(o.value)}</td><td></td></tr>`;
+            if (open3) rows += itemRows(o.ys, k3, 74);
+          }
+        } else rows += itemRows(sb.ys, k2, 52);
       }
       if (coll.by === "where") {
         const cl = clonesL.filter(c => c.system === (p && p.id));
