@@ -224,6 +224,30 @@ const KEPT_FRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// When each kept page last finished loading.
 static KEPT_LOADED: std::sync::Mutex<[Option<std::time::Instant>; 2]> = std::sync::Mutex::new([None, None]);
 
+/// 24 Dec: measures a page once it has settled (navigation timing, what it fetched, long tasks
+/// that froze it, a map's systems drawn) and tells the app (signal /page-timing), which logs it.
+const PAGE_TIMING_JS: &str = r#"(() => {
+  if (window.__drTiming) return; window.__drTiming = true;
+  let longMs = 0, longN = 0;
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { longMs += e.duration; longN++; } }).observe({ type: 'longtask', buffered: true }); } catch (e) {}
+  setTimeout(() => {
+    try {
+      const n = performance.getEntriesByType('navigation')[0] || {};
+      const res = performance.getEntriesByType('resource');
+      const kb = Math.round(res.reduce((a, r) => a + (r.transferSize || 0), 0) / 1024);
+      const cached = res.filter((r) => r.transferSize === 0 && r.decodedBodySize > 0).length;
+      const q = new URLSearchParams({
+        page: location.pathname.slice(0, 80),
+        ttfb: Math.round(n.responseStart || 0), dom: Math.round(n.domContentLoadedEventEnd || 0), load: Math.round(n.loadEventEnd || 0),
+        html_kb: Math.round((n.transferSize || 0) / 1024), fetched: res.length, cached, kb,
+        long_ms: Math.round(longMs), long_n: longN, nodes: document.getElementsByTagName('*').length,
+        mem_mb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1,
+      });
+      window.open('https://dr-app.invalid/page-timing?' + q.toString(), '_blank');
+    } catch (e) {}
+  }, 8000);
+})();"#;
+
 /// The kept page (PI, Your accounts) a SeAT address is, if any.
 fn kept_view_for(url: &Url) -> Option<&'static str> {
     if url.host_str() != Some(host_of(SEAT_URL)) {
@@ -1094,9 +1118,15 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                         })
                         .on_page_load({
                             let app = handle.clone();
-                            move |_, payload| {
+                            move |view, payload| {
                                 if matches!(payload.event(), PageLoadEvent::Started) {
                                     scanner::close_for_parent(&app, label);
+                                }
+                                // 24 Dec (local-gpu-plan, step 1: measure first): how long the
+                                // mapper and the kept pages take to load, and how much they
+                                // fetch, into the app's log ("page timing").
+                                if label != PAGES_VIEW && matches!(payload.event(), PageLoadEvent::Finished) && payload.url().host_str().is_some_and(|h| h != "tauri.localhost") {
+                                    let _ = view.eval(PAGE_TIMING_JS);
                                 }
                                 if label == PAGES_VIEW && matches!(payload.event(), PageLoadEvent::Finished) {
                                     PAGES_LOADED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1361,6 +1391,11 @@ fn new_window_handler(
                     }
                 }
                 // 30 Nov: Share a camera says which clients' cameras are on (the bars' 👁).
+                // 24 Dec: a page's load timing (PAGE_TIMING_JS): into the log only.
+                "/page-timing" if from_seat(&app, &me) || from_mapper(&app, &me) => {
+                    let q: Vec<String> = url.query_pairs().take(14).map(|(k, v)| format!("{}={}", k.chars().take(12).collect::<String>(), v.chars().take(80).collect::<String>())).collect();
+                    log::info!("page timing [{me}]: {}", q.join(" "));
+                }
                 // 19 Dec: a new hole-watch incident on a client (Share a camera): into its watch
                 // session's log, and its instant replay is kept (replay.rs), where it runs.
                 "/camera-hit" if from_mapper(&app, &me) => {
