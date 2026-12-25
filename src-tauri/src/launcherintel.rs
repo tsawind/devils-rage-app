@@ -150,6 +150,41 @@ fn listener(path: &Path) -> Option<String> {
     Some(line.split_once("Listener:")?.1.trim().to_string()).filter(|n| !n.is_empty())
 }
 
+/// 24 Dec (Tsa: "I meant all my Spy characters"): everyone on an account, from its open row in the
+/// launcher ("Girl Shady Tsawind Gallente Tsawind tsawind": the names run together, the account
+/// last). Known names are cut out first, longest first; what's left between them is a name this PC
+/// didn't know. A leftover of several words could be two characters (the bool says so).
+pub fn row_characters(row: &str, account: &str, known: &[String]) -> Vec<(String, bool)> {
+    let words: Vec<&str> = row.split_whitespace().collect();
+    let Some((last, words)) = words.split_last() else { return Vec::new() };
+    if !last.eq_ignore_ascii_case(account.trim()) {
+        return Vec::new();
+    }
+    let mut names: Vec<Vec<&str>> = known.iter().map(|n| n.split_whitespace().collect::<Vec<_>>()).filter(|n| !n.is_empty()).collect();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut unknown: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let hit = names.iter().find(|n| words.len() - at >= n.len() && n.iter().zip(&words[at..]).all(|(a, b)| a.eq_ignore_ascii_case(b)));
+        if let Some(name) = hit {
+            if !unknown.is_empty() {
+                out.push((unknown.join(" "), unknown.len() > 1));
+                unknown.clear();
+            }
+            out.push((words[at..at + name.len()].join(" "), false));
+            at += name.len();
+        } else {
+            unknown.push(words[at]);
+            at += 1;
+        }
+    }
+    if !unknown.is_empty() {
+        out.push((unknown.join(" "), unknown.len() > 1));
+    }
+    out
+}
+
 /// 18 Dec: every character this PC knows, with the signs that it's one of your spies (or
 /// someone else's character on your PC), for Your accounts' "Spy check".
 #[tauri::command]
@@ -190,6 +225,24 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
     let seen = chat_listeners(60);
     let state = crate::incognito::incognito_state();
     let spies: Vec<String> = state["spies"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_lowercase)).collect();
+    // Everyone on each account, from the launcher's own rows (not only who played last).
+    let mut known: Vec<String> = on_account.values().flatten().cloned().collect();
+    known.extend(seen.keys().cloned());
+    known.extend(seat.accounts.iter().flat_map(|a| a.characters.iter().map(|c| c.name.clone())));
+    known.extend(state["spies"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)));
+    let mut unsure: Vec<String> = Vec::new();
+    for a in survey["accounts"].as_array().into_iter().flatten() {
+        let (Some(login), Some(row)) = (a["account"].as_str(), a["row"].as_str()) else { continue };
+        for (name, maybe_two) in row_characters(row, login, &known) {
+            if maybe_two {
+                unsure.push(name.to_lowercase());
+            }
+            let list = on_account.entry(login.to_lowercase()).or_default();
+            if !list.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+                list.push(name);
+            }
+        }
+    }
     let mut names: Vec<String> = on_account.values().flatten().cloned().collect();
     names.extend(seen.keys().cloned());
     names.extend(state["spies"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)));
@@ -219,6 +272,9 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
             // From this PC's own launcher (which characters share an account), never from leaked
             // data: the point is that the December breach leaked exactly this link to others.
             signs.push(format!("shares launcher account with {}: the December breach leaked which characters share an account, so others can link them", mates.join(", ")));
+        }
+        if unsure.contains(&name.to_lowercase()) {
+            signs.push("read from the launcher's row, where names run together: could be two characters".into());
         }
         if let Some(ago) = seen.get(&name) {
             if !public {
@@ -262,6 +318,17 @@ mod tests {
         assert!(list[0].omega && list[0].omega_until.as_deref() == Some("2027-03-25") && list[0].plex == Some(1025));
         assert_eq!(list[0].last, Some(("Tsawind".into(), "-0.60".into(), "The Devil's Rage".into())));
         assert!(!list[1].omega && list[1].plex == Some(25) && list[1].last.is_none());
+    }
+
+    #[test]
+    fn everyone_on_an_account_comes_from_its_row() {
+        let known = vec!["Tsawind".to_string(), "Tsawind Gallente".into(), "MyThai".into()];
+        let names = |row: &str, account: &str| row_characters(row, account, &known);
+        assert_eq!(names("Girl Tsawind Gallente Tsawind tsawind", "tsawind"), vec![("Girl".to_string(), false), ("Tsawind Gallente".into(), false), ("Tsawind".into(), false)]);
+        assert_eq!(names("MyThai Someone tsawind11", "tsawind11"), vec![("MyThai".to_string(), false), ("Someone".into(), false)]);
+        assert_eq!(names("Some One tsawind12", "tsawind12"), vec![("Some One".to_string(), true)]);
+        assert!(names("tsawind13", "tsawind13").is_empty());
+        assert!(names("Some One", "tsawind14").is_empty());
     }
 
     #[test]
