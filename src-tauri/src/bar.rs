@@ -46,7 +46,7 @@ pub fn bar_state(app: AppHandle) -> BarState {
             } else if path.ends_with("settings.html") {
                 "settings"
             } else if path.ends_with("assets.html") {
-                if url.query().is_some_and(|q| q.contains("view=plans")) { "plans" } else { "assets" }
+                "assets"
             } else if path.ends_with("index.html") || path == "/" {
                 "home"
             } else {
