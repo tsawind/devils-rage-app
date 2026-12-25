@@ -171,12 +171,16 @@ pub async fn pc_detail(app: &AppHandle) -> serde_json::Value {
         }
     }
     // Each EVE account's login name and tier, as its sign-in token said (this PC only).
+    // The launcher's last read wins over an older sign-in (Omega runs out between logins).
+    let survey = crate::launch::read_survey(&app);
     let info: serde_json::Map<String, serde_json::Value> = crate::pcaccounts::infos(&app)
         .into_iter()
         .map(|(user, i)| {
             // Its own profile folder, when it's there.
             let own = crate::pcaccounts::own_profile(&i);
-            (user.to_string(), serde_json::json!({ "login": i.login, "tier": i.tier, "profile": i.profile, "own": own, "at": i.at }))
+            let read = i.login.as_deref().and_then(|l| crate::launch::survey_tier(&survey, l)).filter(|(_, at)| *at >= i.at);
+            let (tier, at) = read.map_or((i.tier.clone(), i.at), |(t, at)| (Some(t.to_string()), at));
+            (user.to_string(), serde_json::json!({ "login": i.login, "tier": tier, "profile": i.profile, "own": own, "at": at, "from_launcher": read.is_some() }))
         })
         .collect();
     detail["info"] = serde_json::Value::Object(info);

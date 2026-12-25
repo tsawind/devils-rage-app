@@ -903,6 +903,15 @@ fn launcher_status_rows(survey: &serde_json::Value, info: &serde_json::Value) ->
     out
 }
 
+/// 24 Dec (Tsa: account 02 still said Omega after a scan that read it as Alpha): what the last
+/// launcher read said about a login, and when. Newer than the client's last sign-in, it wins.
+pub fn survey_tier(survey: &serde_json::Value, login: &str) -> Option<(&'static str, u64)> {
+    let account = survey["accounts"].as_array()?.iter().find(|a| a["account"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(login)))?;
+    let clone = account["tabs"]["Clone State"]["tab"].as_str()?.to_lowercase();
+    let tier = if clone.contains("alpha") { "alpha" } else if clone.contains("omega") { "omega" } else { return None };
+    Some((tier, survey["at"].as_u64().unwrap_or(0)))
+}
+
 /// Send the launcher survey's Omega dates and PLEX to Your accounts whenever Peepshow writes a
 /// new one (checked every 20 s; the Devils app has the SeAT session, Peepshow doesn't).
 pub fn follow_launcher_survey(app: AppHandle) {
@@ -2708,6 +2717,19 @@ mod survey_tests {
         assert_eq!(rows[0]["plex"], 1025);
         assert_eq!(rows[1]["alpha"], true);
         assert!(rows[1]["omega_until"].is_null());
+    }
+
+    #[test]
+    fn the_last_launcher_read_says_alpha_or_omega() {
+        let survey = serde_json::json!({ "at": 50, "accounts": [
+            { "account": "Tsawind2", "tabs": { "Clone State": { "tab": "Clone State Alpha" } } },
+            { "account": "tsawind3", "tabs": { "Clone State": { "tab": "Clone State Omega" } } },
+            { "account": "tsawind4", "tabs": {} }
+        ]});
+        assert_eq!(super::survey_tier(&survey, "tsawind2"), Some(("alpha", 50)));
+        assert_eq!(super::survey_tier(&survey, "tsawind3"), Some(("omega", 50)));
+        assert_eq!(super::survey_tier(&survey, "tsawind4"), None);
+        assert_eq!(super::survey_tier(&survey, "nobody"), None);
     }
 
     #[test]
