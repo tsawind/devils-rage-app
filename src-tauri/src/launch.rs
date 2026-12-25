@@ -458,7 +458,17 @@ pub async fn pi_login_plan(app: &AppHandle, due: &[String]) -> serde_json::Value
     let alone: Vec<serde_json::Value> = left.iter().map(|n| serde_json::json!({ "name": n, "account": login_of_character(app, n) })).collect();
     let away = in_space_now(app, &everyone).await;
     let in_game: Vec<&String> = due.iter().filter(|n| is_open(n)).collect();
-    serde_json::json!({ "pi_groups": pi_groups, "groups": groups, "alone": alone, "in_game": in_game, "away": away })
+    // 24 Dec (Tsa: "it should have probably know that account 2 was alpha too and warned me"):
+    // who's on an account the last launcher read had as Alpha, or whose Omega has ended since.
+    let accounts = crate::launcherintel::accounts(&survey);
+    let alpha: Vec<(&String, String)> = everyone
+        .iter()
+        .filter_map(|n| {
+            let login = login_of_character(app, n)?;
+            accounts.iter().any(|a| a.login.eq_ignore_ascii_case(&login) && a.is_alpha_now()).then_some((n, login))
+        })
+        .collect();
+    serde_json::json!({ "pi_groups": pi_groups, "groups": groups, "alone": alone, "in_game": in_game, "away": away, "alpha": alpha })
 }
 
 /// 30 Nov: the EVE launcher's launch groups (names), from Peepshow's last "Read every account".

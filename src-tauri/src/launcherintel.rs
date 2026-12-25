@@ -43,6 +43,13 @@ pub struct LauncherAccount {
     pub last: Option<(String, String, String)>,
 }
 
+impl LauncherAccount {
+    /// Alpha at the last launcher read, or its Omega's end date has passed since.
+    pub fn is_alpha_now(&self) -> bool {
+        !self.omega || self.days_left.is_some_and(|d| d < 0)
+    }
+}
+
 fn days_until(date: &str, today: (i64, i64, i64)) -> Option<i64> {
     let parts: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
     let [y, m, d] = <[i64; 3]>::try_from(parts).ok()?;
@@ -329,6 +336,15 @@ mod tests {
         assert_eq!(names("Some One tsawind12", "tsawind12"), vec![("Some One".to_string(), true)]);
         assert!(names("tsawind13", "tsawind13").is_empty());
         assert!(names("Some One", "tsawind14").is_empty());
+    }
+
+    #[test]
+    fn omega_that_ran_out_since_the_read_counts_as_alpha() {
+        let account = |omega, days_left| LauncherAccount { login: "x".into(), omega, omega_until: None, days_left, plex: None, last: None };
+        assert!(account(false, None).is_alpha_now());
+        assert!(account(true, Some(-1)).is_alpha_now());
+        assert!(!account(true, Some(0)).is_alpha_now());
+        assert!(!account(true, None).is_alpha_now());
     }
 
     #[test]
