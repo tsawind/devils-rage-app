@@ -139,7 +139,7 @@
   <div class="warn" id="extraBox" hidden></div>
   <pre class="result" id="allResult"></pre>
 
-  <h2 class="sec">Stacks <span class="muted">pedal cycles, on this PC</span><span class="grow"></span><button class="btn small" id="addStack">+ New stack</button></h2>
+  <h2 class="sec">Stacks <span class="muted">pedal cycles, on this PC</span><span class="grow"></span><button class="btn small" id="piStack" title="One stack for every PI launch group (PI 1, PI 2, PI 3 …), on the same pedal keys they use now. They leave the stacks they are in.">🪐 One PI stack</button> <button class="btn small" id="addStack">+ New stack</button></h2>
   <div class="add" id="loginKeys" style="margin:0 0 10px"></div>
   <div id="stacks"></div>
   <div class="empty" id="stacksEmpty" hidden>No stacks yet. <b>+ New stack</b>, give it pedal keys, then let launch groups join it.</div>
@@ -329,6 +329,24 @@
       host.append(card);
     });
   }
+  // 24 Dec (Tsa: "they should be in a \"PI\" group for the hotkey"): every PI launch group in one
+  // stack, on the keys their stack had, out of the others.
+  const isPi = (n) => /^pi(?![a-z])/i.test(String(n || "").trim());
+  document.getElementById("piStack").addEventListener("click", () => {
+    const ids = allGroupRefs().filter(r => isPi(r.name)).map(r => r.id);
+    if (!ids.length) { status("No launch group named PI, PI 1, PI 2 … found."); return; }
+    let pi = stacks.find(d => isPi(d.name));
+    const from = stacks.find(d => d !== pi && (d.groups || []).some(g => ids.includes(g)));
+    if (!pi) {
+      pi = { id: "stack-" + uid(), name: "PI", color: "#20c8d8", groups: [], members: [], skipped: [], hidden: [], order: [], joined: [], now: [] };
+      stacks.unshift(pi);
+    }
+    if (from && !pi.forward_hotkey && !pi.backward_hotkey) { pi.forward_hotkey = from.forward_hotkey; pi.backward_hotkey = from.backward_hotkey; }
+    stacks.forEach(d => { if (d !== pi) d.groups = (d.groups || []).filter(g => !ids.includes(g)); });
+    pi.groups = [...new Set([...(pi.groups || []), ...ids])];
+    status("PI stack: " + ids.length + " launch groups" + (pi.forward_hotkey || pi.backward_hotkey ? ", on the pedal keys they had." : ". Give it pedal keys (Next / Prev)."));
+    saveStacks();
+  });
   document.getElementById("addStack").addEventListener("click", () => {
     stacks.push({ id: "stack-" + uid(), name: "New stack", groups: [], members: [], skipped: [], hidden: [], order: [], now: [] });
     saveStacks();

@@ -906,7 +906,7 @@ fn launcher_status_rows(survey: &serde_json::Value, info: &serde_json::Value) ->
             continue;
         }
         let alpha = clone.contains("alpha");
-        let until = after(&account["tabs"]["Clone State"]["panel"], "EXPIRES ON").filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-');
+        let until = after(&account["tabs"]["Clone State"]["panel"], "EXPIRES ON").and_then(|d| crate::launcherintel::date_of(&d));
         let plex = after(&account["tabs"]["PLEX"]["panel"], "PLEX BALANCE").and_then(|p| p.replace([',', '.', ' '], "").parse::<u64>().ok());
         out.push(serde_json::json!({ "launcher_user_id": number, "number": own, "alpha": alpha, "omega_until": if alpha { None } else { until }, "plex": plex }));
     }

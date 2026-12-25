@@ -19,6 +19,14 @@ fn after(panel: &serde_json::Value, label: &str) -> Option<String> {
     lines.get(at + 1).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string())
 }
 
+/// The date in the launcher's Omega text ("2026-12-28"; since launcher 1.17.11 it can carry a
+/// time and "UTC" after it).
+pub fn date_of(text: &str) -> Option<String> {
+    let d = text.trim().get(..10)?;
+    let ok = d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    ok.then(|| d.to_string())
+}
+
 /// The EVE Online tab's last character: (name, security status, corporation).
 pub fn last_played(account: &serde_json::Value) -> Option<(String, String, String)> {
     let lines: Vec<&str> = account["tabs"]["EVE Online"]["panel"].as_array()?.iter().filter_map(|l| l.as_str()).collect();
@@ -89,7 +97,7 @@ pub fn accounts(survey: &serde_json::Value) -> Vec<LauncherAccount> {
             let login = a["account"].as_str()?.to_string();
             let clone = a["tabs"]["Clone State"]["tab"].as_str().unwrap_or_default().to_lowercase();
             let omega = clone.contains("omega");
-            let omega_until = if omega { after(&a["tabs"]["Clone State"]["panel"], "EXPIRES ON").filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-') } else { None };
+            let omega_until = if omega { after(&a["tabs"]["Clone State"]["panel"], "EXPIRES ON").and_then(|d| date_of(&d)) } else { None };
             let plex = after(&a["tabs"]["PLEX"]["panel"], "PLEX BALANCE")
                 .and_then(|p| p.replace([',', '.', ' '], "").parse::<u64>().ok())
                 .or_else(|| a["tabs"]["PLEX"]["tab"].as_str().and_then(|t| t.trim_start_matches("PLEX").trim().replace(',', "").parse().ok()));
@@ -345,6 +353,14 @@ mod tests {
         assert!(account(true, Some(-1)).is_alpha_now());
         assert!(!account(true, Some(0)).is_alpha_now());
         assert!(!account(true, None).is_alpha_now());
+    }
+
+    #[test]
+    fn omega_dates_with_a_time_and_utc_are_read() {
+        assert_eq!(date_of("2026-12-28"), Some("2026-12-28".into()));
+        assert_eq!(date_of(" 2026-12-28 11:05 UTC"), Some("2026-12-28".into()));
+        assert_eq!(date_of("in 3 days, UTC"), None);
+        assert_eq!(date_of("–––––––"), None);
     }
 
     #[test]

@@ -347,7 +347,7 @@ pub async fn scan(app: &tauri::AppHandle) -> Result<Vec<Suggestion>, String> {
             .unwrap_or_default();
         let plex = panel.iter().find_map(|t| t.strip_prefix("PLEX ").and_then(|n| n.trim().replace(',', "").parse::<u64>().ok()));
         let omega = panel.iter().find_map(|t| t.strip_prefix("Clone State ").map(|s| s.trim().eq_ignore_ascii_case("omega"))).or_else(|| i["tier"].as_str().map(|t| t.eq_ignore_ascii_case("omega")));
-        let omega_until = panel.iter().position(|t| t.contains("OMEGA STATUS EXPIRES")).and_then(|k| panel.get(k + 1)).cloned();
+        let omega_until = panel.iter().position(|t| t.contains("OMEGA STATUS EXPIRES")).and_then(|k| panel.get(k + 1)).and_then(|d| crate::launcherintel::date_of(d));
         let characters: Vec<SeatCharacter> = a["characters"]
             .as_array()
             .into_iter()
