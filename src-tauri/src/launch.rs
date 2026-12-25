@@ -1773,8 +1773,33 @@ pub fn stack_groups(app: &AppHandle) -> Vec<Group> {
 
 fn stack_groups_from(app: &AppHandle, groups: &[Group]) -> Vec<Group> {
     let defs = load_stacks_with(app, groups);
-    let placed = place_in_stacks(&defs, groups, &load_group_order(app));
+    let placed = placed_now(app, &defs, groups);
     defs.iter().enumerate().map(|(i, d)| stack_as_group(d, i, groups, &placed)).collect()
+}
+
+/// Which stack each character is in now: its launch groups' pick, then the squares clicked.
+fn placed_now(app: &AppHandle, defs: &[StackDef], groups: &[Group]) -> HashMap<String, String> {
+    let mut placed = place_in_stacks(defs, groups, &load_group_order(app));
+    if defs.iter().any(|d| !d.joined.is_empty()) {
+        let running: HashMap<String, String> = crate::clipboard::open_clients().into_iter().filter_map(|(n, h)| Some((n, crate::startline::known_profile_of_window(h).flatten()?))).collect();
+        place_joined(&mut placed, defs, &running);
+    }
+    placed
+}
+
+/// A "name|profile" join counts while that character runs that profile (or it isn't known).
+fn place_joined(placed: &mut HashMap<String, String>, defs: &[StackDef], running: &HashMap<String, String>) {
+    for d in defs {
+        for (name, profile) in d.joined.iter().filter_map(|j| j.split_once('|')) {
+            if profile.is_empty() || running.get(name).is_none_or(|now| now.eq_ignore_ascii_case(profile)) {
+                placed.insert(name.to_string(), d.id.clone());
+            }
+        }
+    }
+}
+
+fn joined_as(entry: &str, name: &str) -> bool {
+    entry.split_once('|').is_some_and(|(n, _)| n == name)
 }
 
 /// 7 Dec (Tsa): which stack each character cycles in. Its launch groups that joined stacks are
@@ -1872,6 +1897,10 @@ pub struct StackDef {
     /// 7 Dec (Tsa: remove squares from the previews): no square for this stack on the previews.
     #[serde(default)]
     pub off_previews: bool,
+    /// 24 Dec (Tsa: Marsella's DPS square wouldn't light): characters put in from their preview's
+    /// square, "name|profile" (the profile they ran then). They win over their launch groups.
+    #[serde(default)]
+    pub joined: Vec<String>,
 }
 
 fn stacks_file(app: &AppHandle) -> Option<PathBuf> {
@@ -1955,6 +1984,7 @@ fn stack_from_group(g: &Group) -> StackDef {
         hidden: g.hidden.clone(),
         order: Vec::new(),
         off_previews: false,
+        joined: Vec::new(),
     }
 }
 
@@ -1970,6 +2000,12 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
                     members.push(m.clone());
                 }
             }
+        }
+    }
+    // And who was put in from their preview's square.
+    for (m, _) in d.joined.iter().filter_map(|j| j.split_once('|')) {
+        if placed.get(m).is_some_and(|p| *p == d.id) && !members.iter().any(|x| x == m) {
+            members.push(m.to_string());
         }
     }
     if !d.order.is_empty() {
@@ -2114,7 +2150,7 @@ fn save_stacks(app: &AppHandle, stacks: &[StackDef]) -> Result<(), String> {
 pub fn stacks_get(app: AppHandle) -> Vec<serde_json::Value> {
     let groups = all_groups(&app);
     let defs = load_stacks_with(&app, &groups);
-    let placed = place_in_stacks(&defs, &groups, &load_group_order(&app));
+    let placed = placed_now(&app, &defs, &groups);
     defs.iter()
         .enumerate()
         .map(|(i, d)| {
@@ -2144,6 +2180,7 @@ pub fn stacks_save(app: AppHandle, stacks: Vec<StackDef>) -> Result<(), String> 
             hidden: d.hidden.into_iter().take(150).collect(),
             order: d.order.into_iter().take(150).collect(),
             groups: d.groups.into_iter().take(30).collect(),
+            joined: d.joined.into_iter().take(150).collect(),
             ..d
         })
         .collect();
@@ -2288,6 +2325,13 @@ pub fn set_square_shown(app: AppHandle, name: String, id: String, shown: bool) -
 pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -> Result<(), String> {
     let group = stack_groups(app).into_iter().find(|g| g.id == group_id).ok_or("That stack is gone")?;
     let mut stacks = load_stacks(app);
+    let natural = group.members.iter().any(|m| m == name);
+    if on && !natural {
+        // Out of any other stack it was put in by its square.
+        for other in stacks.iter_mut() {
+            other.joined.retain(|j| !joined_as(j, name));
+        }
+    }
     let d = stacks.iter_mut().find(|d| d.id == group_id).ok_or("That stack is gone")?;
     d.skipped.retain(|s| s != name);
     if on {
@@ -2295,16 +2339,16 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
         // stack of DPS"): it joins (straight, when no launch group put it there) and leads the
         // cycle; its window moves to the stack's spot and comes to the front.
         d.hidden.retain(|s| s != name);
-        if !group.members.iter().any(|m| m == name) && !d.members.iter().any(|m| m == name) {
-            d.members.push(name.to_string());
+        if !natural {
+            d.joined.push(format!("{name}|{}", running_profile(name)));
         }
         d.order.retain(|o| o != name);
         let mut order = vec![name.to_string()];
         order.extend(group.members.iter().filter(|m| *m != name).cloned());
         d.order = order;
-    } else if d.members.iter().any(|m| m == name) {
+    } else if d.joined.iter().any(|j| joined_as(j, name)) {
         // Joined from its preview: unticking takes it out again (its window goes home).
-        d.members.retain(|m| m != name);
+        d.joined.retain(|j| !joined_as(j, name));
     } else {
         d.skipped.push(name.to_string());
     }
@@ -2839,6 +2883,22 @@ mod tests {
         assert!(g.color.is_some());
         let ordered = super::StackDef { order: vec!["Darkness Holder".into()], ..d };
         assert_eq!(super::stack_as_group(&ordered, 0, &groups, &placed).members[0], "Darkness Holder");
+    }
+
+    #[test]
+    fn a_clicked_square_puts_a_character_in_that_stack() {
+        let groups = vec![super::Group { id: "seat-1".into(), name: "PI 1".into(), members: vec!["MyThai".into()], ..Default::default() }];
+        let dps = super::StackDef { id: "dps".into(), groups: vec!["seat-1".into()], joined: vec!["Marsella Scepter|PI1".into()], ..Default::default() };
+        let logi = super::StackDef { id: "logi".into(), joined: vec!["MyThai|PI1".into()], ..Default::default() };
+        let defs = [dps, logi];
+        let members = |marsella: &str| {
+            let mut placed = super::place_in_stacks(&defs, &groups, &[]);
+            let running = [("Marsella Scepter".to_string(), marsella.to_string()), ("MyThai".to_string(), "PI1".to_string())].into_iter().collect();
+            super::place_joined(&mut placed, &defs, &running);
+            (super::stack_as_group(&defs[0], 0, &groups, &placed).members, super::stack_as_group(&defs[1], 1, &groups, &placed).members)
+        };
+        assert_eq!(members("PI1"), (vec!["Marsella Scepter".to_string()], vec!["MyThai".to_string()]));
+        assert_eq!(members("27").0, Vec::<String>::new());
     }
 
     #[test]
