@@ -108,7 +108,7 @@ pub fn pc_accounts() -> serde_json::Value {
 }
 
 /// Character ids for names (EVE's public lookup), for characters seen logged in here.
-async fn esi_ids(names: Vec<String>) -> std::collections::HashMap<String, u64> {
+pub(crate) async fn esi_ids(names: Vec<String>) -> std::collections::HashMap<String, u64> {
     if names.is_empty() {
         return Default::default();
     }

@@ -241,7 +241,70 @@ fn who_is_where(survey: &serde_json::Value, launcher: &[LauncherAccount], seat: 
             }
         }
     }
+    if let Some(splits) = SPLITS.lock().unwrap().as_ref() {
+        apply_splits(&mut on_account, &mut unsure, splits);
+    }
     (on_account, unsure)
+}
+
+/// 26 Dec (Tsa's accounts 18 and 20 showed two characters as one name): runs of names worked out
+/// against EVE's public lookup (run in lower case → its names), for as long as the app runs.
+static SPLITS: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<String>>>> = std::sync::Mutex::new(None);
+
+fn apply_splits(on_account: &mut BTreeMap<String, Vec<String>>, unsure: &mut Vec<String>, splits: &std::collections::HashMap<String, Vec<String>>) {
+    for list in on_account.values_mut() {
+        let mut out: Vec<String> = Vec::new();
+        for name in list.drain(..) {
+            let names = match splits.get(&name.to_lowercase()) {
+                Some(names) if unsure.contains(&name.to_lowercase()) => names.clone(),
+                _ => vec![name],
+            };
+            for n in names {
+                if !out.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+                    out.push(n);
+                }
+            }
+        }
+        *list = out;
+    }
+    unsure.retain(|run| !splits.contains_key(run));
+}
+
+/// Work out the runs of names in the launcher's last read (asks EVE's public name lookup from this
+/// PC). Only what's certain is kept; the rest stays marked "could be two characters".
+pub async fn split_runs(app: &AppHandle) {
+    let for_read = app.clone();
+    let Ok(list) = tauri::async_runtime::spawn_blocking(move || characters_by_login(&for_read)).await else { return };
+    let runs: Vec<String> = list.into_iter().filter(|(_, _, two)| *two).map(|(_, n, _)| n).collect();
+    if runs.is_empty() {
+        return;
+    }
+    let candidates: std::collections::BTreeSet<String> = runs.iter().flat_map(|r| name_splits(r)).flatten().collect();
+    let mut ids = std::collections::HashMap::new();
+    for chunk in candidates.into_iter().collect::<Vec<_>>().chunks(400) {
+        ids.extend(crate::seatsync::esi_ids(chunk.to_vec()).await);
+    }
+    let local: std::collections::BTreeSet<u64> = crate::pcaccounts::all_chars().into_keys().collect();
+    let mut guard = SPLITS.lock().unwrap();
+    let splits = guard.get_or_insert_with(Default::default);
+    for run in runs {
+        if let Some((names, true)) = best_split(&run, &ids, &local) {
+            splits.insert(run.to_lowercase(), names.into_iter().map(|(n, _)| n).collect());
+        }
+    }
+}
+
+/// Which of the spy check's rows "Mark all as spies" takes: on one of the launcher's accounts, not
+/// on SeAT or the mapper, nothing decided yet, and a name we're sure of.
+pub fn to_mark(rows: &[serde_json::Value]) -> Vec<String> {
+    rows.iter().filter(|r| r["bulk"] == true).filter_map(|r| r["name"].as_str().map(str::to_string)).collect()
+}
+
+pub fn mark_all(app: &AppHandle) -> usize {
+    let check = spy_check(app.clone());
+    let names = to_mark(check["rows"].as_array().map(Vec::as_slice).unwrap_or_default());
+    crate::incognito::set_spies(app, &names);
+    names.len()
 }
 
 /// 26 Dec: `who_is_where` for Your accounts' own slots: (login, name, could it be two characters).
@@ -348,9 +411,12 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
             }
         }
         let on_seat = seat.accounts.iter().any(|a| a.characters.iter().any(|c| c.name.eq_ignore_ascii_case(&name)));
+        let level = crate::incognito::checked_level(&name);
+        let bulk = !public && !on_seat && !spy && level.is_none() && account.is_some() && !unsure.contains(&name.to_lowercase());
         rows.push(serde_json::json!({
+            "bulk": bulk,
             "name": name, "account": account, "corp": corp.as_ref().map(|c| &c.1), "sec": corp.as_ref().map(|c| &c.0),
-            "public": public, "on_seat": on_seat, "spy": spy, "signs": signs, "level": crate::incognito::checked_level(&name),
+            "public": public, "on_seat": on_seat, "spy": spy, "signs": signs, "level": level,
             "seen_secs_ago": seen.get(&name),
         }));
     }
@@ -395,6 +461,23 @@ mod tests {
         assert_eq!(names("Some One tsawind12", "tsawind12"), vec![("Some One".to_string(), true)]);
         assert!(names("tsawind13", "tsawind13").is_empty());
         assert!(names("Some One", "tsawind14").is_empty());
+    }
+
+    #[test]
+    fn worked_out_runs_become_their_own_characters() {
+        let mut on_account: BTreeMap<String, Vec<String>> = [("tsawind18".to_string(), vec!["Ronny".to_string(), "AAa AAAa".into()]), ("x".to_string(), vec!["Some One".to_string()])].into();
+        let mut unsure = vec!["aaa aaaa".to_string(), "some one".into()];
+        let splits = [("aaa aaaa".to_string(), vec!["AAa".to_string(), "AAAa".into()])].into();
+        apply_splits(&mut on_account, &mut unsure, &splits);
+        assert_eq!(on_account["tsawind18"], vec!["Ronny", "AAa", "AAAa"]);
+        assert_eq!(on_account["x"], vec!["Some One"]);
+        assert_eq!(unsure, vec!["some one"]);
+    }
+
+    #[test]
+    fn mark_all_takes_only_the_rows_meant_for_it() {
+        let rows = [serde_json::json!({ "name": "A", "bulk": true }), serde_json::json!({ "name": "B", "bulk": false }), serde_json::json!({ "name": "C" })];
+        assert_eq!(to_mark(&rows), vec!["A"]);
     }
 
     #[test]
