@@ -137,6 +137,54 @@ pub fn send_pc_accounts(app: &AppHandle, me: &str) {
     });
 }
 
+/// 26 Dec (Tsa: "after the launcher scan, the app should be able to place all those characters onto
+/// those accounts"): the launcher's last read names everyone on each account. Those SeAT and the
+/// mapper don't know go on their account here as incognito ("how": "survey"): shown on this PC,
+/// never suggested or sent (youraccounts.rs and the page both leave "survey" out).
+async fn from_launcher_read(app: &AppHandle, detail: &mut serde_json::Value) {
+    let for_read = app.clone();
+    let Ok(list) = tauri::async_runtime::spawn_blocking(move || crate::launcherintel::characters_by_login(&for_read)).await else { return };
+    let seat = crate::launch::load_seat(app);
+    let infos = crate::pcaccounts::infos(app);
+    // Login → EVE account number: from its sign-ins here, else from a character SeAT has on it.
+    let user_of = |login: &str| {
+        infos.iter().find(|(_, i)| i.login.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(login))).map(|(u, _)| *u).or_else(|| {
+            let names: Vec<&String> = list.iter().filter(|(l, _, _)| l == login).map(|(_, n, _)| n).collect();
+            seat.accounts.iter().find(|a| a.characters.iter().any(|c| names.iter().any(|n| n.eq_ignore_ascii_case(&c.name)))).and_then(|a| a.launcher_user_id)
+        })
+    };
+    let unknown: Vec<(u64, &String, bool)> = list.iter().filter(|(_, n, _)| !crate::incognito::is_public_name(n)).filter_map(|(l, n, two)| Some((user_of(l)?, n, *two))).collect();
+    let mut wanted: std::collections::BTreeSet<String> = Default::default();
+    for (_, name, two) in &unknown {
+        if *two {
+            wanted.extend(crate::launcherintel::name_splits(name).into_iter().flatten());
+        } else {
+            wanted.insert(name.to_string());
+        }
+    }
+    let mut ids = std::collections::HashMap::new();
+    for chunk in wanted.into_iter().collect::<Vec<_>>().chunks(400) {
+        ids.extend(esi_ids(chunk.to_vec()).await);
+    }
+    let local: std::collections::BTreeSet<u64> = crate::pcaccounts::all_chars().into_keys().collect();
+    let Some(accounts) = detail["accounts"].as_array_mut() else { return };
+    for (user, name, two) in unknown {
+        let found = if two { crate::launcherintel::best_split(name, &ids, &local) } else { ids.get(&name.to_lowercase()).map(|id| (vec![(name.clone(), *id)], true)) };
+        let Some((names, sure)) = found else { continue };
+        for (name, id) in names {
+            let there = accounts.iter().any(|a| a["characters"].as_array().into_iter().flatten().any(|c| c["id"].as_u64() == Some(id)));
+            if there || crate::incognito::is_public_id(id) {
+                continue;
+            }
+            let entry = serde_json::json!({ "id": id, "incognito": true, "how": "survey", "name": name, "sure": sure });
+            match accounts.iter_mut().find(|a| a["user_id"].as_u64() == Some(user)).and_then(|a| a["characters"].as_array_mut()) {
+                Some(characters) => characters.push(entry),
+                None => accounts.push(serde_json::json!({ "user_id": user, "characters": [entry] })),
+            }
+        }
+    }
+}
+
 /// Everything this PC knows about the EVE accounts here (the launcher's lists, characters seen
 /// logged in, login names and tiers, profile folders, last played), for SeAT's Your accounts
 /// page and the app's own This PC page (22 Nov).
@@ -170,6 +218,7 @@ pub async fn pc_detail(app: &AppHandle) -> serde_json::Value {
             }
         }
     }
+    from_launcher_read(app, &mut detail).await;
     // Each EVE account's login name and tier, as its sign-in token said (this PC only).
     // The launcher's last read wins over an older sign-in (Omega runs out between logins).
     let survey = crate::launch::read_survey(&app);

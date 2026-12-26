@@ -200,23 +200,9 @@ pub fn row_characters(row: &str, account: &str, known: &[String]) -> Vec<(String
     out
 }
 
-/// 18 Dec: every character this PC knows, with the signs that it's one of your spies (or
-/// someone else's character on your PC), for Your accounts' "Spy check".
-#[tauri::command]
-pub fn spy_check(app: AppHandle) -> serde_json::Value {
-    let survey = crate::launch::read_survey(&app);
-    let seat = crate::launch::load_seat(&app);
-    let launcher = accounts(&survey);
-    // The corp most of your known characters fly for (from what the launcher showed).
-    let mut corps: BTreeMap<String, usize> = BTreeMap::new();
-    for a in &launcher {
-        if let Some((name, _, corp)) = &a.last {
-            if crate::incognito::is_public_name(name) {
-                *corps.entry(corp.clone()).or_default() += 1;
-            }
-        }
-    }
-    let home_corp = corps.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c);
+/// Login (lower case) → its characters, from the launcher's last read, its launch groups and who
+/// played last; and the names that could be two characters (lower case).
+fn who_is_where(survey: &serde_json::Value, launcher: &[LauncherAccount], seat: &crate::launch::SeatData, seen: &BTreeMap<String, u64>, state: &serde_json::Value) -> (BTreeMap<String, Vec<String>>, Vec<String>) {
     // Account → its characters (SeAT's copy, launch groups, the launcher's last played).
     let mut on_account: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for g in survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten() {
@@ -229,7 +215,7 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
             }
         }
     }
-    for a in &launcher {
+    for a in launcher {
         if let Some((name, _, _)) = &a.last {
             let list = on_account.entry(a.login.to_lowercase()).or_default();
             if !list.iter().any(|x| x.eq_ignore_ascii_case(name)) {
@@ -237,9 +223,6 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
             }
         }
     }
-    let seen = chat_listeners(60);
-    let state = crate::incognito::incognito_state();
-    let spies: Vec<String> = state["spies"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_lowercase)).collect();
     // Everyone on each account, from the launcher's own rows (not only who played last).
     let mut known: Vec<String> = on_account.values().flatten().cloned().collect();
     known.extend(seen.keys().cloned());
@@ -258,6 +241,74 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
             }
         }
     }
+    (on_account, unsure)
+}
+
+/// 26 Dec: `who_is_where` for Your accounts' own slots: (login, name, could it be two characters).
+pub fn characters_by_login(app: &AppHandle) -> Vec<(String, String, bool)> {
+    let survey = crate::launch::read_survey(app);
+    let seat = crate::launch::load_seat(app);
+    let (on_account, unsure) = who_is_where(&survey, &accounts(&survey), &seat, &chat_listeners(60), &crate::incognito::incognito_state());
+    on_account.into_iter().flat_map(|(login, names)| names.into_iter().map(move |n| (login.clone(), n))).map(|(login, n)| { let two = unsure.contains(&n.to_lowercase()); (login, n, two) }).collect()
+}
+
+/// Every way to read a run of words as one to three names of one to three words each.
+pub fn name_splits(run: &str) -> Vec<Vec<String>> {
+    fn go(words: &[&str], left: usize) -> Vec<Vec<String>> {
+        if words.is_empty() {
+            return vec![Vec::new()];
+        }
+        if left == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for n in 1..=words.len().min(3) {
+            for rest in go(&words[n..], left - 1) {
+                let mut names = vec![words[..n].join(" ")];
+                names.extend(rest);
+                out.push(names);
+            }
+        }
+        out
+    }
+    go(&run.split_whitespace().collect::<Vec<_>>(), 3)
+}
+
+/// The reading of a run where every name is a real character (`ids`: lower-case name → id). One
+/// whose characters all have settings files here (`local`) wins; else the one with fewest names.
+/// The bool: sure of it.
+pub fn best_split(run: &str, ids: &std::collections::HashMap<String, u64>, local: &std::collections::BTreeSet<u64>) -> Option<(Vec<(String, u64)>, bool)> {
+    let mut real: Vec<Vec<(String, u64)>> = name_splits(run).into_iter().filter_map(|names| names.into_iter().map(|n| ids.get(&n.to_lowercase()).map(|id| (n, *id))).collect()).collect();
+    let here: Vec<usize> = real.iter().enumerate().filter(|(_, names)| names.iter().all(|(_, id)| local.contains(id))).map(|(i, _)| i).collect();
+    if let [only] = here[..] {
+        return Some((real.swap_remove(only), true));
+    }
+    let sure = real.len() == 1;
+    real.sort_by_key(Vec::len);
+    real.into_iter().next().map(|names| (names, sure))
+}
+
+/// 18 Dec: every character this PC knows, with the signs that it's one of your spies (or
+/// someone else's character on your PC), for Your accounts' "Spy check".
+#[tauri::command]
+pub fn spy_check(app: AppHandle) -> serde_json::Value {
+    let survey = crate::launch::read_survey(&app);
+    let seat = crate::launch::load_seat(&app);
+    let launcher = accounts(&survey);
+    // The corp most of your known characters fly for (from what the launcher showed).
+    let mut corps: BTreeMap<String, usize> = BTreeMap::new();
+    for a in &launcher {
+        if let Some((name, _, corp)) = &a.last {
+            if crate::incognito::is_public_name(name) {
+                *corps.entry(corp.clone()).or_default() += 1;
+            }
+        }
+    }
+    let home_corp = corps.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c);
+    let seen = chat_listeners(60);
+    let state = crate::incognito::incognito_state();
+    let spies: Vec<String> = state["spies"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_lowercase)).collect();
+    let (on_account, unsure) = who_is_where(&survey, &launcher, &seat, &seen, &state);
     let mut names: Vec<String> = on_account.values().flatten().cloned().collect();
     names.extend(seen.keys().cloned());
     names.extend(state["spies"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)));
@@ -344,6 +395,21 @@ mod tests {
         assert_eq!(names("Some One tsawind12", "tsawind12"), vec![("Some One".to_string(), true)]);
         assert!(names("tsawind13", "tsawind13").is_empty());
         assert!(names("Some One", "tsawind14").is_empty());
+    }
+
+    #[test]
+    fn a_run_of_names_is_read_as_real_characters() {
+        let ids = |list: &[(&str, u64)]| list.iter().map(|(n, i)| (n.to_string(), *i)).collect::<std::collections::HashMap<_, _>>();
+        let local = |list: &[u64]| list.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(name_splits("A B"), vec![vec!["A".to_string(), "B".into()], vec!["A B".to_string()]]);
+        // Only one reading is real: sure.
+        assert_eq!(best_split("Some One", &ids(&[("some one", 1)]), &local(&[])), Some((vec![("Some One".into(), 1)], true)));
+        // Both are: the one with files on this PC.
+        let both = ids(&[("some one", 1), ("some", 2), ("one", 3)]);
+        assert_eq!(best_split("Some One", &both, &local(&[2, 3])), Some((vec![("Some".into(), 2), ("One".into(), 3)], true)));
+        // Nothing to tell them apart: fewest names, not sure.
+        assert_eq!(best_split("Some One", &both, &local(&[])), Some((vec![("Some One".into(), 1)], false)));
+        assert_eq!(best_split("Some One", &ids(&[]), &local(&[])), None);
     }
 
     #[test]
