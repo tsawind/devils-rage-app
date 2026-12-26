@@ -410,8 +410,9 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
                 signs.push(format!("in Local on this PC {} ago", ago_text(*ago)));
             }
         }
-        let on_seat = seat.accounts.iter().any(|a| a.characters.iter().any(|c| c.name.eq_ignore_ascii_case(&name)));
-        let level = crate::incognito::checked_level(&name);
+        let seat_level = seat.accounts.iter().flat_map(|a| a.characters.iter()).find(|c| c.name.eq_ignore_ascii_case(&name)).map(|c| level_on_seat(c.level.as_deref()));
+        let on_seat = seat_level.is_some();
+        let level = crate::incognito::checked_level(&name).or(seat_level.map(str::to_string));
         let bulk = !public && !on_seat && !spy && level.is_none() && account.is_some() && !unsure.contains(&name.to_lowercase());
         rows.push(serde_json::json!({
             "bulk": bulk,
@@ -422,6 +423,16 @@ pub fn spy_check(app: AppHandle) -> serde_json::Value {
     }
     rows.sort_by_key(|r| (r["spy"].as_bool() == Some(true), std::cmp::Reverse(r["signs"].as_array().map(|s| s.len()).unwrap_or(0))));
     serde_json::json!({ "home_corp": home_corp, "rows": rows, "launcher_read": !launcher.is_empty() })
+}
+
+/// 26 Dec (Tsa: his full Devils "should have already been in SeAT"): a character on Your accounts was
+/// decided there, so the spy check doesn't ask about it again.
+fn level_on_seat(level: Option<&str>) -> &'static str {
+    match level {
+        Some("ally") => "ally",
+        Some("public") => "public",
+        _ => "full",
+    }
 }
 
 fn ago_text(secs: u64) -> String {
@@ -472,6 +483,14 @@ mod tests {
         assert_eq!(on_account["tsawind18"], vec!["Ronny", "AAa", "AAAa"]);
         assert_eq!(on_account["x"], vec!["Some One"]);
         assert_eq!(unsure, vec!["some one"]);
+    }
+
+    #[test]
+    fn characters_on_your_accounts_are_already_decided() {
+        assert_eq!(level_on_seat(Some("devil")), "full");
+        assert_eq!(level_on_seat(None), "full");
+        assert_eq!(level_on_seat(Some("ally")), "ally");
+        assert_eq!(level_on_seat(Some("public")), "public");
     }
 
     #[test]
