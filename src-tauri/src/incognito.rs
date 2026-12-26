@@ -197,6 +197,22 @@ pub fn set_level(app: &AppHandle, name: &str, level: &str) {
     load(app);
 }
 
+/// 26 Dec: mark several characters as spies at once (one save).
+pub fn set_spies(app: &AppHandle, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let mut saved = KNOWN.lock().unwrap().as_ref().map(|k| k.saved.clone()).unwrap_or_default();
+    for name in names {
+        saved.checked.retain(|(n, _)| key(n) != key(name));
+        if !saved.spies.iter().any(|n| key(n) == key(name)) {
+            saved.spies.push(name.trim().to_string());
+        }
+    }
+    save(app, &saved);
+    load(app);
+}
+
 /// Hide a known character by hand (or show it again). This PC only.
 #[tauri::command]
 pub fn incognito_hide(app: AppHandle, name: String, hidden: bool) {

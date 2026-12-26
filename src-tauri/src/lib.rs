@@ -1485,7 +1485,7 @@ fn new_window_handler(
                 // SeAT's Your accounts asks for this PC's launcher summary and spy check, answered
                 // into that page only (it shows them and sends them nowhere). Mark / unmark a spy,
                 // read the launcher again, check for app updates.
-                "/pc-intel" | "/pc-spy" | "/pc-level" | "/launcher-read" | "/check-updates" if me == "accounts" && from_seat(&app, &me) => {
+                "/pc-intel" | "/pc-spy" | "/pc-level" | "/pc-spies-all" | "/launcher-read" | "/check-updates" if me == "accounts" && from_seat(&app, &me) => {
                     let get = |k: &str| url.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
                     let path = url.path().to_string();
                     let (name, on, level) = (get("name"), get("on") == "1", get("level"));
@@ -1506,6 +1506,14 @@ fn new_window_handler(
                                     Err(e) => e,
                                 };
                             }
+                            // 26 Dec: everyone on these launcher accounts SeAT and the mapper don't know
+                            // (the page asked first, with the count).
+                            "/pc-spies-all" => {
+                                launcherintel::split_runs(&app).await;
+                                let for_mark = app.clone();
+                                let marked = tauri::async_runtime::spawn_blocking(move || launcherintel::mark_all(&for_mark)).await.unwrap_or(0);
+                                said = format!("{marked} characters marked as spies on this PC");
+                            }
                             "/launcher-read" => {
                                 said = match launchergroup::launcher_survey().await {
                                     Ok(text) | Err(text) => text,
@@ -1517,6 +1525,7 @@ fn new_window_handler(
                             }
                             _ => {}
                         }
+                        launcherintel::split_runs(&app).await;
                         let for_read = app.clone();
                         let (launcher, spies) = tauri::async_runtime::spawn_blocking(move || (launcherintel::launcher_summary(for_read.clone()), launcherintel::spy_check(for_read)))
                             .await
