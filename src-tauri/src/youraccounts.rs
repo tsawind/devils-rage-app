@@ -326,6 +326,12 @@ pub fn accept_in(store: &mut Store, user_id: u64, characters: &[(u64, String)]) 
     Ok(format!("Account {nickname} added (this PC; it goes to SeAT when SeAT takes accounts from the app)."))
 }
 
+/// An account's characters that may be suggested: not the ones only the launcher's read placed
+/// there (26 Dec: those can be spies nobody has marked yet; they stay on this PC).
+fn to_suggest(account: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    account["characters"].as_array().into_iter().flatten().filter(|c| c["how"] != "survey")
+}
+
 /// Read this PC's launcher scan and clients (seatsync::pc_detail and the launcher survey) into
 /// `store.pc`. What changed comes back as suggestions.
 pub async fn scan(app: &tauri::AppHandle) -> Result<Vec<Suggestion>, String> {
@@ -348,10 +354,7 @@ pub async fn scan(app: &tauri::AppHandle) -> Result<Vec<Suggestion>, String> {
         let plex = panel.iter().find_map(|t| t.strip_prefix("PLEX ").and_then(|n| n.trim().replace(',', "").parse::<u64>().ok()));
         let omega = panel.iter().find_map(|t| t.strip_prefix("Clone State ").map(|s| s.trim().eq_ignore_ascii_case("omega"))).or_else(|| i["tier"].as_str().map(|t| t.eq_ignore_ascii_case("omega")));
         let omega_until = panel.iter().position(|t| t.contains("OMEGA STATUS EXPIRES")).and_then(|k| panel.get(k + 1)).and_then(|d| crate::launcherintel::date_of(d));
-        let characters: Vec<SeatCharacter> = a["characters"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let characters: Vec<SeatCharacter> = to_suggest(a)
             .filter_map(|c| Some(SeatCharacter { id: c["id"].as_u64()?, name: c["name"].as_str().unwrap_or_default().to_string(), ..Default::default() }))
             .filter(|c| !c.name.is_empty())
             .collect();
@@ -740,6 +743,12 @@ mod tests {
         merge_from_seat(&mut s, &seat());
         assert!(s.accounts.iter().any(|a| a.characters.iter().any(|c| c.id == 23)));
         assert!(s.accounts.iter().any(|a| a.nickname == "03"));
+    }
+
+    #[test]
+    fn characters_only_the_launcher_read_placed_are_never_suggested() {
+        let account = serde_json::json!({ "user_id": 1, "characters": [{ "id": 5, "how": "client" }, { "id": 6, "how": "survey" }] });
+        assert_eq!(to_suggest(&account).filter_map(|c| c["id"].as_u64()).collect::<Vec<_>>(), vec![5]);
     }
 
     #[test]
