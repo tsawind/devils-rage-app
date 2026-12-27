@@ -955,7 +955,14 @@ pub fn follow_launcher_survey(app: AppHandle) {
                     .send()
                     .await;
                 match sent {
-                    Ok(r) if r.status().is_success() => log::info!("launcher survey: Omega dates and PLEX sent to Your accounts ({})", r.text().await.unwrap_or_default()),
+                    Ok(r) if r.status().is_success() => {
+                        log::info!("launcher survey: Omega dates and PLEX sent to Your accounts ({})", r.text().await.unwrap_or_default());
+                        // 26 Dec (Tsa renewed 02, scanned from Home, and Your accounts kept its old
+                        // copy): the open page loads the new dates.
+                        if let Some(view) = app.get_webview("accounts") {
+                            let _ = view.eval("window.dispatchEvent(new CustomEvent('devils-rage-app:launcher-sent'));");
+                        }
+                    }
                     Ok(r) => log::info!("launcher survey: SeAT didn't take the Omega dates / PLEX ({})", r.status()),
                     Err(e) => log::info!("launcher survey: couldn't send the Omega dates / PLEX ({e})"),
                 }
