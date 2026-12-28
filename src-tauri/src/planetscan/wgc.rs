@@ -335,6 +335,7 @@ mod tests {
     /// A real window captured on the card: the boxes hold what's there, and the shrunk picture
     /// is the same picture, smaller. Says so and passes where Windows can't capture (no desktop).
     #[test]
+    #[ignore = "needs a Windows desktop: check.yml runs it by itself"]
     fn looks_at_a_real_window() {
         // SAFETY: a plain window of this test's own, closed at the end.
         let hwnd = unsafe {
@@ -398,6 +399,7 @@ mod tests {
 
     /// A clip as the watching writes it: H.264, 5 a second, and the file is a finished MP4.
     #[test]
+    #[ignore = "needs Windows' encoder: check.yml runs it by itself"]
     fn writes_a_clip() {
         let file = std::env::temp_dir().join(format!("devils-clip-test-{}.mp4", std::process::id()));
         let mut mp4 = match crate::mfrec::Mp4::create(&file, 959, 512, 5, crate::mfrec::Codec::H264, false) {
