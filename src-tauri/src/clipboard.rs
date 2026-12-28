@@ -83,11 +83,14 @@ pub fn start(app: AppHandle) {
             let count = probe_scan_lines(&text);
             if count == 0 {
                 // Patch 57: a D-scan or overview rows with structures go into the pilot's system intel.
+                // 28 Dec: any D-scan goes too, structures in it or not, so the map has what the watchers see.
                 let structures = structure_lines(&text);
-                if structures == 0 {
+                let dscan = dscan_lines(&text);
+                if structures == 0 && dscan == 0 {
                     // Patch 58: a short copy from EVE (a structure's name from Show Info or a chat
                     // link) goes to the mapper too; only an open intel window uses it (asks the type).
-                    if is_short_copy(&text) {
+                    // 28 Dec: and a structure's chat link, which is longer (it carries the structure's number).
+                    if is_short_copy(&text) || is_linked_structure(&text) {
                         if let Some(name) = foreground_eve_character() {
                             let id = crate::location::character_id(&name);
                             deliver_event(&app, "devils-rage-app:copy", id, &name, &text);
@@ -100,7 +103,7 @@ pub fn start(app: AppHandle) {
                     continue;
                 };
                 let id = crate::location::character_id(&name);
-                log::info!("{structures} structure line(s) copied by {name}, handed to the mapper's intel");
+                log::info!("{} copied by {name}, handed to the mapper's intel", if dscan > 0 { format!("a D-scan of {dscan}") } else { format!("{structures} structure line(s)") });
                 deliver_event(&app, "devils-rage-app:intel", id, &name, &text);
                 continue;
             }
@@ -213,6 +216,33 @@ pub fn structure_lines(text: &str) -> usize {
         return 0;
     }
     rows.iter().filter(|columns| columns.iter().any(|c| is_structure_type(c))).count()
+}
+
+/// 28 Dec: how many rows of a D-scan copy ("type number<tab>name<tab>type<tab>distance"), or 0 when it
+/// isn't one: as in the mapper's `readCopiedText`, every row must have that shape.
+pub fn dscan_lines(text: &str) -> usize {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() || lines.len() > 2000 {
+        return 0;
+    }
+    let is_row = |line: &&str| {
+        let mut columns = line.split('\t');
+        columns.next().is_some_and(|id| !id.trim().is_empty() && id.trim().bytes().all(|b| b.is_ascii_digit())) && columns.count() >= 3
+    };
+    if lines.iter().all(is_row) { lines.len() } else { 0 }
+}
+
+/// 28 Dec: text with a link to something with its own number ("showinfo:35833//1021628175407"),
+/// small enough to be a chat line; the mapper knows which types are structures.
+pub fn is_linked_structure(text: &str) -> bool {
+    if text.len() > 4000 {
+        return false;
+    }
+    text.split("showinfo:").skip(1).any(|rest| {
+        rest.split_once("//").is_some_and(|(kind, id)| {
+            kind.bytes().all(|b| b.is_ascii_digit()) && !kind.is_empty() && id.bytes().take_while(u8::is_ascii_digit).count() >= 13
+        })
+    })
 }
 
 /// Patch 58: a name-sized copy (one or two short lines, no table rows).
@@ -688,6 +718,17 @@ pub fn open_eve_windows() -> Vec<(String, isize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dscans_and_structure_links() {
+        assert_eq!(dscan_lines("29990\tA ship\tLoki\t2.1 AU\r\n22456\t\tSabre\t-\r\n"), 2);
+        assert_eq!(dscan_lines("ABC-123\tCosmic Signature\tWormhole\tX\t100%\t1 AU"), 0);
+        assert_eq!(dscan_lines("102 km\tJ1 - x\tFortizar\t[TAVER]"), 0);
+        assert_eq!(dscan_lines(""), 0);
+        assert!(is_linked_structure("<font size=\"13\"><a href=\"showinfo:35833//1021628175407\">J1 - Home (Corp)</a></font>"));
+        assert!(!is_linked_structure("<url=showinfo:1377//95465499>Tsawind</url>"));
+        assert!(!is_linked_structure("J1 - Home (Corp)"));
+    }
 
     #[test]
     fn only_eves_own_program_is_a_client() {
