@@ -98,9 +98,23 @@ pub fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
                 return reply(StatusCode::NOT_FOUND, "text/plain", b"no such EVE window".to_vec(), &origin);
             };
             let (width, quality) = wanted(param("w").as_deref(), param("q").as_deref());
-            match grab::picture(handle, width).and_then(|picture| encode(&picture, quality)) {
+            // 28 Dec: hide areas blacked out here, for a picture that goes to the mapper.
+            let masks = crate::nativewatch::read_masks(&param("hide").unwrap_or_default());
+            let taken = grab::picture(handle, width).map(|mut picture| {
+                crate::nativewatch::blacken(&mut picture.bgra, picture.width as usize, picture.height as usize, &masks);
+                picture
+            });
+            match taken.and_then(|picture| encode(&picture, quality)) {
                 Ok(jpeg) => reply(StatusCode::OK, "image/jpeg", jpeg, &origin),
                 Err(why) => reply(StatusCode::CONFLICT, "text/plain", why.as_bytes().to_vec(), &origin),
+            }
+        }
+        // 28 Dec: the last seconds of a watched client, `ago` ms after something happened.
+        "/clip" => {
+            let ago = param("ago").and_then(|a| a.parse::<u64>().ok()).unwrap_or(0).min(60_000);
+            match param("name").filter(|name| crate::incognito::is_public_name(name)).and_then(|name| crate::nativewatch::clip(&name, ago)) {
+                Some(mp4) => reply(StatusCode::OK, "video/mp4", mp4, &origin),
+                None => reply(StatusCode::NOT_FOUND, "text/plain", b"no clip".to_vec(), &origin),
             }
         }
         other => {

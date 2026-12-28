@@ -23,7 +23,7 @@ pub mod scan;
 pub mod seat;
 pub mod sky;
 #[cfg(windows)]
-mod wgc;
+pub mod wgc;
 
 use base::Base;
 use geom::{apart, pose_q, Disc};

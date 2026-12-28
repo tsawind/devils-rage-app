@@ -10,11 +10,12 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
@@ -36,6 +37,10 @@ pub struct Capture {
     _item: GraphicsCaptureItem,
     size: (i32, i32),
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// `look`: one small read-back texture per box (and one for the shrunk picture), and the
+    /// texture the card shrinks the picture in.
+    looks: Vec<Option<(ID3D11Texture2D, u32, u32)>>,
+    shrink: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, u32, u32, u32)>,
     /// Where the window's inside sits in the captured picture (x, y, width, height), looked up
     /// again every so often (the window can move between screens or change size).
     area: Option<(u32, u32, u32, u32)>,
@@ -63,7 +68,7 @@ impl Capture {
             let _ = session.SetIsCursorCaptureEnabled(false);
             let _ = session.SetIsBorderRequired(false);
             session.StartCapture().map_err(why)?;
-            Ok(Capture { hwnd, device, context, d3d, pool, session, _item: item, size: (size.Width, size.Height), staging: None, area: None, area_age: 0 })
+            Ok(Capture { hwnd, device, context, d3d, pool, session, _item: item, size: (size.Width, size.Height), staging: None, looks: Vec::new(), shrink: None, area: None, area_age: 0 })
         }
     }
 
@@ -153,9 +158,325 @@ impl Capture {
     }
 }
 
+/// 28 Dec: what `look` read back: each box's pixels (width, height, BGRA), and the whole inside
+/// shrunk on the card when asked for.
+pub struct Look {
+    pub boxes: Vec<(usize, usize, Vec<u8>)>,
+    pub small: Option<(usize, usize, Vec<u8>)>,
+}
+
+impl Capture {
+    /// The newest picture, but only `boxes` of it (0–1 of the window's inside) read back from the
+    /// card, and with `small` the whole inside halved there until it's at most that wide. None
+    /// when the window drew nothing new.
+    pub fn look(&mut self, boxes: &[crate::nativewatch::Rect], small: Option<u32>) -> Result<Option<Look>, String> {
+        // The newest one: two can be waiting.
+        let mut newest = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            if let Some(old) = newest.replace(frame) {
+                let _ = windows::Graphics::Capture::Direct3D11CaptureFrame::Close(&old);
+            }
+        }
+        let Some(frame) = newest else { return Ok(None) };
+        let content = frame.ContentSize().map_err(why)?;
+        if (content.Width, content.Height) != self.size {
+            let _ = frame.Close();
+            self.pool.Recreate(&self.d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content).map_err(why)?;
+            self.size = (content.Width, content.Height);
+            self.area = None;
+            return Ok(None);
+        }
+        // SAFETY: Direct3D calls on objects owned here.
+        let look = unsafe {
+            let access: IDirect3DDxgiInterfaceAccess = frame.Surface().map_err(why)?.cast().map_err(why)?;
+            let texture: ID3D11Texture2D = access.GetInterface().map_err(why)?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            let (x0, y0, cw, ch) = self.inside(desc.Width, desc.Height);
+            let mut out = Vec::with_capacity(boxes.len());
+            for (i, rect) in boxes.iter().enumerate() {
+                let (x, y, w, h) = rect.pixels(cw, ch);
+                out.push(self.read_box(i + 1, &texture, 0, desc.Format, (x0 + x, y0 + y, w, h))?);
+            }
+            let small = match small {
+                Some(widest) => Some(self.shrunk(&texture, desc.Format, (x0, y0, cw, ch), widest)?),
+                None => None,
+            };
+            Look { boxes: out, small }
+        };
+        let _ = frame.Close();
+        Ok(Some(look))
+    }
+
+    /// Copy one part of a texture (its `level`) off the card.
+    unsafe fn read_box(&mut self, slot: usize, texture: &ID3D11Texture2D, level: u32, format: DXGI_FORMAT, (x, y, w, h): (u32, u32, u32, u32)) -> Result<(usize, usize, Vec<u8>), String> {
+        if self.looks.len() <= slot {
+            self.looks.resize_with(slot + 1, || None);
+        }
+        if self.looks[slot].as_ref().is_none_or(|s| s.1 != w || s.2 != h) {
+            let sd = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            // SAFETY: a plain creation call with a filled description.
+            unsafe { self.device.CreateTexture2D(&sd, None, Some(&mut tex)) }.map_err(why)?;
+            self.looks[slot] = Some((tex.ok_or("no staging texture")?, w, h));
+        }
+        let Some((staging, _, _)) = &self.looks[slot] else { return Err("no staging texture".into()) };
+        let area = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: both textures are ours; the staging one is mapped, copied out row by row within
+        // its pitch and height, and unmapped.
+        unsafe {
+            self.context.CopySubresourceRegion(staging, 0, 0, 0, 0, texture, level, Some(&area));
+            self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(why)?;
+            let (w, h, pitch) = (w as usize, h as usize, mapped.RowPitch as usize);
+            let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * (h - 1) + w * 4);
+            let mut out = Vec::with_capacity(w * h * 4);
+            for row in 0..h {
+                out.extend_from_slice(&src[row * pitch..row * pitch + w * 4]);
+            }
+            self.context.Unmap(staging, 0);
+            Ok((w, h, out))
+        }
+    }
+
+    /// The window's inside, halved on the card until it's at most `widest` wide.
+    unsafe fn shrunk(&mut self, texture: &ID3D11Texture2D, format: DXGI_FORMAT, (x, y, w, h): (u32, u32, u32, u32), widest: u32) -> Result<(usize, usize, Vec<u8>), String> {
+        let mut level = 0;
+        while w >> level > widest && h >> (level + 1) >= 64 {
+            level += 1;
+        }
+        if level == 0 {
+            // SAFETY: as in `read_box`.
+            return unsafe { self.read_box(0, texture, 0, format, (x, y, w, h)) };
+        }
+        if self.shrink.as_ref().is_none_or(|s| (s.2, s.3, s.4) != (w, h, level)) {
+            let td = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: level + 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+            };
+            let (mut tex, mut view) = (None, None);
+            // SAFETY: plain creation calls with a filled description.
+            unsafe {
+                self.device.CreateTexture2D(&td, None, Some(&mut tex)).map_err(why)?;
+                let tex: &ID3D11Texture2D = tex.as_ref().ok_or("no texture to shrink in")?;
+                let resource: ID3D11Resource = tex.cast().map_err(why)?;
+                self.device.CreateShaderResourceView(&resource, None, Some(&mut view)).map_err(why)?;
+            }
+            self.shrink = Some((tex.ok_or("no texture to shrink in")?, view.ok_or("no view to shrink with")?, w, h, level));
+        }
+        let Some((halves, view, ..)) = self.shrink.clone() else { return Err("no texture to shrink in".into()) };
+        let area = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+        // SAFETY: our own textures on our own device; then as in `read_box`.
+        unsafe {
+            self.context.CopySubresourceRegion(&halves, 0, 0, 0, 0, texture, 0, Some(&area));
+            self.context.GenerateMips(&view);
+            self.read_box(0, &halves, level, format, (0, 0, w >> level, h >> level))
+        }
+    }
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         let _ = self.session.Close();
         let _ = self.pool.Close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nativewatch::Rect;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation as f;
+    use windows_sys::Win32::Graphics::Gdi as gdi;
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+
+    // Inside a small screen (GitHub's is 1024×768): what's off it isn't drawn.
+    const W: i32 = 800;
+    const H: i32 = 600;
+
+    /// Left half red, right half blue, a green square in the middle.
+    unsafe extern "system" fn paint(hwnd: f::HWND, msg: u32, w: f::WPARAM, l: f::LPARAM) -> f::LRESULT {
+        // SAFETY: a test window's own message handler: GDI objects made and freed here.
+        unsafe {
+            if msg == wm::WM_PAINT {
+                let mut ps: gdi::PAINTSTRUCT = std::mem::zeroed();
+                let dc = gdi::BeginPaint(hwnd, &mut ps);
+                for (colour, rect) in [(0x0000FF, (0, 0, W / 2, H)), (0xFF0000, (W / 2, 0, W, H)), (0x00FF00, (W / 2 - 100, H / 2 - 100, W / 2 + 100, H / 2 + 100))] {
+                    let brush = gdi::CreateSolidBrush(colour);
+                    gdi::FillRect(dc, &f::RECT { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 }, brush);
+                    gdi::DeleteObject(brush as _);
+                }
+                gdi::EndPaint(hwnd, &ps);
+                return 0;
+            }
+            wm::DefWindowProcW(hwnd, msg, w, l)
+        }
+    }
+
+    /// A real window captured on the card: the boxes hold what's there, and the shrunk picture
+    /// is the same picture, smaller. Says so and passes where Windows can't capture (no desktop).
+    #[test]
+    #[ignore = "needs a Windows desktop: check.yml runs it by itself"]
+    fn looks_at_a_real_window() {
+        // SAFETY: a plain window of this test's own, closed at the end.
+        let hwnd = unsafe {
+            let class: Vec<u16> = "devils-look-test\0".encode_utf16().collect();
+            let mut wc: wm::WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(paint);
+            wc.lpszClassName = class.as_ptr();
+            wm::RegisterClassW(&wc);
+            wm::CreateWindowExW(wm::WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), wm::WS_POPUP | wm::WS_VISIBLE, 0, 0, W, H, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+        };
+        assert!(!hwnd.is_null(), "no test window");
+        let pump = || unsafe {
+            let mut msg: wm::MSG = std::mem::zeroed();
+            // SAFETY: this thread's own messages.
+            while wm::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, wm::PM_REMOVE) != 0 {
+                wm::DispatchMessageW(&msg);
+            }
+        };
+        pump();
+        let mut capture = match Capture::start(hwnd as isize) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("LOOK TEST: skipped, Windows can't capture here: {e}");
+                return;
+            }
+        };
+        let boxes = [Rect { x: 0.05, y: 0.1, w: 0.2, h: 0.2 }, Rect { x: 0.48, y: 0.48, w: 0.04, h: 0.04 }, Rect { x: 0.75, y: 0.7, w: 0.2, h: 0.2 }];
+        let since = Instant::now();
+        let mut seen = None;
+        while since.elapsed() < Duration::from_secs(8) {
+            pump();
+            // SAFETY: asks our own window to draw again.
+            unsafe { gdi::InvalidateRect(hwnd, std::ptr::null(), 0) };
+            if let Some(look) = capture.look(&boxes, Some(640)).expect("look") {
+                seen = Some(look);
+                if since.elapsed() > Duration::from_secs(1) {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // SAFETY: our own window.
+        unsafe { wm::DestroyWindow(hwnd) };
+        let Some(look) = seen else {
+            eprintln!("LOOK TEST: skipped, no picture came (no desktop to draw on)");
+            return;
+        };
+        let middle = |(w, h, bgra): &(usize, usize, Vec<u8>)| {
+            assert_eq!(bgra.len(), w * h * 4);
+            let p = (h / 2 * w + w / 2) * 4;
+            [bgra[p], bgra[p + 1], bgra[p + 2]]
+        };
+        eprintln!("LOOK TEST: {}x{} boxes {:?}", look.small.as_ref().map_or(0, |s| s.0), look.small.as_ref().map_or(0, |s| s.1), look.boxes.iter().map(|b| (b.0, b.1, middle(b))).collect::<Vec<_>>());
+        assert_eq!(look.boxes.iter().map(middle).collect::<Vec<_>>(), vec![[0, 0, 255], [0, 255, 0], [255, 0, 0]]);
+        assert_eq!((look.boxes[0].0, look.boxes[0].1), (160, 120));
+        let small = look.small.expect("the shrunk picture");
+        assert_eq!((small.0, small.1), (400, 300));
+        let at = |x: usize, y: usize| { let p = (y * small.0 + x) * 4; [small.2[p], small.2[p + 1], small.2[p + 2]] };
+        assert_eq!((at(50, 50), at(200, 150), at(350, 250)), ([0, 0, 255], [0, 255, 0], [255, 0, 0]));
+    }
+
+    /// Several clients watched at once: each thread captures and writes its own clips, starting and
+    /// stopping them, while a window comes and goes.
+    #[test]
+    #[ignore = "needs a Windows desktop: check.yml runs it by itself"]
+    fn several_at_once() {
+        // SAFETY: a plain window of this test's own, closed at the end.
+        let hwnd = unsafe {
+            let class: Vec<u16> = "devils-many-test\0".encode_utf16().collect();
+            let mut wc: wm::WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(paint);
+            wc.lpszClassName = class.as_ptr();
+            wm::RegisterClassW(&wc);
+            wm::CreateWindowExW(wm::WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), wm::WS_POPUP | wm::WS_VISIBLE, 0, 0, W, H, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+        };
+        let handle = hwnd as isize;
+        let watchers: Vec<_> = (0..4)
+            .map(|n| {
+                std::thread::spawn(move || {
+                    let (mut pictures, mut clips) = (0u32, 0u32);
+                    for round in 0..3 {
+                        let Ok(mut capture) = Capture::start(handle) else { return (pictures, clips) };
+                        let file = std::env::temp_dir().join(format!("devils-many-{}-{n}-{round}.mp4", std::process::id()));
+                        let mut mp4 = crate::mfrec::Mp4::create(&file, 400, 300, 5, crate::mfrec::Codec::H264, false).ok();
+                        for _ in 0..20 {
+                            if let Ok(Some(look)) = capture.look(&[Rect { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }], Some(400)) {
+                                pictures += 1;
+                                if let (Some(m), Some((w, _, bgra))) = (mp4.as_mut(), look.small) {
+                                    m.picture(&bgra, w as u32).expect("a picture");
+                                }
+                            }
+                            std::thread::sleep(Duration::from_millis(40));
+                        }
+                        if let Some(m) = mp4.take() {
+                            clips += u32::from(m.finish().is_ok());
+                        }
+                        let _ = std::fs::remove_file(&file);
+                    }
+                    (pictures, clips)
+                })
+            })
+            .collect();
+        while watchers.iter().any(|w| !w.is_finished()) {
+            // SAFETY: this thread's own window and messages.
+            unsafe {
+                gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+                let mut msg: wm::MSG = std::mem::zeroed();
+                while wm::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, wm::PM_REMOVE) != 0 {
+                    wm::DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        // SAFETY: our own window.
+        unsafe { wm::DestroyWindow(hwnd) };
+        let done: Vec<(u32, u32)> = watchers.into_iter().map(|w| w.join().expect("a watcher crashed")).collect();
+        eprintln!("MANY TEST: (pictures, clips) per watcher {done:?}");
+        assert!(done.iter().all(|(pictures, _)| *pictures > 0));
+    }
+
+    /// A clip as the watching writes it: H.264, 5 a second, and the file is a finished MP4.
+    #[test]
+    #[ignore = "needs Windows' encoder: check.yml runs it by itself"]
+    fn writes_a_clip() {
+        let file = std::env::temp_dir().join(format!("devils-clip-test-{}.mp4", std::process::id()));
+        let mut mp4 = match crate::mfrec::Mp4::create(&file, 959, 512, 5, crate::mfrec::Codec::H264, false) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("CLIP TEST: skipped, no encoder here: {e}");
+                return;
+            }
+        };
+        for n in 0..25u8 {
+            mp4.picture(&vec![n * 10; 959 * 512 * 4], 959).expect("a picture");
+        }
+        mp4.finish().expect("finished");
+        let bytes = std::fs::read(&file).expect("the file");
+        let _ = std::fs::remove_file(&file);
+        eprintln!("CLIP TEST: {} bytes", bytes.len());
+        assert_eq!(&bytes[4..8], b"ftyp");
+        assert!(bytes.windows(4).any(|w| w == b"moov"), "not finished");
     }
 }

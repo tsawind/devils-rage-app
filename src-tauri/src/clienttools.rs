@@ -332,6 +332,8 @@ pub fn app_message(_app: &AppHandle, message: serde_json::Value) {
                 });
             });
         }
+        // 28 Dec: Peepshow's watching saw something: into the Share a camera page.
+        "watch-event" => crate::nativewatch::deliver(&text("event"), message.get("detail").unwrap_or(&serde_json::Value::Null)),
         "camera" => {
             let (name, on) = (text("name"), message.get("on").and_then(serde_json::Value::as_bool).unwrap_or(true));
             crate::mainthread::run(move |app| {
@@ -394,6 +396,13 @@ fn peepshow_message(_app: &AppHandle, message: serde_json::Value) {
         }
         "resume_hotkeys" => {
             crate::mainthread::run(|app| crate::launch::resume_cycle_hotkeys(app.clone()));
+        }
+        // 28 Dec: the cameras' triggers and clips run here (nativewatch.rs).
+        "native-watch" => crate::nativewatch::asked(message.get("list").cloned().unwrap_or_default()),
+        "watch-clip" => {
+            let text = |k: &str| message.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+            let id: String = text("id").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(60).collect();
+            crate::nativewatch::cut(&text("name"), &id, message.get("ago").and_then(serde_json::Value::as_u64).unwrap_or(0));
         }
         "camera-state" => {
             let names: Vec<String> = message.get("names").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();

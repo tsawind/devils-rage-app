@@ -29,6 +29,7 @@ mod nativepreview;
 mod tidy;
 // 7 Dec: recordings as H.265 / H.264 MP4 from the graphics card (Media Foundation).
 mod mfrec;
+mod nativewatch;
 // 7 Dec: Your accounts kept on this PC (Peepshow's folder), the master both programs change.
 mod youraccounts;
 // 7 Dec: one save file of everything, to carry to another PC.
@@ -1064,8 +1065,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             // powers), and gives it a stand-in for Chrome's picture-in-picture so
             // its scanner pop-out opens as a pinned app window (see pip.js).
             let marker = format!(
-                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 5, clientAudio: true, capture: true }});\n{}\n{}\n{}",
+                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 5, nativeWatch: {}, clientAudio: true, capture: true }});\n{}\n{}\n{}",
                 channel.as_str(),
+                cfg!(windows),
                 SHORTCUTS,
                 RECONNECT,
                 include_str!("pip.js")
@@ -1414,6 +1416,14 @@ fn new_window_handler(
                             replay::save_after_event(name);
                         }
                     }
+                }
+                // 28 Dec: the triggers and hide areas that are on, for this PC to watch itself
+                // (nativewatch.rs); never an incognito client.
+                "/native-watch" if me == "cameras" && from_mapper(&app, &me) => {
+                    let list = url.query_pairs().find(|(k, _)| k == "list").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_default();
+                    let public: serde_json::Map<String, serde_json::Value> = list.as_object().cloned().unwrap_or_default().into_iter().filter(|(name, _)| incognito::is_public_name(name)).collect();
+                    nativewatch::asked(serde_json::Value::Object(public));
+                    tell_camera_window(&app);
                 }
                 "/camera-state" if from_mapper(&app, &me) => {
                     let names: Vec<String> = url.query_pairs().filter(|(k, _)| k == "c").map(|(_, v)| v.chars().take(60).collect()).collect();
@@ -1799,6 +1809,7 @@ pub(crate) fn show_camera_share(app: &AppHandle) -> Result<String, String> {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        tell_camera_window(app);
         return Ok("Share a camera is up.".into());
     }
     let base = mapper_map(app)?;
@@ -1882,6 +1893,15 @@ fn open_camera_window(app: &AppHandle, marker: &str, url: Url) {
     open_camera_window_at(app, marker, url, false);
 }
 
+/// 28 Dec: tell the Share a camera page whether anyone can see it: hidden, it stops pulling the
+/// clients' pictures (the triggers and clips run without them, nativewatch.rs).
+fn tell_camera_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("cameras") else { return };
+    let away = window.outer_position().is_ok_and(|p| p.x <= OFF_SCREEN as i32 + 100);
+    let shown = !away && window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+    let _ = window.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:watch-window', {{ detail: {{ shown: {shown} }} }}));"));
+}
+
 /// Where Share a camera waits when it runs in the background (off every screen; it keeps
 /// working there, see the WebView2 switches in `run`).
 const OFF_SCREEN: f64 = -32000.0;
@@ -1901,6 +1921,7 @@ pub(crate) fn open_camera_window_at(app: &AppHandle, marker: &str, url: Url, bac
             let _ = existing.unminimize();
             let _ = existing.show();
             let _ = existing.set_focus();
+            tell_camera_window(app);
         }
         return;
     }
