@@ -152,7 +152,7 @@
 <div class="menu" id="camMenu">
   <h4 id="camTitle">Camera</h4>
   <div class="m">Click the camera twice to start or stop. This picks what it does.</div>
-  <label class="it mode"><input type="radio" name="camMode" value="mapper"> 📡 <b>Mapper stream</b><span>Live on the mapper's camera wall (Share a camera), with its watch areas.</span></label>
+  <label class="it mode"><input type="radio" name="camMode" value="mapper"> 📡 <b>Mapper stream</b><span>Live on the mapper's camera wall, with its watch areas.</span></label>
   <label class="it mode"><input type="radio" name="camMode" value="intel"> 🛰 <b>Intel watch</b><span>Long watches of a hole or a structure: a few sharp pictures a second, saved on this PC.</span></label>
   <label class="it mode"><input type="radio" name="camMode" value="gameplay"> 🎬 <b>Gameplay</b><span>The client at its own size, as smooth as this PC manages, for videos to keep or share.</span></label>
   <div class="row" id="fpsRow"><span class="m" style="margin:0">Pictures a second</span><select id="recFps"></select></div>
@@ -170,7 +170,7 @@
   <button class="it" id="vidFolder">📁 Open the Videos folder</button>
   <button class="it" id="vidWhere" title="Pick the drive / folder Videos, Pictures and Scans are saved in (for example D:). Files already saved stay where they are.">💾 Save videos in…</button>
   <button class="it" id="snap">📷 Snapshot of this client</button>
-  <button class="it" id="camShare">Open Share a camera</button>
+  <button class="it" id="camShare">Set its watch boxes on the client</button>
   <div class="say" id="camSay"></div>
 </div>
 
@@ -501,8 +501,8 @@
     try { say("camSay", await invoke("replay_save", { name: NAME }), "ok"); } catch (e) { say("camSay", String(e), "bad"); }
   });
   $("camShare").addEventListener("click", async () => {
-    // 30 Nov: brings Share a camera onto the screen (it runs in the background otherwise).
-    try { say("camSay", await invoke("clientbar_share_show")); } catch (e) { say("camSay", String(e), "bad"); }
+    // 28 Dec: where it watches (hole, overview, scanner, local), drawn on the client itself.
+    try { say("camSay", await invoke("clientbar_boxes", { name: NAME })); } catch (e) { say("camSay", String(e), "bad"); }
   });
 
   // ⚙ This client.

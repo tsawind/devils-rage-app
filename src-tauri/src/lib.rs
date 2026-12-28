@@ -23,6 +23,7 @@ mod soundcheck;
 mod capture;
 mod chatlog;
 mod clientbar;
+mod clientboxes;
 // 7 Dec: the client bars drawn natively (no web page per client).
 mod nativebar;
 mod nativepreview;
@@ -913,6 +914,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_corner,
             clientbar::clientbar_watch,
             clientbar::clientbar_share_show,
+            clientbar::clientbar_boxes,
+            clientboxes::clientboxes_state,
+            clientboxes::clientboxes_save,
+            clientboxes::clientboxes_close,
             clientbar::clientbar_camera_on,
             clientbar::clientbar_info,
             clientbar::clientbar_lock,
@@ -1065,7 +1070,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             // powers), and gives it a stand-in for Chrome's picture-in-picture so
             // its scanner pop-out opens as a pinned app window (see pip.js).
             let marker = format!(
-                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 5, nativeWatch: {}, clientAudio: true, capture: true }});\n{}\n{}\n{}",
+                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 6, nativeWatch: {}, clientAudio: true, capture: true }});\n{}\n{}\n{}",
                 channel.as_str(),
                 cfg!(windows),
                 SHORTCUTS,
@@ -1425,6 +1430,29 @@ fn new_window_handler(
                     nativewatch::asked(serde_json::Value::Object(public));
                     tell_camera_window(&app);
                 }
+                // 28 Dec: the hidden camera page is up: what was asked while it loaded goes to it now.
+                "/camera-ready" if me == "cameras" && from_mapper(&app, &me) => {
+                    tell_camera_window(&app);
+                    let waiting = std::mem::replace(&mut *CAMERA_ASKS.lock().unwrap(), CameraAsks { ready: true, waiting: Vec::new() }).waiting;
+                    for (_, detail) in waiting.into_iter().filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60)) {
+                        send_camera_ask(&app, &detail);
+                    }
+                }
+                // 28 Dec: a client's boxes, for the layer over that client (clientboxes.rs).
+                "/camera-boxes" if me == "cameras" && from_mapper(&app, &me) => {
+                    let get = |k: &str| url.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
+                    if let Ok(list) = serde_json::from_str(&get("list")) {
+                        clientboxes::from_page(&get("client"), list);
+                    }
+                }
+                "/camera-boxes-edit" if from_mapper(&app, &me) => {
+                    let client: String = url.query_pairs().find(|(k, _)| k == "client").map(|(_, v)| v.chars().take(60).collect()).unwrap_or_default();
+                    mainthread::run(move |app| {
+                        if let Err(err) = clientboxes::open(app, &client) {
+                            log::warn!("boxes on a client: {err}");
+                        }
+                    });
+                }
                 "/camera-state" if from_mapper(&app, &me) => {
                     let names: Vec<String> = url.query_pairs().filter(|(k, _)| k == "c").map(|(_, v)| v.chars().take(60).collect()).collect();
                     clientbar::set_camera_on(names);
@@ -1438,10 +1466,7 @@ fn new_window_handler(
                     let pin = get("pin").filter(|p| p.is_empty() || (p.len() < 20 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == ':')));
                     let watch = get("watch").filter(|w| ["hole", "structure", "system", "fleet"].contains(&w.as_str()));
                     if !client.is_empty() {
-                        if let Some(view) = app.get_webview("cameras") {
-                            let detail = serde_json::json!({ "client": client, "on": on, "pin": pin, "watch": watch });
-                            let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:camera', {{ detail: {detail} }}));"));
-                        }
+                        camera_ask(&app, serde_json::json!({ "client": client, "on": on, "pin": pin, "watch": watch }));
                     }
                 }
                 "/clipboard" | "/attention" => log::warn!("ignored {} from a non-mapper window ({me})", url.path()),
@@ -1806,6 +1831,7 @@ pub(crate) fn show_camera_share(app: &AppHandle) -> Result<String, String> {
         if window.outer_position().is_ok_and(|p| p.x <= OFF_SCREEN as i32 + 100) {
             let _ = window.center();
         }
+        let _ = window.set_skip_taskbar(false);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -1829,6 +1855,32 @@ fn mapper_map(app: &AppHandle) -> Result<Url, String> {
     }
 }
 
+/// 28 Dec: asks for the camera page (a client on / off, what it watches) while it's still loading
+/// wait here, the newest per client, instead of getting lost.
+struct CameraAsks {
+    ready: bool,
+    waiting: Vec<(std::time::Instant, serde_json::Value)>,
+}
+static CAMERA_ASKS: std::sync::Mutex<CameraAsks> = std::sync::Mutex::new(CameraAsks { ready: false, waiting: Vec::new() });
+
+fn send_camera_ask(app: &AppHandle, detail: &serde_json::Value) {
+    if let Some(view) = app.get_webview("cameras") {
+        let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:camera', {{ detail: {detail} }}));"));
+    }
+}
+
+pub(crate) fn camera_ask(app: &AppHandle, detail: serde_json::Value) {
+    {
+        let mut asks = CAMERA_ASKS.lock().unwrap();
+        if !asks.ready || app.get_webview("cameras").is_none() {
+            asks.waiting.retain(|(_, old)| old["client"] != detail["client"]);
+            asks.waiting.push((std::time::Instant::now(), detail));
+            return;
+        }
+    }
+    send_camera_ask(app, &detail);
+}
+
 /// 30 Nov: a window opened across a screen's edge is pulled back onto the screen most of it is on.
 fn keep_on_screen(window: &tauri::WebviewWindow) {
     let (Ok(Some(monitor)), Ok(at), Ok(size)) = (window.current_monitor(), window.outer_position(), window.outer_size()) else { return };
@@ -1838,6 +1890,23 @@ fn keep_on_screen(window: &tauri::WebviewWindow) {
     let y = at.y.min(bottom - size.height as i32).max(top);
     if (x, y) != (at.x, at.y) {
         let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+/// The 👁 list's size.
+const WATCH_LIST: (f64, f64) = (360.0, 520.0);
+
+/// 28 Dec: the 👁 list by its button, on the screen the button is on (clientboxes.rs).
+fn put_watch_list(window: &tauri::WebviewWindow, x: Option<i32>, y: Option<i32>) {
+    let (Some(x), Some(y)) = (x, y) else { return };
+    let screens = previewtools::monitors(window.app_handle());
+    let scale = window.app_handle().monitor_from_point(x as f64, y as f64).ok().flatten().map_or(1.0, |m| m.scale_factor());
+    let (w, h) = ((WATCH_LIST.0 * scale).round() as i32, (WATCH_LIST.1 * scale).round() as i32);
+    let (x, y) = clientboxes::keep_on_screen_of(&screens, x, y, w, h);
+    // Twice: on the way to a screen with another scale, Windows resizes it.
+    for _ in 0..2 {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        let _ = window.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
     }
 }
 
@@ -1851,34 +1920,28 @@ pub(crate) fn watch_picker(app: &AppHandle, client: &str, x: Option<i32>, y: Opt
     let marker = APP_MARKER.get().cloned().unwrap_or_default();
     if let Some(existing) = app.get_webview_window("watchpick") {
         let _ = existing.navigate(url);
-        if let (Some(x), Some(y)) = (x, y) {
-            let _ = existing.set_position(tauri::PhysicalPosition::new(x, y));
-            keep_on_screen(&existing);
-        }
+        put_watch_list(&existing, x, y);
         let _ = existing.show();
         let _ = existing.set_focus();
         return Ok("Pick what to watch.".into());
     }
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut builder = WebviewWindowBuilder::new(&app2, "watchpick", WebviewUrl::External(url))
+        let built = WebviewWindowBuilder::new(&app2, "watchpick", WebviewUrl::External(url))
             .disable_drag_drop_handler()
             .title("Devil's Rage · watch")
-            .inner_size(360.0, 480.0)
+            .inner_size(WATCH_LIST.0, WATCH_LIST.1)
             .decorations(false)
             .always_on_top(true)
             .skip_taskbar(true)
+            .visible(false)
             .initialization_script(marker.clone())
-            .on_new_window(new_window_handler(app2.clone(), marker, "watchpick".to_string()));
-        if let (Some(x), Some(y)) = (x, y) {
-            builder = builder.position(x as f64, y as f64);
-        }
-        match builder.build() {
+            .on_new_window(new_window_handler(app2.clone(), marker, "watchpick".to_string()))
+            .build();
+        match built {
             Ok(window) => {
-                if let (Some(x), Some(y)) = (x, y) {
-                    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
-                    keep_on_screen(&window);
-                }
+                put_watch_list(&window, x, y);
+                let _ = window.show();
                 let _ = window.set_focus();
             }
             Err(err) => log::warn!("couldn't open the watch list: {err}"),
@@ -1902,6 +1965,14 @@ fn tell_camera_window(app: &AppHandle) {
     let _ = window.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:watch-window', {{ detail: {{ shown: {shown} }} }}));"));
 }
 
+/// Off every screen and out of the taskbar, still working.
+fn put_camera_window_away(window: &tauri::WebviewWindow) {
+    let _ = window.unminimize();
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_position(tauri::PhysicalPosition::new(OFF_SCREEN as i32, OFF_SCREEN as i32));
+    tell_camera_window(window.app_handle());
+}
+
 /// Where Share a camera waits when it runs in the background (off every screen; it keeps
 /// working there, see the WebView2 switches in `run`).
 const OFF_SCREEN: f64 = -32000.0;
@@ -1918,6 +1989,7 @@ pub(crate) fn open_camera_window_at(app: &AppHandle, marker: &str, url: Url, bac
             if existing.outer_position().is_ok_and(|p| p.x <= OFF_SCREEN as i32 + 100) {
                 let _ = existing.center();
             }
+            let _ = existing.set_skip_taskbar(false);
             let _ = existing.unminimize();
             let _ = existing.show();
             let _ = existing.set_focus();
@@ -1925,7 +1997,10 @@ pub(crate) fn open_camera_window_at(app: &AppHandle, marker: &str, url: Url, bac
         }
         return;
     }
-    log::info!("opening the {label} window ({})", url.path());
+    log::info!("opening the {label} window ({}{})", url.path(), if background { ", not shown" } else { "" });
+    if label == "cameras" {
+        CAMERA_ASKS.lock().unwrap().ready = false;
+    }
     let app = app.clone();
     let marker = marker.to_string();
     tauri::async_runtime::spawn(async move {
@@ -1944,7 +2019,20 @@ pub(crate) fn open_camera_window_at(app: &AppHandle, marker: &str, url: Url, bac
         }
         match builder.build() {
             Ok(window) => {
-                if !background {
+                if label == "cameras" {
+                    // 28 Dec: its ✕ only puts it away: the clients go on watching without it
+                    // (its own Close button stops them).
+                    let this = window.clone();
+                    window.on_window_event(move |event| {
+                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                            api.prevent_close();
+                            put_camera_window_away(&this);
+                        }
+                    });
+                }
+                if background {
+                    put_camera_window_away(&window);
+                } else {
                     // 28 Dec (Tsa: it overflowed onto the next screen): Windows picks the spot.
                     keep_on_screen(&window);
                     let _ = window.set_focus();

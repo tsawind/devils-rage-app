@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Boxes</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0000002e; color: #e6e6ea; font: 12.5px/1.4 "Segoe UI", system-ui, sans-serif; user-select: none; overflow: hidden; }
+  #stage { position: fixed; inset: 0; cursor: crosshair; touch-action: none; box-shadow: inset 0 0 0 2px #4aa3ff; }
+  .box { position: absolute; box-sizing: border-box; cursor: move; border: 2px dashed #4aa3ff; background: #4aa3ff1f; }
+  .box.camera { border: 2px solid #b45cff; background: #b45cff14; }
+  .box.hide { border: 1px solid #aaa; background: #000000d9; }
+  .box.whole { pointer-events: none; background: none; border: 2px solid #b45cff66; }
+  .box.sel { outline: 2px solid #f0c040; }
+  .box span { position: absolute; left: -2px; bottom: 100%; padding: 0 6px; background: #000000d9; border-radius: 4px 4px 0 0; white-space: nowrap; font-weight: 600; pointer-events: none; }
+  .box.top span { bottom: auto; top: 0; }
+  .box i { position: absolute; right: -2px; bottom: -2px; width: 14px; height: 14px; background: #f0c040; cursor: se-resize; }
+  .panel { position: fixed; left: 50%; transform: translateX(-50%); background: #16161af2; border: 1px solid #3a3a42; border-radius: 8px; padding: 8px 12px; box-shadow: 0 6px 24px #000a; max-width: 94vw; box-sizing: border-box; }
+  #bar { bottom: 12px; width: 620px; }
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .row + .row { margin-top: 7px; }
+  .row b { color: #f0c040; }
+  .m { color: #9a9aa4; }
+  .grow { flex: 1; }
+  button, select, input[type=text] { background: #101014; color: #eee; border: 1px solid #3a3a42; border-radius: 6px; padding: 3px 9px; font: inherit; }
+  button { cursor: pointer; }
+  button:hover { border-color: #4aa3ff; }
+  button.on { border-color: #f0c040; color: #f0c040; }
+  button.main { border-color: #a8181f; background: #7d1218; font-weight: 600; }
+  button.del:hover { border-color: #f27a7a; color: #f27a7a; }
+  input[type=text] { width: 120px; cursor: text; user-select: text; }
+  input[type=range] { width: 110px; accent-color: #4aa3ff; }
+  label { display: flex; align-items: center; gap: 5px; }
+  #said { color: #f27a7a; font-weight: 600; }
+  #said:empty { display: none; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div class="panel" id="bar">
+  <div class="row"><b id="who">Boxes</b><span class="m" id="hint">Getting the boxes…</span><span class="grow"></span><button class="main" id="done" title="Esc">Done</button></div>
+  <div class="row" id="chips"></div>
+  <div class="row" id="edit" hidden>
+    <input type="text" id="name" maxlength="80" title="Name on the map">
+    <label id="forL">Watch for <select id="detect">
+      <option value="flash">Hole: a jump</option>
+      <option value="rows">Overview: ships in / out</option>
+      <option value="scan">Probe scanner: results change</option>
+      <option value="local">Local: pilots in / out</option>
+    </select></label>
+    <label id="strictL" title="1: the slightest change counts. 10: only a clear one (fewer false alarms)">Strictness <input type="range" id="strict" min="1" max="10"><span id="strictN"></span></label>
+    <label id="autoL" title="Starts when this client starts watching"><input type="checkbox" id="auto"> On</label>
+    <label id="quietL" title="No alerts from it while you're playing this client"><input type="checkbox" id="quiet"> Quiet while I play it</label>
+    <button class="del" id="del">Delete</button>
+  </div>
+  <div class="row" id="adds"><span class="m">Drag on empty space to draw a</span><button data-role="watch" class="on" title="Watches one spot for a change and tells the map">Trigger</button><button data-role="hide" title="Blacked out of every picture and clip">Hide area</button><button data-role="camera" title="A part of the client to stream, next to the whole one">Camera</button></div>
+  <div id="said"></div>
+</div>
+<script>
+  const invoke = window.__TAURI__.core.invoke;
+  const $ = (id) => document.getElementById(id);
+  const MIN = 0.01;
+  let name = null, boxes = null, sel = null, role = "watch", drag = null, timer = null, unsaved = false;
+  const DEFAULTS = { watch: ["Trigger", "flash"], hide: ["Hidden", "off"], camera: ["Camera", "off"] };
+  const whole = (b) => b.role === "camera" && b.w >= 0.999 && b.h >= 0.999;
+  const say = (t) => { $("said").textContent = t || ""; };
+  const pct = (v) => (v * 100).toFixed(3) + "%";
+  const cut = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  function draw() {
+    const stage = $("stage");
+    stage.textContent = "";
+    for (const b of boxes || []) {
+      const d = document.createElement("div");
+      d.className = `box ${b.role}${whole(b) ? " whole" : ""}${sel === b.key ? " sel" : ""}${b.y < 0.03 ? " top" : ""}`;
+      Object.assign(d.style, { left: pct(b.x), top: pct(b.y), width: pct(b.w), height: pct(b.h) });
+      if (!whole(b)) {
+        const t = document.createElement("span");
+        t.textContent = b.name;
+        const grip = document.createElement("i");
+        d.append(t, grip);
+        d.addEventListener("pointerdown", (e) => start(e, b, "move"));
+        grip.addEventListener("pointerdown", (e) => start(e, b, "size"));
+      }
+      stage.append(d);
+    }
+    const chips = $("chips");
+    chips.textContent = "";
+    for (const b of boxes || []) {
+      const c = document.createElement("button");
+      c.textContent = (whole(b) ? "Whole client" : b.name || "?") + (b.auto || b.role === "hide" ? "" : " (off)");
+      c.className = sel === b.key ? "on" : "";
+      c.onclick = () => { sel = sel === b.key ? null : b.key; draw(); };
+      chips.append(c);
+    }
+    const b = (boxes || []).find((x) => x.key === sel);
+    $("edit").hidden = !b;
+    $("adds").hidden = !boxes;
+    if (!b) return;
+    if (document.activeElement !== $("name")) $("name").value = b.name;
+    $("forL").hidden = $("strictL").hidden = $("quietL").hidden = b.role !== "watch";
+    $("autoL").hidden = b.role === "hide";
+    $("detect").value = b.detect;
+    $("strict").value = b.strictness;
+    $("strictN").textContent = b.strictness;
+    $("auto").checked = b.auto;
+    $("quiet").checked = b.quiet;
+  }
+
+  async function save() {
+    clearTimeout(timer);
+    timer = null;
+    if (!unsaved || !name || !boxes) return true;
+    unsaved = false;
+    try { await invoke("clientboxes_save", { name, boxes }); say(""); return true; }
+    catch (e) { unsaved = true; say(String(e)); return false; }
+  }
+  function changed() { unsaved = true; clearTimeout(timer); timer = setTimeout(save, 300); draw(); }
+
+  const at = (e) => ({ x: cut(e.clientX / innerWidth, 0, 1), y: cut(e.clientY / innerHeight, 0, 1) });
+  function start(e, b, mode) {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    document.activeElement?.blur?.();
+    const p = at(e);
+    sel = b.key;
+    drag = { b, mode, p, from: { ...b } };
+    // On the stage: the boxes are redrawn while dragging.
+    $("stage").setPointerCapture(e.pointerId);
+    draw();
+  }
+  $("stage").addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !boxes) return;
+    document.activeElement?.blur?.();
+    const p = at(e);
+    drag = { b: null, mode: "new", p };
+    $("stage").setPointerCapture(e.pointerId);
+  });
+  $("stage").addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const p = at(e), { from, mode } = drag;
+    if (mode === "new") {
+      const w = Math.abs(p.x - drag.p.x), h = Math.abs(p.y - drag.p.y);
+      if (!drag.b) {
+        // A click that barely moves draws nothing.
+        if (w < MIN || h < MIN || boxes.length >= 20) return;
+        const [label, detect] = DEFAULTS[role];
+        const n = boxes.filter((b) => b.role === role).length + 1;
+        drag.b = { key: Math.random().toString(36).slice(2, 10), role, name: `${label} ${n}`, detect, strictness: 10, auto: true, quiet: false, x: 0, y: 0, w, h };
+        boxes.push(drag.b);
+        sel = drag.b.key;
+      }
+      Object.assign(drag.b, { x: Math.min(p.x, drag.p.x), y: Math.min(p.y, drag.p.y), w: Math.max(MIN, w), h: Math.max(MIN, h) });
+    } else if (mode === "move") {
+      drag.b.x = cut(from.x + p.x - drag.p.x, 0, 1 - from.w);
+      drag.b.y = cut(from.y + p.y - drag.p.y, 0, 1 - from.h);
+    } else {
+      drag.b.w = cut(from.w + p.x - drag.p.x, MIN, 1 - from.x);
+      drag.b.h = cut(from.h + p.y - drag.p.y, MIN, 1 - from.y);
+    }
+    drag.moved = true;
+    draw();
+  });
+  const drop = () => {
+    if (!drag) return;
+    const { mode, moved } = drag;
+    drag = null;
+    if (moved) changed();
+    else if (mode === "new") { sel = null; draw(); }
+  };
+  $("stage").addEventListener("pointerup", drop);
+  $("stage").addEventListener("pointercancel", drop);
+
+  const edit = (f) => { const b = (boxes || []).find((x) => x.key === sel); if (b) { f(b); changed(); } };
+  $("name").oninput = () => edit((b) => { b.name = $("name").value; });
+  $("detect").onchange = () => edit((b) => { b.detect = $("detect").value; });
+  $("strict").oninput = () => edit((b) => { b.strictness = Number($("strict").value); });
+  $("auto").onchange = () => edit((b) => { b.auto = $("auto").checked; });
+  $("quiet").onchange = () => edit((b) => { b.quiet = $("quiet").checked; });
+  $("del").onclick = () => { if (!sel) return; boxes = boxes.filter((b) => b.key !== sel); sel = null; changed(); };
+  for (const b of $("adds").querySelectorAll("button")) b.onclick = () => {
+    role = b.dataset.role;
+    for (const o of $("adds").querySelectorAll("button")) o.classList.toggle("on", o === b);
+  };
+  const done = async () => { if (await save()) invoke("clientboxes_close"); };
+  $("done").onclick = () => ($("said").textContent && !timer ? invoke("clientboxes_close") : done());
+  addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); done(); }
+    if (e.key === "Delete" && e.target.tagName !== "INPUT") $("del").onclick();
+  });
+  addEventListener("contextmenu", (e) => e.preventDefault());
+
+  let waited = 0;
+  async function look() {
+    const s = await invoke("clientboxes_state").catch(() => null);
+    if (!s) return;
+    if (name !== s.name) { name = s.name; $("who").textContent = name; }
+    if (!boxes && Array.isArray(s.boxes)) {
+      boxes = s.boxes;
+      $("hint").textContent = "Drag a box onto what it watches. Changes are kept as you go.";
+      draw();
+    } else if (!boxes && ++waited === 30) $("hint").textContent = "Still waiting for the mapper. Is your map open in the app?";
+  }
+  look();
+  setInterval(look, 500);
+</script>
+</body>
+</html>

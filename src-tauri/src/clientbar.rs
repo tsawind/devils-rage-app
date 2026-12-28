@@ -179,8 +179,13 @@ pub fn label_for(name: &str) -> String {
     format!("{PREFIX}{}", crate::shared::window_slug(name))
 }
 
-fn handle_of(name: &str) -> Option<isize> {
+pub(crate) fn handle_of(name: &str) -> Option<isize> {
     crate::clipboard::open_clients().into_iter().find(|(n, _)| n == name).map(|(_, h)| h)
+}
+
+/// The game's picture on screen (None when the client is minimised).
+pub(crate) fn picture_on_screen(handle: isize) -> Option<Spot> {
+    win::client_on_screen(handle)
 }
 
 /// A window with no title bar covering its whole screen.
@@ -1614,29 +1619,16 @@ pub fn clientbar_camera(app: AppHandle, name: String, on: bool) -> Result<String
         return Err(format!("{name} is incognito (not on your SeAT accounts or mapper login), so it isn't shared with the mapper's cameras."));
     }
     let detail = serde_json::json!({ "client": name, "on": on });
-    if !crate::camera_share(&app)? {
-        // 30 Nov: Share a camera now starts in the background; tell it once it has loaded.
-        let app = app.clone();
-        std::thread::spawn(move || {
-            for wait in [8, 8] {
-                std::thread::sleep(std::time::Duration::from_secs(wait));
-                let detail = detail.clone();
-                crate::mainthread::run(move |app| {
-                    if let Some(view) = app.get_webview("cameras") {
-                        let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:camera', {{ detail: {detail} }}));"));
-                    }
-                });
-            }
-            let _ = app;
-        });
-        return Ok(format!("Starting Share a camera in the background; {name}'s camera follows in a few seconds."));
+    // 28 Dec: still loading, it gets this as soon as it's up.
+    let up = crate::camera_share(&app)?;
+    crate::camera_ask(&app, detail);
+    if !up {
+        return Ok(format!("Starting the cameras; {name}'s follows in a few seconds."));
     }
-    let view = app.get_webview("cameras").ok_or("Share a camera closed")?;
-    view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:camera', {{ detail: {detail} }}));")).map_err(|e| e.to_string())?;
     Ok(if on {
-        format!("Asked Share a camera to turn on {name}'s cameras. If nothing starts, share {name}'s EVE window there once.")
+        format!("Turning on {name}'s cameras.")
     } else {
-        format!("Asked Share a camera to turn off {name}'s cameras.")
+        format!("Turning off {name}'s cameras.")
     })
 }
 
@@ -1669,6 +1661,15 @@ pub fn clientbar_share_show(app: AppHandle) -> Result<String, String> {
         return ask_app(serde_json::json!({ "do": "share-show" }), "cameras");
     }
     crate::show_camera_share(&app)
+}
+
+/// 28 Dec: this client's camera boxes, drawn on the client itself (clientboxes.rs).
+#[tauri::command]
+pub fn clientbar_boxes(app: AppHandle, name: String) -> Result<String, String> {
+    if crate::clienttools::on() {
+        return ask_app(serde_json::json!({ "do": "boxes", "name": name }), "cameras");
+    }
+    crate::clientboxes::open(&app, &name)
 }
 
 /// 30 Nov: the bar's 👁 Watch: what should this client watch (a hole, a structure, the system, a

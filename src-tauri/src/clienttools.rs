@@ -349,6 +349,14 @@ pub fn app_message(_app: &AppHandle, message: serde_json::Value) {
                 }
             });
         }
+        "boxes" => {
+            let name = text("name");
+            crate::mainthread::run(move |app| {
+                if let Err(err) = crate::clientbar::clientbar_boxes(app.clone(), name) {
+                    log::warn!("boxes from Peepshow: {err}");
+                }
+            });
+        }
         "watch" => {
             let name = text("name");
             let at = |k: &str| message.get(k).and_then(serde_json::Value::as_i64).map(|v| v as i32);
