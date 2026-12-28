@@ -1064,7 +1064,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             // powers), and gives it a stand-in for Chrome's picture-in-picture so
             // its scanner pop-out opens as a pinned app window (see pip.js).
             let marker = format!(
-                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 4, clientAudio: true, capture: true }});\n{}\n{}\n{}",
+                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 5, clientAudio: true, capture: true }});\n{}\n{}\n{}",
                 channel.as_str(),
                 SHORTCUTS,
                 RECONNECT,
@@ -1360,7 +1360,12 @@ fn new_window_handler(
                 // vanish with the menu it sits in).
                 "/cameras" if from_mapper(&app, &me) => {
                     match url.query_pairs().find(|(k, _)| k == "url").and_then(|(_, v)| Url::parse(&v).ok()) {
-                        Some(target) if camera_window(&target).is_some() => open_camera_window(&app, &marker, target),
+                        // 28 Dec: background=1: Share a camera runs without its window (the map's
+                        // 📹 picks the client and what it watches itself).
+                        Some(target) if camera_window(&target).is_some() => {
+                            let background = url.query_pairs().any(|(k, v)| k == "background" && v == "1");
+                            open_camera_window_at(&app, &marker, target, background);
+                        }
                         _ => log::warn!("ignored /cameras without a camera page ({me})"),
                     }
                 }
@@ -1813,7 +1818,7 @@ fn mapper_map(app: &AppHandle) -> Result<Url, String> {
     }
 }
 
-/// 30 Nov: a small window opened by a bar near a screen's right edge is pulled back onto it.
+/// 30 Nov: a window opened across a screen's edge is pulled back onto the screen most of it is on.
 fn keep_on_screen(window: &tauri::WebviewWindow) {
     let (Ok(Some(monitor)), Ok(at), Ok(size)) = (window.current_monitor(), window.outer_position(), window.outer_size()) else { return };
     let (left, top) = (monitor.position().x, monitor.position().y);
@@ -1919,6 +1924,8 @@ pub(crate) fn open_camera_window_at(app: &AppHandle, marker: &str, url: Url, bac
         match builder.build() {
             Ok(window) => {
                 if !background {
+                    // 28 Dec (Tsa: it overflowed onto the next screen): Windows picks the spot.
+                    keep_on_screen(&window);
                     let _ = window.set_focus();
                 }
             }
