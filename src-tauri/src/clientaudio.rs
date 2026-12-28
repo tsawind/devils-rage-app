@@ -264,6 +264,12 @@ mod listen {
     pub fn learn(_character: &str) {}
 }
 
+/// Milliseconds since the last mouse or key input anywhere on this PC (nativewatch.rs too).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn idle_ms() -> u64 {
+    activity::idle_ms()
+}
+
 /// Which client you're playing right now (in front, touched in the last moments).
 mod activity {
     use std::collections::HashSet;
@@ -275,7 +281,7 @@ mod activity {
 
     /// Milliseconds since the last mouse or key input anywhere on this PC.
     #[cfg(windows)]
-    fn idle_ms() -> u64 {
+    pub fn idle_ms() -> u64 {
         use windows_sys::Win32::System::SystemInformation::GetTickCount;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
         let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
@@ -289,7 +295,7 @@ mod activity {
     }
 
     #[cfg(not(windows))]
-    fn idle_ms() -> u64 {
+    pub fn idle_ms() -> u64 {
         u64::MAX
     }
 

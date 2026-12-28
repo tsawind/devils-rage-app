@@ -44,6 +44,11 @@ jobs:
       - name: Tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
+      # 28 Dec: captures a real window and writes a real clip (says so when the machine can't).
+      - name: Watching on Windows (capture and clip)
+        if: matrix.platform == 'windows-latest'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib planetscan::wgc -- --nocapture --test-threads=1
+
       # 22 Nov: Devil's Peepshow, built on the app's library, in the app's target folder.
       - name: Compile Devil's Peepshow
         run: cargo check --manifest-path peepshow/Cargo.toml
