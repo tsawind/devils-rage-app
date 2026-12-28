@@ -1813,7 +1813,7 @@ fn mapper_map(app: &AppHandle) -> Result<Url, String> {
     }
 }
 
-/// 30 Nov: a small window opened by a bar near a screen's right edge is pulled back onto it.
+/// 30 Nov: a window opened across a screen's edge is pulled back onto the screen most of it is on.
 fn keep_on_screen(window: &tauri::WebviewWindow) {
     let (Ok(Some(monitor)), Ok(at), Ok(size)) = (window.current_monitor(), window.outer_position(), window.outer_size()) else { return };
     let (left, top) = (monitor.position().x, monitor.position().y);
@@ -1919,6 +1919,8 @@ pub(crate) fn open_camera_window_at(app: &AppHandle, marker: &str, url: Url, bac
         match builder.build() {
             Ok(window) => {
                 if !background {
+                    // 28 Dec (Tsa: it overflowed onto the next screen): Windows picks the spot.
+                    keep_on_screen(&window);
                     let _ = window.set_focus();
                 }
             }
