@@ -57,7 +57,7 @@
   <div id="said"></div>
 </div>
 <script>
-  const invoke = window.__TAURI__.core.invoke;
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
   const $ = (id) => document.getElementById(id);
   const MIN = 0.01;
   let name = null, boxes = null, sel = null, role = "watch", drag = null, timer = null, unsaved = false;
