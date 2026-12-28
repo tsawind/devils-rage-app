@@ -398,6 +398,65 @@ mod tests {
         assert_eq!((at(50, 50), at(200, 150), at(350, 250)), ([0, 0, 255], [0, 255, 0], [255, 0, 0]));
     }
 
+    /// Several clients watched at once: each thread captures and writes its own clips, starting and
+    /// stopping them, while a window comes and goes.
+    #[test]
+    #[ignore = "needs a Windows desktop: check.yml runs it by itself"]
+    fn several_at_once() {
+        // SAFETY: a plain window of this test's own, closed at the end.
+        let hwnd = unsafe {
+            let class: Vec<u16> = "devils-many-test\0".encode_utf16().collect();
+            let mut wc: wm::WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(paint);
+            wc.lpszClassName = class.as_ptr();
+            wm::RegisterClassW(&wc);
+            wm::CreateWindowExW(wm::WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), wm::WS_POPUP | wm::WS_VISIBLE, 0, 0, W, H, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+        };
+        let handle = hwnd as isize;
+        let watchers: Vec<_> = (0..4)
+            .map(|n| {
+                std::thread::spawn(move || {
+                    let (mut pictures, mut clips) = (0u32, 0u32);
+                    for round in 0..3 {
+                        let Ok(mut capture) = Capture::start(handle) else { return (pictures, clips) };
+                        let file = std::env::temp_dir().join(format!("devils-many-{}-{n}-{round}.mp4", std::process::id()));
+                        let mut mp4 = crate::mfrec::Mp4::create(&file, 400, 300, 5, crate::mfrec::Codec::H264, false).ok();
+                        for _ in 0..20 {
+                            if let Ok(Some(look)) = capture.look(&[Rect { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }], Some(400)) {
+                                pictures += 1;
+                                if let (Some(m), Some((w, _, bgra))) = (mp4.as_mut(), look.small) {
+                                    m.picture(&bgra, w as u32).expect("a picture");
+                                }
+                            }
+                            std::thread::sleep(Duration::from_millis(40));
+                        }
+                        if let Some(m) = mp4.take() {
+                            clips += u32::from(m.finish().is_ok());
+                        }
+                        let _ = std::fs::remove_file(&file);
+                    }
+                    (pictures, clips)
+                })
+            })
+            .collect();
+        while watchers.iter().any(|w| !w.is_finished()) {
+            // SAFETY: this thread's own window and messages.
+            unsafe {
+                gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+                let mut msg: wm::MSG = std::mem::zeroed();
+                while wm::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, wm::PM_REMOVE) != 0 {
+                    wm::DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        // SAFETY: our own window.
+        unsafe { wm::DestroyWindow(hwnd) };
+        let done: Vec<(u32, u32)> = watchers.into_iter().map(|w| w.join().expect("a watcher crashed")).collect();
+        eprintln!("MANY TEST: (pictures, clips) per watcher {done:?}");
+        assert!(done.iter().all(|(pictures, _)| *pictures > 0));
+    }
+
     /// A clip as the watching writes it: H.264, 5 a second, and the file is a finished MP4.
     #[test]
     #[ignore = "needs Windows' encoder: check.yml runs it by itself"]
