@@ -1064,7 +1064,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             // powers), and gives it a stand-in for Chrome's picture-in-picture so
             // its scanner pop-out opens as a pinned app window (see pip.js).
             let marker = format!(
-                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 4, clientAudio: true, capture: true }});\n{}\n{}\n{}",
+                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 5, clientAudio: true, capture: true }});\n{}\n{}\n{}",
                 channel.as_str(),
                 SHORTCUTS,
                 RECONNECT,
@@ -1360,7 +1360,12 @@ fn new_window_handler(
                 // vanish with the menu it sits in).
                 "/cameras" if from_mapper(&app, &me) => {
                     match url.query_pairs().find(|(k, _)| k == "url").and_then(|(_, v)| Url::parse(&v).ok()) {
-                        Some(target) if camera_window(&target).is_some() => open_camera_window(&app, &marker, target),
+                        // 28 Dec: background=1: Share a camera runs without its window (the map's
+                        // 📹 picks the client and what it watches itself).
+                        Some(target) if camera_window(&target).is_some() => {
+                            let background = url.query_pairs().any(|(k, v)| k == "background" && v == "1");
+                            open_camera_window_at(&app, &marker, target, background);
+                        }
                         _ => log::warn!("ignored /cameras without a camera page ({me})"),
                     }
                 }

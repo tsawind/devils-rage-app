@@ -424,6 +424,18 @@ fn is_eve_program(handle: isize) -> bool {
     eve
 }
 
+/// 28 Dec: whether a window is an EVE client's (Windows' own desktop is a borderless window over
+/// every screen, so its shape alone made it look like a client in Fullscreen).
+pub fn is_eve_window(handle: isize) -> bool {
+    #[cfg(windows)]
+    return is_eve_program(handle);
+    #[cfg(not(windows))]
+    {
+        let _ = handle;
+        false
+    }
+}
+
 /// Whether a program path is EVE's client program.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn is_eve_program_path(path: &str) -> bool {

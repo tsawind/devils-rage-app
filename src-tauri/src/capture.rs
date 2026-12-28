@@ -83,6 +83,8 @@ pub fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         "/windows" => {
             let list: Vec<serde_json::Value> = crate::clipboard::open_eve_windows()
                 .into_iter()
+                // 28 Dec: an incognito client isn't offered to the mapper's pages at all.
+                .filter(|(name, _)| crate::incognito::is_public_name(name))
                 .map(|(name, handle)| serde_json::json!({ "name": name, "minimized": grab::minimized(handle) }))
                 .collect();
             reply(StatusCode::OK, "application/json", serde_json::to_vec(&list).unwrap_or_default(), &origin)

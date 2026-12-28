@@ -1111,7 +1111,8 @@ fn overlaps(a: crate::clientwindows::Spot, b: crate::clientwindows::Spot) -> boo
 /// (anything of ours on top drops a fullscreen game back to the desktop) and come back as soon
 /// as something else is in front.
 fn fullscreen_guard(app: &AppHandle, front: isize) {
-    let screen = (front != 0 && crate::clientbar::is_fullscreen(front)).then(|| crate::clientwindows::window_spot(front)).flatten();
+    // 28 Dec (Tsa: "all of the previews disappear when I click my windows desktop"): EVE only.
+    let screen = (front != 0 && crate::clipboard::is_eve_window(front) && crate::clientbar::is_fullscreen(front)).then(|| crate::clientwindows::window_spot(front)).flatten();
     let windows = all_open(app);
     let mut hidden = FULLSCREEN_HIDDEN.lock().unwrap();
     let (hide, show): (Vec<Pv>, Vec<Pv>) = match screen {
