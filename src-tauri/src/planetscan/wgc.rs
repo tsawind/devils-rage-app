@@ -310,8 +310,9 @@ mod tests {
     use windows_sys::Win32::Graphics::Gdi as gdi;
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
-    const W: i32 = 1600;
-    const H: i32 = 900;
+    // Inside a small screen (GitHub's is 1024×768): what's off it isn't drawn.
+    const W: i32 = 800;
+    const H: i32 = 600;
 
     /// Left half red, right half blue, a green square in the middle.
     unsafe extern "system" fn paint(hwnd: f::HWND, msg: u32, w: f::WPARAM, l: f::LPARAM) -> f::LRESULT {
@@ -369,7 +370,7 @@ mod tests {
             pump();
             // SAFETY: asks our own window to draw again.
             unsafe { gdi::InvalidateRect(hwnd, std::ptr::null(), 0) };
-            if let Some(look) = capture.look(&boxes, Some(1280)).expect("look") {
+            if let Some(look) = capture.look(&boxes, Some(640)).expect("look") {
                 seen = Some(look);
                 if since.elapsed() > Duration::from_secs(1) {
                     break;
@@ -390,11 +391,11 @@ mod tests {
         };
         eprintln!("LOOK TEST: {}x{} boxes {:?}", look.small.as_ref().map_or(0, |s| s.0), look.small.as_ref().map_or(0, |s| s.1), look.boxes.iter().map(|b| (b.0, b.1, middle(b))).collect::<Vec<_>>());
         assert_eq!(look.boxes.iter().map(middle).collect::<Vec<_>>(), vec![[0, 0, 255], [0, 255, 0], [255, 0, 0]]);
-        assert_eq!((look.boxes[0].0, look.boxes[0].1), (320, 180));
+        assert_eq!((look.boxes[0].0, look.boxes[0].1), (160, 120));
         let small = look.small.expect("the shrunk picture");
-        assert_eq!((small.0, small.1), (800, 450));
+        assert_eq!((small.0, small.1), (400, 300));
         let at = |x: usize, y: usize| { let p = (y * small.0 + x) * 4; [small.2[p], small.2[p + 1], small.2[p + 2]] };
-        assert_eq!((at(50, 50), at(400, 225), at(750, 400)), ([0, 0, 255], [0, 255, 0], [255, 0, 0]));
+        assert_eq!((at(50, 50), at(200, 150), at(350, 250)), ([0, 0, 255], [0, 255, 0], [255, 0, 0]));
     }
 
     /// A clip as the watching writes it: H.264, 5 a second, and the file is a finished MP4.

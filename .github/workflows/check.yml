@@ -49,8 +49,10 @@ jobs:
         if: matrix.platform == 'windows-latest'
         shell: bash
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --lib looks_at_a_real_window -- --ignored --nocapture --test-threads=1
-          cargo test --manifest-path src-tauri/Cargo.toml --lib writes_a_clip -- --ignored --nocapture --test-threads=1
+          set +e; bad=0
+          cargo test --manifest-path src-tauri/Cargo.toml --lib looks_at_a_real_window -- --ignored --nocapture --test-threads=1 || bad=1
+          cargo test --manifest-path src-tauri/Cargo.toml --lib writes_a_clip -- --ignored --nocapture --test-threads=1 || bad=1
+          exit $bad
 
       # 22 Nov: Devil's Peepshow, built on the app's library, in the app's target folder.
       - name: Compile Devil's Peepshow
