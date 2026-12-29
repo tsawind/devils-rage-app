@@ -30,6 +30,11 @@ const WARMUP: u32 = 24;
 const MIN_CHANGE: f64 = 6.0;
 const BASELINE_RATE: f64 = 0.03;
 const SPIKE_QUIET_MS: u64 = 4000;
+/// After a window opened or closed over the hole (it fades in and out).
+const WINDOW_MS: u64 = 1000;
+/// Something gone (a ship, a signature, a pilot) waits this long: when the client logged out in
+/// the meantime, it was only its lists going away.
+const GONE_WAIT: Duration = Duration::from_secs(3);
 const ROW_CONTRAST: i32 = 40;
 const ROW_BUSY_SHARE: f64 = 0.06;
 const MIN_ROW_HEIGHT: usize = 2;
@@ -83,6 +88,88 @@ impl SpikeWatch {
             self.variance = (1.0 - rate) * (self.variance + rate * delta * delta);
         }
         0
+    }
+}
+
+/// How much of a picture is one plain colour (neighbours alike): a window of EVE's, not space.
+fn flat_share(grey: &[u8], width: usize) -> f64 {
+    let (mut flat, mut all) = (0usize, 0usize);
+    for line in grey.chunks_exact(width.max(1)) {
+        all += line.len() - 1;
+        flat += line.windows(2).filter(|p| p[0].abs_diff(p[1]) <= 1).count();
+    }
+    if all == 0 { 0.0 } else { flat as f64 / all as f64 }
+}
+
+/// What was there before a window of EVE's came over the hole.
+struct Behind {
+    grey: Vec<u8>,
+    flat: f64,
+    /// Until it's sure (plain enough), how many looks it still has; after that, how many until
+    /// it's forgotten once the hole is back.
+    looks: u32,
+    sure: bool,
+}
+
+/// 29 Dec: a jump, not just a big change. From Tsa's recordings: a hole that activates flares up
+/// (everything brighter, nothing darker) and fades over two seconds; "Join Fleet?" opening over
+/// the hole makes the box dark and plain, and closing it makes it bright again. So only a
+/// brightening counts, and not the one that brings back what a window covered.
+/// The page has the same rules (detector.ts, JumpWatch).
+struct JumpWatch {
+    spike: SpikeWatch,
+    before: Option<Vec<u8>>,
+    behind: Option<Behind>,
+}
+
+impl JumpWatch {
+    fn new(spreads: f64) -> JumpWatch {
+        JumpWatch { spike: SpikeWatch::new(spreads), before: None, behind: None }
+    }
+
+    /// How strong the jump is (1–100), or 0 for none.
+    fn push(&mut self, grey: Vec<u8>, now: u64) -> u32 {
+        let Some(before) = self.before.replace(grey.clone()) else { return 0 };
+        let strength = self.spike.push(frame_change(&grey, &before), now);
+        let uncovering = self.look(&grey, &before);
+        if strength == 0 {
+            return 0;
+        }
+        if uncovering {
+            self.spike.quiet_until = now + WINDOW_MS;
+            return 0;
+        }
+        let rise: u64 = grey.iter().zip(&before).map(|(a, b)| a.saturating_sub(*b) as u64).sum();
+        let drop: u64 = grey.iter().zip(&before).map(|(a, b)| b.saturating_sub(*a) as u64).sum();
+        if rise >= 3 * drop {
+            return strength;
+        }
+        if self.behind.is_none() && drop >= 3 * rise {
+            let flat = flat_share(&before, LOOK_W);
+            self.behind = Some(Behind { grey: before, flat, looks: 8, sure: false });
+        }
+        self.spike.quiet_until = now + WINDOW_MS;
+        0
+    }
+
+    /// Follows a window over the hole; true while it's going away.
+    fn look(&mut self, grey: &[u8], before: &[u8]) -> bool {
+        let Some(behind) = self.behind.as_mut() else { return false };
+        let flat = flat_share(grey, LOOK_W);
+        if !behind.sure {
+            behind.sure = flat >= behind.flat + 0.2;
+            behind.looks = if behind.sure { 16 } else { behind.looks - 1 };
+            if behind.looks == 0 {
+                self.behind = None;
+            }
+            return false;
+        }
+        let uncovering = frame_change(grey, &behind.grey) < frame_change(before, &behind.grey) * 0.9;
+        behind.looks = if flat >= behind.flat + 0.1 { 16 } else { behind.looks - 1 };
+        if behind.looks == 0 {
+            self.behind = None;
+        }
+        uncovering
     }
 }
 
@@ -249,6 +336,12 @@ impl Detect {
     }
 }
 
+/// Whether a hit says something went away (`Detect::kind`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_gone(kind: &str) -> bool {
+    matches!(kind, "vanished" | "scan_gone" | "local_out")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trigger {
     pub key: String,
@@ -304,9 +397,8 @@ pub fn blacken(bgra: &mut [u8], w: usize, h: usize, masks: &[Rect]) {
 
 struct Eye {
     trigger: Trigger,
-    spike: SpikeWatch,
+    jump: JumpWatch,
     rows: RowWatch,
-    before: Option<Vec<u8>>,
     last_rows: Option<i32>,
     quiet_until: u64,
 }
@@ -314,17 +406,15 @@ struct Eye {
 impl Eye {
     fn new(trigger: Trigger) -> Eye {
         let s = trigger.strictness;
-        Eye { trigger, spike: SpikeWatch::new(spreads_for(s, false)), rows: RowWatch::new(steady_for(s, false)), before: None, last_rows: None, quiet_until: 0 }
+        Eye { trigger, jump: JumpWatch::new(spreads_for(s, false)), rows: RowWatch::new(steady_for(s, false)), last_rows: None, quiet_until: 0 }
     }
 
     /// Look at the box's new picture (None: nothing in the window changed): kind and strength of a hit.
     fn look(&mut self, picture: Option<(usize, usize, &[u8])>, playing: bool, now: u64) -> Option<(&'static str, u32)> {
         if self.trigger.detect == Detect::Flash {
             let (w, h, bgra) = picture?;
-            self.spike.spreads = spreads_for(self.trigger.strictness, playing);
-            let grey = shrink_grey(bgra, w, h, LOOK_W, LOOK_H);
-            let strength = self.before.as_ref().map_or(0, |before| self.spike.push(frame_change(&grey, before), now));
-            self.before = Some(grey);
+            self.jump.spike.spreads = spreads_for(self.trigger.strictness, playing);
+            let strength = self.jump.push(shrink_grey(bgra, w, h, LOOK_W, LOOK_H), now);
             return (strength > 0).then_some(("activation", strength));
         }
         // A list that stands still still counts as held.
@@ -587,6 +677,7 @@ mod run {
         let mut last_picture = Instant::now();
         let mut last_small: Option<(usize, usize, Vec<u8>)> = None;
         let mut clip_due = Instant::now();
+        let mut gone: Vec<(Instant, Value)> = Vec::new();
         while !stop.load(Ordering::SeqCst) {
             let tick = Instant::now();
             if asked.lock().unwrap().elapsed() > ASK_AGAIN {
@@ -648,7 +739,20 @@ mod run {
                 let picture = seen.as_ref().and_then(|s| s.boxes.get(i)).map(|(w, h, bgra)| (*w, *h, bgra.as_slice()));
                 if let Some((kind, strength)) = e.look(picture, playing, now) {
                     log::info!("watch: {name}: {kind} ({strength})");
-                    tell("watch-hit", serde_json::json!({ "client": name, "key": e.trigger.key, "kind": kind, "strength": strength, "playing": playing }));
+                    let hit = serde_json::json!({ "client": name, "key": e.trigger.key, "kind": kind, "strength": strength, "playing": playing });
+                    if is_gone(kind) {
+                        gone.push((Instant::now(), hit));
+                    } else {
+                        tell("watch-hit", hit);
+                    }
+                }
+            }
+            if gone.first().is_some_and(|(at, _)| at.elapsed() >= GONE_WAIT) {
+                let (_, hit) = gone.remove(0);
+                if handle_of(name) == Some(handle) {
+                    tell("watch-hit", hit);
+                } else {
+                    log::info!("watch: {name}: logged out: that wasn't something leaving");
                 }
             }
             if let Some((w, h, mut bgra)) = seen.and_then(|s| s.small) {
@@ -694,6 +798,58 @@ mod tests {
             }
         }
         grey
+    }
+
+    /// A hole: a bright middle fading outwards, uneven like the real ones; `light` as it breathes.
+    fn hole(light: f64) -> Vec<u8> {
+        (0..LOOK_W * LOOK_H)
+            .map(|i| {
+                let (x, y) = ((i % LOOK_W) as f64 - 32.0, ((i / LOOK_W) as f64 - 18.0) * 1.7);
+                let far = (x * x + y * y).sqrt();
+                (((200.0 - far * 5.0).max(12.0) + ((i * 7919) % 11) as f64) * light).min(255.0) as u8
+            })
+            .collect()
+    }
+
+    /// EVE's window over it, `there` of the way faded in.
+    fn covered(light: f64, there: f64) -> Vec<u8> {
+        hole(light).iter().map(|v| (*v as f64 * (1.0 - there) + 14.0 * there) as u8).collect()
+    }
+
+    /// Hits over a run of pictures, 8 a second, after a while of just the hole.
+    fn jumps(pictures: impl IntoIterator<Item = Vec<u8>>) -> Vec<usize> {
+        let mut watch = JumpWatch::new(14.0);
+        let breathing = (0..80).map(|i| hole(1.0 + (i as f64 / 5.0).sin() * 0.04));
+        breathing.chain(pictures).enumerate().filter(|(i, p)| watch.push(p.clone(), *i as u64 * 125) > 0).map(|(i, _)| i - 80).collect()
+    }
+
+    #[test]
+    fn a_hole_that_flares_up_is_a_jump() {
+        let flare = [1.9, 1.75, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.05, 1.0];
+        assert_eq!(jumps(flare.iter().map(|l| hole(*l))), vec![0]);
+    }
+
+    #[test]
+    fn a_window_over_the_hole_is_not_a_jump_coming_or_going() {
+        let still = |there: f64, n: usize| (0..n).map(move |_| covered(1.0, there));
+        // At once, and fading in and out.
+        assert_eq!(jumps(still(1.0, 60).chain(still(0.0, 30))), Vec::<usize>::new());
+        let fades = [0.3, 0.6, 0.9].map(|t| covered(1.0, t)).into_iter().chain(still(1.0, 60)).chain([0.7, 0.4, 0.1].map(|t| covered(1.0, t))).chain(still(0.0, 30));
+        assert_eq!(jumps(fades), Vec::<usize>::new());
+        // Answered within half a second.
+        assert_eq!(jumps(still(1.0, 4).chain(still(0.0, 30))), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_jump_after_the_window_closed_still_counts() {
+        let run = (0..40).map(|_| covered(1.0, 1.0)).chain((0..30).map(|_| hole(1.0))).chain([1.9, 1.6, 1.3, 1.0].map(hole));
+        assert_eq!(jumps(run), vec![70]);
+    }
+
+    #[test]
+    fn what_leaves_waits_to_see_whether_the_client_did() {
+        assert!(["vanished", "scan_gone", "local_out"].into_iter().all(is_gone));
+        assert!(!["appeared", "activation", "scan_new", "local_in"].into_iter().any(is_gone));
     }
 
     // The page's own tests (detector.spec.ts), so both see the same.
