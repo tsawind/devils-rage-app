@@ -41,13 +41,19 @@ const FLARE_ORANGE: f64 = 0.24;
 /// share of it. A flicker (29 Dec 8:57, too short to be on the recording) doesn't.
 const FLARE_HOLDS: u32 = 3;
 const FLARE_HELD: f64 = 0.35;
+/// And this many looks after it (over a second) the picture must still be there: logging out
+/// (29 Dec 11:23) hides every EVE window, which looks brighter, and then goes black.
+const FLARE_STAYS: u32 = 10;
+/// Darker than this on average is no hole: a black screen. What comes up out of it isn't a jump.
+const BLACK: f64 = 6.0;
+const BLACK_MS: u64 = 3000;
 /// How long after a jump the hole's size is looked at again.
 const SETTLED_MS: u64 = 15_000;
 /// Smaller than this share of what it was: it reduced (0.6 on 29 Dec, however big the box is).
 const SHRUNK: f64 = 0.78;
 /// One of your own characters changed system this shortly before the flare: that was them. EVE
-/// writes it 2 to 3 seconds before the flare is seen.
-const OWN_JUMP: Duration = Duration::from_secs(6);
+/// writes it 2 to 3 seconds before the flare is seen, which is told a second after.
+const OWN_JUMP: Duration = Duration::from_secs(8);
 /// After a window opened or closed over the hole (it fades in and out).
 const WINDOW_MS: u64 = 1000;
 /// Something gone (a ship, a signature, a pilot) waits this long: when the client logged out in
@@ -156,7 +162,7 @@ fn tint_of(bgra: &[u8], w: usize, h: usize) -> Tint {
 /// Archon's ripples don't hide the next jump. Other brightenings still count when they're far
 /// above the usual (the page, detector.ts, has only that part).
 struct JumpWatch {
-    /// What came up and has yet to hold: looks left, how light it was before and got, how strong.
+    /// What came up and has yet to hold: looks since, how light it was before and got, how strong.
     rising: Option<(u32, f64, f64, u32)>,
     spike: SpikeWatch,
     before: Option<Vec<u8>>,
@@ -189,22 +195,27 @@ impl JumpWatch {
             self.tints.pop_front();
         }
         self.tints.push_back((tint, light));
+        if light < BLACK {
+            self.quiet_until = now + BLACK_MS;
+            self.rising = None;
+            return 0;
+        }
         if let Some((looks, before, top, strength)) = self.rising.take() {
-            let top = top.max(light);
-            if looks > 1 {
-                self.rising = Some((looks - 1, before, top, strength));
+            let (looks, top) = (looks + 1, top.max(light));
+            if (looks == FLARE_HOLDS && light - before < (top - before) * FLARE_HELD) || light < before * 0.5 {
                 return 0;
             }
-            if light - before < (top - before) * FLARE_HELD {
+            if looks < FLARE_STAYS {
+                self.rising = Some((looks, before, top, strength));
                 return 0;
             }
-            self.quiet_until = now + FLARE_QUIET_MS;
+            self.quiet_until = now + FLARE_QUIET_MS.saturating_sub(FLARE_STAYS as u64 * 125);
             self.tints.clear();
             return strength;
         }
         let strength = changed.max(flared);
         if strength > 0 && now >= self.quiet_until {
-            self.rising = Some((FLARE_HOLDS, was, light, strength));
+            self.rising = Some((0, was, light, strength));
         }
         0
     }
@@ -973,7 +984,9 @@ mod run {
                 if let Some((kind, strength)) = e.look(picture, playing, now) {
                     log::info!("watch: {name}: {kind} ({strength})");
                     let hit = serde_json::json!({ "client": name, "key": e.trigger.key, "kind": kind, "strength": strength, "playing": playing });
-                    if is_gone(kind) {
+                    if handle_of(name) != Some(handle) {
+                        log::info!("watch: {name}: logged out: that wasn't {kind}");
+                    } else if is_gone(kind) {
                         gone.push((Instant::now(), hit));
                     } else {
                         tell("watch-hit", hit);
@@ -1059,9 +1072,11 @@ mod tests {
     #[test]
     fn a_hole_that_flares_up_is_a_jump() {
         let flare = [1.9, 1.75, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.05, 1.0];
-        assert_eq!(jumps(flare.iter().map(|l| hole(*l))), vec![3]);
+        assert_eq!(jumps(flare.iter().copied().chain([1.0; 8]).map(hole)), vec![10]);
         // A flicker: gone again at once.
-        assert_eq!(jumps([1.9, 1.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0].map(hole)), Vec::<usize>::new());
+        assert_eq!(jumps([1.9, 1.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0].map(hole)), Vec::<usize>::new());
+        // Logging out: brighter without EVE's windows, black, then the character screen.
+        assert_eq!(jumps([1.9; 6].into_iter().chain([0.0; 8]).chain([2.0; 20]).map(hole)), Vec::<usize>::new());
     }
 
     #[test]
@@ -1077,8 +1092,8 @@ mod tests {
 
     #[test]
     fn a_jump_after_the_window_closed_still_counts() {
-        let run = (0..40).map(|_| covered(1.0, 1.0)).chain((0..30).map(|_| hole(1.0))).chain([1.9, 1.75, 1.6, 1.5, 1.3, 1.1, 1.0].map(hole));
-        assert_eq!(jumps(run), vec![73]);
+        let run = (0..40).map(|_| covered(1.0, 1.0)).chain((0..30).map(|_| hole(1.0))).chain([1.9, 1.75, 1.6, 1.5, 1.3, 1.1, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0].map(hole));
+        assert_eq!(jumps(run), vec![80]);
     }
 
     /// Hits for a run of tints (red, warm) on a picture that hardly changes, 8 a second.
@@ -1092,8 +1107,8 @@ mod tests {
     fn an_orange_flare_is_a_jump_and_the_next_one_two_seconds_later_too() {
         // Up over half a second, then fading for two.
         let flare = || [6.0, 14.0, 22.0, 28.0].into_iter().chain((0..12).map(|i| 28.0 - i as f64 * 2.0)).map(|warm| (85.0 + warm * 1.8, 13.0 + warm));
-        assert_eq!(flares(flare()), vec![5]);
-        assert_eq!(flares(flare().chain(flare())), vec![5, 21]);
+        assert_eq!(flares(flare()), vec![12]);
+        assert_eq!(flares(flare().chain(flare())), vec![12, 28]);
         // A window closing: brighter by far more red than orange.
         assert_eq!(flares((0..30).map(|_| (180.0, 26.0))), Vec::<usize>::new());
         // Ripples: warmer, but slowly.
