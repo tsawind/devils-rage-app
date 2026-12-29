@@ -26,7 +26,11 @@
   td.name small { color: var(--muted); font-weight: 400; margin-left: 6px; }
   tr.acct td { padding-top: 12px; color: var(--muted); font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--line); }
   input[type=number] { width: 66px; background: #0d0d10; border: 1px solid var(--line); border-radius: 5px; color: var(--text); padding: 2px 5px; font: inherit; }
-  input[type=range] { width: 90px; vertical-align: middle; }
+  input[type=range] { width: 90px; vertical-align: middle; accent-color: var(--accent, var(--red-hi)); }
+  input[type=checkbox] { accent-color: var(--accent, var(--red-hi)); }
+  input[type=search] { width: 170px; background: #0d0d10; border: 1px solid var(--line); border-radius: 7px; color: var(--text); padding: 4px 9px; font: inherit; }
+  label.only { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  tr[hidden] { display: none; }
   .btn { border: 1px solid var(--line); border-radius: 7px; background: #121216; color: var(--text); padding: 3px 10px; }
   .btn:hover { border-color: var(--red-hi); }
   .status { color: var(--muted); font-size: 13px; min-height: 1.4em; margin-top: 8px; }
@@ -34,13 +38,16 @@
 </head>
 <body>
 <header>
-  <span class="logo">DR</span>
+  <span class="logo" id="logo">DR</span>
   <h1>Preview settings</h1>
   <span class="grow"></span>
+  <label class="only" title="Only the clients open now"><input type="checkbox" id="only"> Open now</label>
+  <input type="search" id="find" placeholder="Find a client…">
   <button class="btn" id="reload">↻ Read where they are now</button>
   <button class="back" id="home">← Home</button>
 </header>
 <main>
+  <p class="note" id="master" hidden></p>
   <p class="note">Every client's preview in one place, for previews too small to show their own settings.
      Position and size are in screen pixels (X, Y = the top-left corner). Changes apply straight away; ✓ Set moves an open preview to the X, Y, W, H you typed.</p>
   <table>
@@ -51,6 +58,7 @@
 </main>
 <script>
   const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  if (window.__PEEPSHOW__) { const l = document.getElementById("logo"); l.textContent = "DP"; l.style.borderColor = "#ff40aa"; l.style.color = "#ff40aa"; document.documentElement.style.setProperty("--accent", "#ff40aa"); }
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const say = (t) => { document.getElementById("status").textContent = t || ""; };
   function num(value, min) { const i = el("input"); i.type = "number"; i.step = "1"; if (min != null) i.min = String(min); i.value = value == null ? "" : String(value); return i; }
@@ -92,6 +100,8 @@
       }
       const c = item.c;
       const tr = el("tr", c.enabled ? "" : "off");
+      tr.dataset.find = c.name.toLowerCase();
+      tr.dataset.open = c.previewOpen || c.running ? "1" : "";
       const name = el("td", "name", c.name);
       name.append(el("small", null, (item.note ? item.note + " · " : "") + (c.previewOpen ? "preview open" : c.running ? "running" : "not running")));
       const shown = el("input"); shown.type = "checkbox"; shown.checked = !!c.enabled;
@@ -119,7 +129,28 @@
       body.append(tr);
     }
     if (!data.clients.length) say("No previews yet: open some from Home first.");
+    // 29 Dec: every preview's own opacity says 100% while they all look dim: say why.
+    const all = await invoke("preview_layout").catch(() => null);
+    const pct = Math.round((all?.opacity ?? 1) * 100);
+    document.getElementById("master").hidden = pct >= 100;
+    document.getElementById("master").textContent = `All previews together are at ${pct}% opacity (Home → More options → Opacity). The numbers here come on top of that.`;
+    filter();
   }
+  // Only the open ones, or a name; an account's line goes with its last client.
+  function filter() {
+    const text = document.getElementById("find").value.trim().toLowerCase(), only = document.getElementById("only").checked;
+    let head = null, any = false, shown = 0;
+    const close = () => { if (head) head.hidden = !any; };
+    for (const tr of document.getElementById("rows").children) {
+      if (tr.className === "acct") { close(); head = tr; any = false; continue; }
+      tr.hidden = (only && !tr.dataset.open) || (text && !tr.dataset.find.includes(text));
+      if (!tr.hidden) { any = true; shown++; }
+    }
+    close();
+    if (only || text) say(shown ? "" : only ? "No open client matches." : "No client matches.");
+  }
+  document.getElementById("find").addEventListener("input", filter);
+  document.getElementById("only").addEventListener("change", filter);
   document.getElementById("reload").addEventListener("click", () => { load(); say("Read where every open preview is now."); });
   document.getElementById("home").addEventListener("click", () => { location.href = window.__PEEPSHOW__ ? "peepshow.html" : "index.html#peep"; });
   load();

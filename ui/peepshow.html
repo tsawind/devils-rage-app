@@ -138,6 +138,7 @@
   <div class="quick">
     <button id="qOpen" title="A live preview for each EVE client: click one to bring it to the front">Open previews</button>
     <button id="pClose" title="Close every preview (they open again with the next client, or Open previews)">Close previews</button>
+    <button id="qPreviewSettings" title="Every preview's settings in one place: shown, click-through, opacity, and its exact spot and size">Preview settings</button>
     <button id="qLaunch" title="Start this launch group in the EVE launcher (it must be open and signed in): Peepshow picks the group in the launcher's &quot;Pick a launch group&quot; box and presses its LAUNCH button. Right-click to choose another group.">Launch DailyLogin</button>
     <button id="qCloseAll" title="Close every EVE client, as the taskbar's &quot;Close all windows&quot; would (EVE may ask each one to confirm)">Close all clients</button>
     <button id="qCloseSome" title="Close only the clients of one profile, for example DailyLogin, and keep the rest">Close a profile…</button>
@@ -199,7 +200,7 @@
       <h3>Previews</h3>
       <label title="Hide the preview of the client you're looking at; the rest stay"><input type="checkbox" id="pHide"> Hide the one in front</label>
       <label title="Previews drawn by the graphics card with Windows' own live thumbnails (smooth, almost no CPU). Untick to go back to pictures made by Peepshow."><input type="checkbox" id="pGpu"> Drawn by the graphics card</label>
-      <label title="The name, marks, stack squares and frame on each preview drawn by Peepshow itself, not a web page each (lighter: they keep working when the memory is full during a big launch). Untick to go back to the web previews."><input type="checkbox" id="pNative"> Name and frame drawn by Peepshow (no web pages)</label>
+      <label title="The name, marks, stack squares and frame on each preview drawn by Peepshow itself, not a web page each (lighter: they keep working when the memory is full during a big launch). Untick to go back to the web previews."><input type="checkbox" id="pNative"> Light names and frames</label>
       <label title="A square on every preview: ticked = that client is in the pedal / hotkey cycle. Click the square to take it in or out."><input type="checkbox" id="pGroup"> Hotkey group squares</label>
       <label title="See-through-ness of every preview at once (each client's own opacity still applies)">Opacity <input type="range" id="pOpacity" min="10" max="100" step="5" value="100"> <span id="pOpacityVal">100%</span></label>
       <div class="line" title="Width × height in pixels for every preview">Size <input type="number" id="pW" min="80" max="4000" step="10"> × <input type="number" id="pH" min="45" max="4000" step="10">
@@ -311,7 +312,7 @@
   invoke("preview_layout").then(l => { pHide.checked = !!(l && l.hide_active); pGpu.checked = !(l && l.gpu === false); pNative.checked = !(l && l.native === false); }).catch(() => {});
   pNative.addEventListener("change", () => invoke("set_previews_native", { on: pNative.checked }).catch(() => {}));
   pGpu.addEventListener("change", () => invoke("set_previews_gpu", { on: pGpu.checked }).catch(() => {}));
-  document.getElementById("pSettings").addEventListener("click", () => { location.href = "previews.html"; });
+  for (const id of ["pSettings", "qPreviewSettings"]) document.getElementById(id).addEventListener("click", () => { location.href = "previews.html"; });
   const pLogins = document.getElementById("pLogins");
   invoke("preview_layout").then(l => { pLogins.checked = !!(l && l.login_previews); }).catch(() => {});
   pLogins.addEventListener("change", () => invoke("set_previews_logins", { on: pLogins.checked }).catch(() => {}));
@@ -369,6 +370,7 @@
       list.append(b, document.createTextNode(" "));
     };
     if (st.every) {
+      if (!(st.off || []).length) list.textContent = "Every client has one. Take it off one client in that client's ⚙.";
       (st.off || []).forEach(name => chip(`${name} (off) ↺`, `Give ${name} its bar back`, () => invoke("clientbar_set", { name, on: true }).catch(() => {})));
     } else {
       if (!st.clients.length) { const s2 = document.createElement("span"); s2.className = "soon"; s2.style.margin = "0"; s2.textContent = "none yet"; list.append(s2); }
