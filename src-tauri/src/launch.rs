@@ -7,7 +7,7 @@
 //! open now plus whatever a group already names, so you build groups from who you actually run.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Command;
 use tauri::{AppHandle, Manager};
@@ -1791,7 +1791,12 @@ pub fn stack_groups(app: &AppHandle) -> Vec<Group> {
 fn stack_groups_from(app: &AppHandle, groups: &[Group]) -> Vec<Group> {
     let defs = load_stacks_with(app, groups);
     let placed = placed_now(app, &defs, groups);
-    defs.iter().enumerate().map(|(i, d)| stack_as_group(d, i, groups, &placed)).collect()
+    let open = open_names();
+    defs.iter().enumerate().map(|(i, d)| stack_as_group(d, i, groups, &placed, &open)).collect()
+}
+
+fn open_names() -> HashSet<String> {
+    crate::clipboard::open_clients().into_iter().map(|(name, _)| name).collect()
 }
 
 /// Which stack each character is in now: its launch groups' pick, then the squares clicked.
@@ -1908,7 +1913,7 @@ pub struct StackDef {
     /// Taken out of this stack altogether.
     #[serde(default)]
     pub hidden: Vec<String>,
-    /// Cycle order; anyone not listed follows in launch order.
+    /// Who leads the cycle, of those in `joined`; the rest follow in launch order.
     #[serde(default)]
     pub order: Vec<String>,
     /// 7 Dec (Tsa: remove squares from the previews): no square for this stack on the previews.
@@ -2006,16 +2011,24 @@ fn stack_from_group(g: &Group) -> StackDef {
 }
 
 /// A stack as the cycling code's `Group`: its own members, then its launch groups' members.
-fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap<String, String>) -> Group {
+///
+/// 29 Dec (Tsa: "my pedal order is off somehow"): the order is that of the launch group that's
+/// running (the most of its clients open, else the smaller one), then the stack's other groups.
+/// Only who was put in from their preview's square leads; ticking a square used to freeze the
+/// whole list as it stood, so what older versions saved in `order` counts for those alone.
+fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap<String, String>, open: &HashSet<String>) -> Group {
     // 7 Dec (Tsa: "get rid of all the characters in the Stacks"): a stack's characters come from
     // its launch groups only: the ones placed in it (place_in_stacks).
     let mut members: Vec<String> = Vec::new();
-    for gid in &d.groups {
-        if let Some(g) = groups.iter().find(|g| g.id == *gid) {
-            for m in g.members.iter().filter(|m| placed.get(*m).is_some_and(|p| *p == d.id)) {
-                if !members.contains(m) {
-                    members.push(m.clone());
-                }
+    let mut mine: Vec<&Group> = d.groups.iter().filter_map(|gid| groups.iter().find(|g| g.id == *gid)).collect();
+    mine.sort_by_key(|g| (std::cmp::Reverse(g.members.iter().filter(|m| open.contains(*m)).count()), g.members.len()));
+    if open.is_empty() {
+        mine.sort_by_key(|g| d.groups.iter().position(|id| *id == g.id));
+    }
+    for g in mine {
+        for m in g.members.iter().filter(|m| placed.get(*m).is_some_and(|p| *p == d.id)) {
+            if !members.contains(m) {
+                members.push(m.clone());
             }
         }
     }
@@ -2025,9 +2038,8 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
             members.push(m.to_string());
         }
     }
-    if !d.order.is_empty() {
-        members.sort_by_key(|m| d.order.iter().position(|o| o == m).unwrap_or(usize::MAX));
-    }
+    let leads: Vec<&String> = d.order.iter().filter(|o| d.joined.iter().any(|j| joined_as(j, o))).collect();
+    members.sort_by_key(|m| leads.iter().position(|o| *o == m).unwrap_or(usize::MAX));
     Group {
         id: d.id.clone(),
         name: d.name.clone(),
@@ -2168,10 +2180,11 @@ pub fn stacks_get(app: AppHandle) -> Vec<serde_json::Value> {
     let groups = all_groups(&app);
     let defs = load_stacks_with(&app, &groups);
     let placed = placed_now(&app, &defs, &groups);
+    let open = open_names();
     defs.iter()
         .enumerate()
         .map(|(i, d)| {
-            let g = stack_as_group(d, i, &groups, &placed);
+            let g = stack_as_group(d, i, &groups, &placed, &open);
             let mut v = serde_json::to_value(d).unwrap_or_default();
             v["color"] = serde_json::json!(g.color);
             v["now"] = serde_json::json!(g.members);
@@ -2359,10 +2372,12 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
         if !natural {
             d.joined.push(format!("{name}|{}", running_profile(name)));
         }
-        d.order.retain(|o| o != name);
-        let mut order = vec![name.to_string()];
-        order.extend(group.members.iter().filter(|m| *m != name).cloned());
-        d.order = order;
+        // Its own launch group's characters keep their place in the group's order.
+        let joined = d.joined.clone();
+        d.order.retain(|o| o != name && joined.iter().any(|j| joined_as(j, o)));
+        if d.joined.iter().any(|j| joined_as(j, name)) {
+            d.order.insert(0, name.to_string());
+        }
     } else if d.joined.iter().any(|j| joined_as(j, name)) {
         // Joined from its preview: unticking takes it out again (its window goes home).
         d.joined.retain(|j| !joined_as(j, name));
@@ -2892,14 +2907,27 @@ mod tests {
         ];
         let d = super::StackDef { id: "stack-x".into(), name: "Green".into(), groups: vec!["seat-2".into()], members: vec!["Tsawind".into(), "Alt A".into()], skipped: vec!["Alt A".into()], forward_hotkey: Some("F13".into()), ..Default::default() };
         let placed = super::place_in_stacks(std::slice::from_ref(&d), &groups, &[]);
-        let g = super::stack_as_group(&d, 1, &groups, &placed);
+        let g = super::stack_as_group(&d, 1, &groups, &placed, &Default::default());
         // Characters added straight to a stack no longer count (7 Dec): only its groups' members.
         assert_eq!(g.members, vec!["Darkness Holder", "Alt A"]);
         assert_eq!(g.skipped, vec!["Alt A"]);
         assert_eq!(g.forward_hotkey.as_deref(), Some("F13"));
         assert!(g.color.is_some());
-        let ordered = super::StackDef { order: vec!["Darkness Holder".into()], ..d };
-        assert_eq!(super::stack_as_group(&ordered, 0, &groups, &placed).members[0], "Darkness Holder");
+    }
+
+    #[test]
+    fn the_pedal_follows_the_launch_group_that_is_running() {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        let group = |id: &str, members: &[&str]| Group { id: id.into(), name: id.into(), members: list(members), ..Default::default() };
+        let groups = vec![group("pi", &["Lloyd", "Delta", "Mai"]), group("omega", &["Darkness", "Delta", "Mai", "Lloyd"])];
+        // An older version saved the whole list when a square was ticked.
+        let d = super::StackDef { id: "dps".into(), groups: list(&["pi", "omega"]), order: list(&["Tsawind", "Mai", "Lloyd", "Delta"]), joined: vec!["Tsawind|1".into()], ..Default::default() };
+        let mut placed = super::place_in_stacks(std::slice::from_ref(&d), &groups, &[]);
+        placed.insert("Tsawind".into(), "dps".into());
+        let order = |open: &[&str]| super::stack_as_group(&d, 0, &groups, &placed, &list(open).into_iter().collect()).members;
+        assert_eq!(order(&["Darkness", "Delta", "Mai", "Lloyd"]), list(&["Tsawind", "Darkness", "Delta", "Mai", "Lloyd"]));
+        assert_eq!(order(&["Delta", "Mai", "Lloyd"]), list(&["Tsawind", "Lloyd", "Delta", "Mai", "Darkness"]));
+        assert_eq!(order(&[]), list(&["Tsawind", "Lloyd", "Delta", "Mai", "Darkness"]));
     }
 
     #[test]
@@ -2912,7 +2940,7 @@ mod tests {
             let mut placed = super::place_in_stacks(&defs, &groups, &[]);
             let running = [("Marsella Scepter".to_string(), marsella.to_string()), ("MyThai".to_string(), "PI1".to_string())].into_iter().collect();
             super::place_joined(&mut placed, &defs, &running);
-            (super::stack_as_group(&defs[0], 0, &groups, &placed).members, super::stack_as_group(&defs[1], 1, &groups, &placed).members)
+            (super::stack_as_group(&defs[0], 0, &groups, &placed, &Default::default()).members, super::stack_as_group(&defs[1], 1, &groups, &placed, &Default::default()).members)
         };
         assert_eq!(members("PI1"), (vec!["Marsella Scepter".to_string()], vec!["MyThai".to_string()]));
         assert_eq!(members("27").0, Vec::<String>::new());
@@ -2945,7 +2973,7 @@ mod tests {
         // PI 1 higher: Tsawind goes to PI 1's only stack (DPS).
         let placed = super::place_in_stacks(&defs, &groups, &["PI 1".to_string(), "Main".to_string()]);
         assert_eq!(placed["Tsawind"], "stack-dps");
-        let g = super::stack_as_group(&defs[0], 0, &groups, &placed);
+        let g = super::stack_as_group(&defs[0], 0, &groups, &placed, &Default::default());
         assert!(g.members.is_empty());
         // Main's Stacks pills dragged DPS first: its characters default to DPS.
         let mut groups = groups;
