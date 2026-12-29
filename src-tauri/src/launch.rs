@@ -1791,12 +1791,25 @@ pub fn stack_groups(app: &AppHandle) -> Vec<Group> {
 fn stack_groups_from(app: &AppHandle, groups: &[Group]) -> Vec<Group> {
     let defs = load_stacks_with(app, groups);
     let placed = placed_now(app, &defs, groups);
-    let open = open_names();
-    defs.iter().enumerate().map(|(i, d)| stack_as_group(d, i, groups, &placed, &open)).collect()
+    let facts = pedal_facts(app);
+    defs.iter().enumerate().map(|(i, d)| stack_as_group(d, i, groups, &placed, &facts)).collect()
 }
 
-fn open_names() -> HashSet<String> {
-    crate::clipboard::open_clients().into_iter().map(|(name, _)| name).collect()
+/// What decides a stack's order: whose clients are open, and each character's account (its place
+/// in Your accounts' order).
+#[derive(Default)]
+struct PedalFacts {
+    open: HashSet<String>,
+    account: HashMap<String, usize>,
+}
+
+fn pedal_facts(app: &AppHandle) -> PedalFacts {
+    let mut accounts = load_seat(app).accounts;
+    accounts.sort_by_key(|a| nickname_key(&a.nickname));
+    PedalFacts {
+        open: crate::clipboard::open_clients().into_iter().map(|(name, _)| name).collect(),
+        account: accounts.iter().enumerate().flat_map(|(i, a)| a.characters.iter().map(move |c| (c.name.clone(), i))).collect(),
+    }
 }
 
 /// Which stack each character is in now: its launch groups' pick, then the squares clicked.
@@ -2010,32 +2023,40 @@ fn stack_from_group(g: &Group) -> StackDef {
     }
 }
 
+/// Adds a character to a stack's order: at the end, or (`by_account`) before the first one whose
+/// account comes after its own.
+fn slot_in(members: &mut Vec<String>, name: &str, by_account: bool, account: &HashMap<String, usize>) {
+    let at = account.get(name).filter(|_| by_account).and_then(|mine| members.iter().position(|m| account.get(m).is_some_and(|theirs| theirs > mine)));
+    members.insert(at.unwrap_or(members.len()), name.to_string());
+}
+
 /// A stack as the cycling code's `Group`: its own members, then its launch groups' members.
 ///
 /// 29 Dec (Tsa: "my pedal order is off somehow"): the order is that of the launch group that's
-/// running (the most of its clients open, else the smaller one), then the stack's other groups.
+/// running (the most of its clients open, else the smaller one); anyone from the stack's other
+/// groups is slotted in by account number.
 /// Only who was put in from their preview's square leads; ticking a square used to freeze the
 /// whole list as it stood, so what older versions saved in `order` counts for those alone.
-fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap<String, String>, open: &HashSet<String>) -> Group {
+fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap<String, String>, facts: &PedalFacts) -> Group {
     // 7 Dec (Tsa: "get rid of all the characters in the Stacks"): a stack's characters come from
     // its launch groups only: the ones placed in it (place_in_stacks).
     let mut members: Vec<String> = Vec::new();
     let mut mine: Vec<&Group> = d.groups.iter().filter_map(|gid| groups.iter().find(|g| g.id == *gid)).collect();
-    mine.sort_by_key(|g| (std::cmp::Reverse(g.members.iter().filter(|m| open.contains(*m)).count()), g.members.len()));
-    if open.is_empty() {
+    mine.sort_by_key(|g| (std::cmp::Reverse(g.members.iter().filter(|m| facts.open.contains(*m)).count()), g.members.len()));
+    if facts.open.is_empty() {
         mine.sort_by_key(|g| d.groups.iter().position(|id| *id == g.id));
     }
-    for g in mine {
+    for (i, g) in mine.into_iter().enumerate() {
         for m in g.members.iter().filter(|m| placed.get(*m).is_some_and(|p| *p == d.id)) {
             if !members.contains(m) {
-                members.push(m.clone());
+                slot_in(&mut members, m, i > 0, &facts.account);
             }
         }
     }
     // And who was put in from their preview's square.
     for (m, _) in d.joined.iter().filter_map(|j| j.split_once('|')) {
         if placed.get(m).is_some_and(|p| *p == d.id) && !members.iter().any(|x| x == m) {
-            members.push(m.to_string());
+            slot_in(&mut members, m, true, &facts.account);
         }
     }
     let leads: Vec<&String> = d.order.iter().filter(|o| d.joined.iter().any(|j| joined_as(j, o))).collect();
@@ -2180,11 +2201,11 @@ pub fn stacks_get(app: AppHandle) -> Vec<serde_json::Value> {
     let groups = all_groups(&app);
     let defs = load_stacks_with(&app, &groups);
     let placed = placed_now(&app, &defs, &groups);
-    let open = open_names();
+    let facts = pedal_facts(&app);
     defs.iter()
         .enumerate()
         .map(|(i, d)| {
-            let g = stack_as_group(d, i, &groups, &placed, &open);
+            let g = stack_as_group(d, i, &groups, &placed, &facts);
             let mut v = serde_json::to_value(d).unwrap_or_default();
             v["color"] = serde_json::json!(g.color);
             v["now"] = serde_json::json!(g.members);
@@ -2919,15 +2940,20 @@ mod tests {
     fn the_pedal_follows_the_launch_group_that_is_running() {
         let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<String>>();
         let group = |id: &str, members: &[&str]| Group { id: id.into(), name: id.into(), members: list(members), ..Default::default() };
-        let groups = vec![group("pi", &["Lloyd", "Delta", "Mai"]), group("omega", &["Darkness", "Delta", "Mai", "Lloyd"])];
+        let groups = vec![group("pi", &["Lloyd", "Delta", "Mai", "William"]), group("daisy2", &["Darkness", "Delta", "Mai", "Lloyd", "Nancy"])];
         // An older version saved the whole list when a square was ticked.
-        let d = super::StackDef { id: "dps".into(), groups: list(&["pi", "omega"]), order: list(&["Tsawind", "Mai", "Lloyd", "Delta"]), joined: vec!["Tsawind|1".into()], ..Default::default() };
+        let d = super::StackDef { id: "dps".into(), groups: list(&["pi", "daisy2"]), order: list(&["Tsawind", "Mai", "Lloyd", "Delta"]), joined: vec!["Tsawind|1".into()], ..Default::default() };
         let mut placed = super::place_in_stacks(std::slice::from_ref(&d), &groups, &[]);
         placed.insert("Tsawind".into(), "dps".into());
-        let order = |open: &[&str]| super::stack_as_group(&d, 0, &groups, &placed, &list(open).into_iter().collect()).members;
-        assert_eq!(order(&["Darkness", "Delta", "Mai", "Lloyd"]), list(&["Tsawind", "Darkness", "Delta", "Mai", "Lloyd"]));
-        assert_eq!(order(&["Delta", "Mai", "Lloyd"]), list(&["Tsawind", "Lloyd", "Delta", "Mai", "Darkness"]));
-        assert_eq!(order(&[]), list(&["Tsawind", "Lloyd", "Delta", "Mai", "Darkness"]));
+        // Accounts 01, 02, 04, 05, 09, 12, 14.
+        let account: std::collections::HashMap<String, usize> = list(&["Tsawind", "Darkness", "Delta", "William", "Mai", "Lloyd", "Nancy"]).into_iter().enumerate().map(|(i, n)| (n, i)).collect();
+        let order = |open: &[&str]| super::stack_as_group(&d, 0, &groups, &placed, &super::PedalFacts { open: list(open).into_iter().collect(), account: account.clone() }).members;
+        // Daisy2 running, with one pilot (05) only another group has.
+        assert_eq!(order(&["Darkness", "Delta", "Mai", "Lloyd", "Nancy", "William"]), list(&["Tsawind", "Darkness", "Delta", "William", "Mai", "Lloyd", "Nancy"]));
+        // Its own dragged order stays; the other group's pilot comes before the first later account.
+        assert_eq!(order(&["Delta", "Mai", "Lloyd", "William"]), list(&["Tsawind", "Darkness", "Lloyd", "Delta", "Mai", "William", "Nancy"]));
+        // Nothing open: the stack's first group first.
+        assert_eq!(order(&[]), list(&["Tsawind", "Darkness", "Lloyd", "Delta", "Mai", "William", "Nancy"]));
     }
 
     #[test]
