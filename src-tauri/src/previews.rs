@@ -1611,7 +1611,8 @@ static AUTO_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 fn sync_gpu(app: &AppHandle) {
     let clients = crate::clipboard::open_clients();
     let (master, clients_prefs) = with_layout(app, |layout| (layout.opacity, layout.clients.clone()));
-    let list: Vec<(String, isize, Option<isize>, f64)> = all_open(app)
+    let edit = edit_mode(app);
+    let list: Vec<crate::previewgpu::Wanted> = all_open(app)
         .into_iter()
         .filter_map(|pv| {
             let label = pv.label();
@@ -1626,7 +1627,8 @@ fn sync_gpu(app: &AppHandle) {
                 Pv::Native(n) => crate::nativepreview::look_of(n).map_or(1.0, |l| l.ghost),
                 Pv::Web(_) => 1.0,
             };
-            Some((label, overlay, client.map(|c| c.1), opacity * ghost))
+            let through = !edit && client.and_then(|(n, _)| clients_prefs.get(n)).is_some_and(|p| p.click_through);
+            Some(crate::previewgpu::Wanted { label, overlay, source: client.map(|c| c.1), opacity: opacity * ghost, through })
         })
         .collect();
     crate::previewgpu::sync(&list);

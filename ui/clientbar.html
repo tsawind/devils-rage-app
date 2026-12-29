@@ -191,6 +191,10 @@
   <div class="size"><span class="m" style="margin:0">Size</span><input type="number" id="mw" min="640" max="7680"> × <input type="number" id="mh" min="480" max="4320">
     <button class="small" id="sizeGo" title="Resize the picture now (top-left stays)">Apply</button></div>
   <div class="row"><button id="lockIt">🔓 Unlocked: can be moved</button></div>
+  <div class="row" id="pvRow"><span class="m" style="margin:0">Its preview</span>
+    <label title="A live preview of this client"><input type="checkbox" id="pvShown"> Shown</label>
+    <label title="Clicks go straight through the preview, right-clicks too: this is the way back"><input type="checkbox" id="pvThrough"> Click-through</label>
+    <button id="pvMore" title="The preview's own right-click menu: opacity, size, snap, line up">More…</button></div>
   <div class="row" id="gearMore"><button id="gCam">📹 Camera…</button><button id="gMin">— Minimise</button></div>
   <div class="say" id="gearSay"></div>
   <details id="dBar"><summary>Bar: buttons and side</summary>
@@ -523,9 +527,22 @@
       (groups.length ? ` · launch group${groups.length > 1 ? "s" : ""}: ${groups.join(", ")}` : "");
     applyState(await invoke("clientbar_state").catch(() => null));
     say("gearSay", "");
+    await fillPreview();
     hidePop();
     openMenu("gearMenu");
   }
+  // 29 Dec (Tsa: Luigi's preview set to click-through can't be right-clicked to undo it).
+  async function fillPreview() {
+    const p = await invoke("preview_mode", { name: NAME }).catch(() => null);
+    $("pvRow").hidden = !p;
+    if (!p) return;
+    $("pvShown").checked = !!p.enabled;
+    $("pvThrough").checked = !!p.clickThrough;
+  }
+  const setPreview = (what) => invoke("set_preview_client", { name: NAME, ...what }).catch(e => say("gearSay", String(e), "bad")).then(fillPreview);
+  $("pvShown").addEventListener("change", (e) => setPreview({ enabled: e.target.checked }));
+  $("pvThrough").addEventListener("change", (e) => setPreview({ clickThrough: e.target.checked }));
+  $("pvMore").addEventListener("click", () => { closeMenus(); invoke("preview_menu_open", { name: NAME }).catch(() => {}); });
   $("gear").addEventListener("click", openGear);
   document.querySelectorAll("#corners button").forEach(b => b.addEventListener("click", async () => {
     await invoke("clientbar_corner", { corner: b.dataset.c, name: NAME }).catch(() => {});

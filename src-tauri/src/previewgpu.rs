@@ -21,6 +21,20 @@ struct Host {
     shown: bool,
     opacity: u8,
     src_size: (i32, i32),
+    /// Clicks go through it (click-through previews).
+    through: bool,
+}
+
+/// What `sync` keeps one preview's picture to.
+pub struct Wanted {
+    pub label: String,
+    /// The preview window.
+    pub overlay: isize,
+    /// The client's window now.
+    pub source: Option<isize>,
+    /// 0–1.
+    pub opacity: f64,
+    pub through: bool,
 }
 
 /// Preview window label → its thumbnail.
@@ -56,7 +70,7 @@ pub fn attach(label: &str, overlay: isize, source: isize) {
         Some((host, thumb)) => {
             HOSTS.lock().unwrap().get_or_insert_with(HashMap::new).insert(
                 label.to_string(),
-                Host { host, thumb, source, rect: (0, 0, 0, 0), shown: false, opacity: 0, src_size: (0, 0) },
+                Host { host, thumb, source, rect: (0, 0, 0, 0), shown: false, opacity: 0, src_size: (0, 0), through: false },
             );
             if let Some(f) = FAILED.lock().unwrap().as_mut() {
                 f.remove(label);
@@ -81,20 +95,24 @@ pub fn detach(label: &str) {
 }
 
 /// Keep every thumbnail under its preview: same place and size, shown when it's shown, its
-/// opacity, and the client's window (a new one when the client's window changed). `previews`:
-/// (label, preview window handle, client window handle now, opacity 0–1). Labels not listed
-/// lose their thumbnail.
-pub fn sync(previews: &[(String, isize, Option<isize>, f64)]) {
+/// opacity, and the client's window (a new one when the client's window changed). Labels not
+/// listed lose their thumbnail.
+pub fn sync(previews: &[Wanted]) {
     let mut guard = HOSTS.lock().unwrap();
     let hosts = guard.get_or_insert_with(HashMap::new);
-    let stale: Vec<String> = hosts.keys().filter(|l| !previews.iter().any(|p| &p.0 == *l)).cloned().collect();
+    let stale: Vec<String> = hosts.keys().filter(|l| !previews.iter().any(|p| &p.label == *l)).cloned().collect();
     for label in stale {
         if let Some(h) = hosts.remove(&label) {
             imp::destroy(h.host, h.thumb);
         }
     }
-    for (label, overlay, source, opacity) in previews {
+    let mut turned = Vec::new();
+    for Wanted { label, overlay, source, opacity, through } in previews {
         let Some(h) = hosts.get_mut(label) else { continue };
+        if *through != h.through {
+            h.through = *through;
+            turned.push((h.host, h.through));
+        }
         if let Some(src) = source.filter(|s| *s != h.source) {
             if let Some(thumb) = imp::retarget(h.host, h.thumb, src) {
                 h.thumb = thumb;
@@ -120,6 +138,12 @@ pub fn sync(previews: &[(String, isize, Option<isize>, f64)]) {
         h.opacity = alpha;
         h.src_size = src_size;
     }
+    drop(guard);
+    // On the windows' own thread, and with HOSTS free: a style change waits for that thread, which
+    // may be waiting for HOSTS itself.
+    if !turned.is_empty() {
+        crate::mainthread::run(move |_| turned.into_iter().for_each(|(host, on)| imp::let_through(host, on)));
+    }
 }
 
 /// Where the picture goes inside a box of `boxed` for a source of `src`: as big as fits, centred
@@ -140,8 +164,7 @@ mod imp {
     use windows::Win32::Graphics::Dwm::{DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES};
     use windows_sys::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsWindowVisible, PostMessageW, RegisterClassW, SetWindowPos, ShowWindow, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
-        SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_CLOSE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, LWA_ALPHA, PostMessageW, RegisterClassW, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     const TNP_RECTDESTINATION: u32 = 0x1;
@@ -266,6 +289,21 @@ mod imp {
         unsafe { SetWindowPos(host as _, overlay as _, rect.0, rect.1, rect.2.max(1), rect.3.max(1), flags) };
     }
 
+    /// 29 Dec (Tsa: a finger over a click-through preview, and nothing under it could be clicked):
+    /// Windows only lets the mouse through a window that's both layered and transparent. The
+    /// preview window on top was, this one wasn't, so it took the clicks.
+    pub fn let_through(host: isize, on: bool) {
+        // SAFETY: our own window's styles; a layered window shows nothing until its alpha is set.
+        unsafe {
+            let ex = GetWindowLongPtrW(host as _, GWL_EXSTYLE) as u32;
+            let ex = if on { ex | WS_EX_LAYERED } else { ex & !WS_EX_LAYERED };
+            SetWindowLongPtrW(host as _, GWL_EXSTYLE, ex as isize);
+            if on {
+                SetLayeredWindowAttributes(host as _, 0, 255, LWA_ALPHA);
+            }
+        }
+    }
+
     pub fn show_thumb(thumb: isize, boxed: (i32, i32), src: (i32, i32), opacity: u8, shown: bool) {
         let (l, t, r, b) = super::contain(boxed, src);
         let props = DWM_THUMBNAIL_PROPERTIES {
@@ -296,6 +334,7 @@ mod imp {
     pub fn client_size(_source: isize) -> (i32, i32) {
         (0, 0)
     }
+    pub fn let_through(_host: isize, _on: bool) {}
     pub fn place(_host: isize, _overlay: isize, _rect: (i32, i32, i32, i32), _shown: bool) {}
     pub fn show_thumb(_thumb: isize, _boxed: (i32, i32), _src: (i32, i32), _opacity: u8, _shown: bool) {}
 }
@@ -312,5 +351,78 @@ mod tests {
         assert_eq!(contain((320, 240), (1024, 768)), (0, 0, 320, 240));
         // Unknown source size: the whole box.
         assert_eq!(contain((100, 50), (0, 0)), (0, 0, 100, 50));
+    }
+
+    /// On a real Windows desktop (check.yml): the picture's window lets the mouse through to a
+    /// window of another program's thread only when it's told to, and keeps its picture.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a Windows desktop"]
+    fn clicks_go_through_the_picture() {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, GetDC, GetPixel, ReleaseDC, UpdateWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        fn pump(ms: u64) {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < end {
+                // SAFETY: this thread's own messages.
+                unsafe {
+                    let mut m: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&m);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        // SAFETY (both): plain windows of our own.
+        fn window(class: &str, colour: u32, r: (i32, i32, i32, i32)) -> isize {
+            unsafe {
+                let name = wide(class);
+                let mut wc: WNDCLASSW = std::mem::zeroed();
+                wc.lpfnWndProc = Some(DefWindowProcW);
+                wc.hbrBackground = CreateSolidBrush(colour);
+                wc.lpszClassName = name.as_ptr();
+                RegisterClassW(&wc);
+                let h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, name.as_ptr(), std::ptr::null(), WS_POPUP | WS_VISIBLE, r.0, r.1, r.2, r.3, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                UpdateWindow(h);
+                h as isize
+            }
+        }
+        // The game under the preview, on a thread of its own.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tx.send(window("DrTestUnder", 0x00ff00, (100, 100, 300, 200))).unwrap();
+            pump(15_000);
+        });
+        let under = rx.recv().unwrap();
+        let source = window("DrTestSource", 0x0000ff, (500, 100, 320, 180));
+        let overlay = window("DrTestOver", 0, (150, 130, 160, 90));
+        pump(300);
+        let (host, thumb) = super::imp::create(overlay, source).expect("a thumbnail");
+        super::imp::place(host, overlay, (150, 130, 160, 90), true);
+        super::imp::show_thumb(thumb, (160, 90), (320, 180), 255, true);
+        unsafe { ShowWindow(overlay as _, SW_HIDE) };
+        let at = || {
+            pump(600);
+            unsafe {
+                let dc = GetDC(std::ptr::null_mut());
+                let colour = GetPixel(dc, 230, 175);
+                ReleaseDC(std::ptr::null_mut(), dc);
+                (WindowFromPoint(POINT { x: 230, y: 175 }) as isize, colour)
+            }
+        };
+        let name = |h: isize| if h == under { "under" } else if h == host { "picture" } else { "other" };
+        let before = at();
+        super::imp::let_through(host, true);
+        let on = at();
+        super::imp::let_through(host, false);
+        let off = at();
+        println!("mouse finds: before {}, click-through {}, off again {}; picture {:06x} {:06x} {:06x}", name(before.0), name(on.0), name(off.0), before.1, on.1, off.1);
+        assert_eq!((name(before.0), name(on.0), name(off.0)), ("picture", "under", "picture"));
+        assert_eq!((before.1, on.1, off.1), (0x0000ff, 0x0000ff, 0x0000ff), "the picture (red) stays");
     }
 }
