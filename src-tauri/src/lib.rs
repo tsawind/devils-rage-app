@@ -1417,9 +1417,11 @@ fn new_window_handler(
                     let (name, kind) = (get("name"), get("kind"));
                     if !name.is_empty() {
                         sessions::note_event(&name, &kind);
-                        if clienttools::peepshow_owns() {
+                        // 29 Dec: your own jump: in the log, but no replay to keep.
+                        let keep = kind != "own jump";
+                        if keep && clienttools::peepshow_owns() {
                             mailbox::send(mailbox::To::Peepshow, serde_json::json!({ "do": "replay-save", "name": name }));
-                        } else {
+                        } else if keep {
                             replay::save_after_event(name);
                         }
                     }
