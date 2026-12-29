@@ -230,6 +230,8 @@
   const pilots = () => data.pilots || [];
   // The system the page plans for (Daisy unless another is picked), and who it's viewed as.
   let view = { system: store.get("system", null), as: null };
+  // Viewed as nobody in particular: every member's characters at once.
+  const EVERYONE = -1;
   const HOME = () => !data || !data.home_name || data.home_name === "J145735" ? "Daisy" : data.home_name;
   // Divisions the plan counts: yours by default; tick any you can see (directors see them all).
   // 0 is your personal things (every character's own hangars).
@@ -237,7 +239,7 @@
   // Viewing as someone always starts from *their* own things and division; ticks there aren't kept.
   let asDivs = null;
   const ownDivision = () => data.my_division ?? ((data.people || []).find(p => p.main === (data.viewing_as || data.me)) || {}).division ?? null;
-  const divs = () => new Set((data.viewing_as ? (asDivs ?? [0, ownDivision()]) : (store.get(divKey(), null) ?? [0, ownDivision()])).filter(d => d === 0 || (data.divisions || []).includes(d)));
+  const divs = () => new Set((data.viewing_as ? (asDivs ?? (view.as === EVERYONE ? [0, ...(data.divisions || [])] : [0, ownDivision()])) : (store.get(divKey(), null) ?? [0, ownDivision()])).filter(d => d === 0 || (data.divisions || []).includes(d)));
   const personalOn = () => divs().has(0);
   const inDiv = (x) => !!x.division && divs().has(x.division);
   const divName = (d) => d === 0 ? "personal" : d === 1 ? "corp" : ((data.people || []).find(p => p.division === d) || {}).main || (d === data.my_division ? "yours" : "");
@@ -291,7 +293,7 @@
 
   // HD: ticked on Your accounts (SeAT's "HD" group), or in a launch group named HD on this PC.
   // Pedal order: the launch groups in order, each group's characters in order (first wins).
-  let order = new Map();
+  let order = new Map(), pcGroups = [];
   async function loadHd() {
     hd = new Map(); order = new Map();
     try {
@@ -307,6 +309,7 @@
       });
     } catch (e) {}
     try {
+      pcGroups = ((await invoke("launch_groups")) || []).map(g => ({ name: String(g.name), members: (g.members || []).filter(m => !(g.hidden || []).includes(m)) }));
       for (const g of await invoke("launch_groups")) if (HD_GROUP.test(g.name)) for (const m of g.members || []) if (!(g.hidden || []).includes(m)) hd.set(m, g.name);
     } catch (e) {}
   }
@@ -318,8 +321,8 @@
     // What's ticked above: your own things and the divisions picked.
     const counted = (data.items || []).filter(x => x.division ? inDiv(x) : personalOn() && x.mine !== false);
     const ds = [...divs()].filter(Boolean).sort((a, b) => a - b);
-    const countedName = [personalOn() ? "yours" : "", ds.length ? `division${ds.length === 1 ? "" : "s"} ${ds.join(", ")}` : ""].filter(Boolean).join(" + ") || "nothing ticked";
-    $("loaded").textContent = (data.offlineBecause ? "Saved copy (SeAT: " + data.offlineBecause + ") · " : "") + "from " + new Date(data.generated).toLocaleString();
+    const countedName = [personalOn() ? view.as === EVERYONE ? "everyone's" : "yours" : "", ds.length ? `division${ds.length === 1 ? "" : "s"} ${ds.join(", ")}` : ""].filter(Boolean).join(" + ") || "nothing ticked";
+    $("loaded").textContent = (data.missing && data.missing.length ? "Not up to date: " + data.missing.join(", ") + " · " : "") + (data.offlineBecause ? "Saved copy (SeAT: " + data.offlineBecause + ") · " : "") + "from " + new Date(data.generated).toLocaleString();
     const card = (b, t) => `<div class="card stat"><b>${b}</b><span>${t}</span></div>`;
     $("overview").innerHTML = card(pilots().length, `Characters · ${pilots().length - alphas} Omega · ${alphas} Alpha · ${new Set(pilots().map(p => p.account && p.account.id).filter(Boolean)).size} accounts`)
       + card(isk(sum(counted.filter(x => x.home))) + " ISK", `In ${HOME()}${HOME() === "Daisy" ? " (J145735)" : ""} (${countedName})${VIEW === "plans" ? ": what this page plans for" : ""}`)
@@ -330,13 +333,13 @@
     const val = (n) => (sys.find(x => x.name === n) || {}).value;
     let h = `<label${VIEW === "plans" ? "" : " hidden"}>Plan for <select id="sysPick">${names.map(n => `<option value="${esc(n)}"${n === data.home_name ? " selected" : ""}>${n === "J145735" ? "Daisy (J145735)" : esc(n)}${val(n) ? " · " + isk(val(n)) : ""}</option>`).join("")}</select></label>`;
     h += `<span class="pills">${VIEW === "plans" ? "Count" : "Show"}: ${[0, ...(data.divisions || [])].sort((a, b) => a - b).map(d => `<button type="button" class="pill${picked.has(d) ? " on" : ""}" data-div="${d}">${d === 0 ? "Personal" : `${d} ${esc(divName(d) || "")}`.trim()}</button>`).join("")}</span>`;
-    if (data.admin) h += `<label>View as <select id="asPick"><option value="">yourself</option>${(data.members || []).map(m => `<option value="${m.id}"${view.as === m.id ? " selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>`;
+    if (data.can_view ?? data.admin) h += `<label>View as <select id="asPick"><option value="">yourself</option><option value="${EVERYONE}"${view.as === EVERYONE ? " selected" : ""}>the whole corp</option>${(data.members || []).map(m => `<option value="${m.id}"${view.as === m.id ? " selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>`;
     if (data.viewing_as) h += `<span class="tag hi">viewing as ${esc(data.viewing_as)} · read only</span>`;
     $("scope").hidden = false; $("scope").innerHTML = h;
     $("sysPick").onchange = (e) => { view.system = e.target.value === "J145735" ? null : e.target.value; store.set("system", view.system); load(false); };
     $("scope").querySelectorAll("[data-div]").forEach(b => b.onclick = () => { const set = divs(), d = +b.dataset.div; set.has(d) ? set.delete(d) : set.add(d); data.viewing_as ? asDivs = [...set] : store.set(divKey(), [...set]); render(); });
     if ($("asPick")) $("asPick").onchange = (e) => {
-      view.as = e.target.value ? +e.target.value : null; asDivs = null;
+      view.as = e.target.value ? +e.target.value : null; asDivs = null; coll.pick = "";
       // A new person starts from their real mode; back to yourself ends the simulation.
       sim = undefined; if (!view.as) { $("simTick").checked = false; $("simTick").disabled = false; }
       $("modeMsg").textContent = "";
@@ -1107,7 +1110,11 @@
     ["far", "Not near an exit", null],
     ["sell", "💰 At a trade hub", null],
   ];
-  let coll = { by: store.get("collBy", "where"), sort: store.get("collSort", "distance"), flip: store.get("collFlip", false), who: "", chips: new Set(store.get("collChips", ["all"])), q: "", open: new Set(), more: {} };
+  const GROUPS = [["where", "Where"], ["who", "Character"], ["profile", "Profile"], ["group", "Launch group"], ["corp", "Corporation"], ["what", "What"]];
+  // The EVE account, which is also its client profile ("#10 …"); whose it is when the whole corp is on the page.
+  const profileOf = (p) => !p ? "" : (p.account ? `${p.account.number ? "#" + p.account.number + " " : ""}${p.account.name || ""}`.trim() || "Account " + p.account.id : "No account set") + (p.member ? ` · ${p.member}` : "");
+  const groupsOf = (p) => { const l = [...new Set([...(p.groups || []), ...(data.viewing_as && !p.own ? [] : pcGroups.filter(g => g.members.includes(p.name)).map(g => g.name))])]; return l.length ? l : ["No launch group"]; };
+  let coll = { by: store.get("collBy", "where"), sort: store.get("collSort", "distance"), flip: store.get("collFlip", false), pick: "", chips: new Set(store.get("collChips", ["all"])), q: "", open: new Set(), more: {} };
   const secTxt = (s) => s == null ? "" : ` <span class="sec" style="color:${s >= 0.45 ? "#7fd18b" : s > 0 ? "#e0c060" : "#f08080"}">${Number(s).toFixed(1)}</span>`;
   const m3t = (v) => v >= 1e6 ? (v / 1e6).toFixed(2) + " M" : v >= 1e3 ? Math.round(v / 1e3) + " k" : Math.round(v);
   function routeTxt(p) {
@@ -1142,27 +1149,43 @@
     const tests = CHIPS.filter(([k]) => coll.chips.has(k) && k !== "all").map(([k, , f]) => k === "far" ? far : k === "sell" ? sellable : f);
     const q = coll.q.trim().toLowerCase();
     const hit = (x) => !q || [x.type, x.name, x.place, x.owner, x.group, x.in].some(t => String(t || "").toLowerCase().includes(q));
-    // 29 Dec: one character's (or division's) things only; gone when they aren't in the list any more.
+    // 29 Dec: whose things: everybody's, or one corporation, profile, launch group or character.
+    const byName = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
+    const pilotOf = new Map(pilots().map(p => [p.name, p]));
+    const corpHangar = "Corp hangars", corpKnown = pilots().some(p => p.corp);
+    if (coll.by === "corp" && !corpKnown) coll.by = "where";
+    const kinds = {
+      corp: (o) => [pilotOf.has(o) ? pilotOf.get(o).corp || "Corporation not known" : data.corp || corpHangar],
+      profile: (o) => [profileOf(pilotOf.get(o)) || corpHangar],
+      group: (o) => pilotOf.has(o) ? groupsOf(pilotOf.get(o)) : [corpHangar],
+      who: (o) => [o],
+    };
     const owners = new Map(personalOn() ? pilots().map(p => [p.name, 0]) : []);
     for (const x of items) owners.set(x.owner, (owners.get(x.owner) || 0) + (x.value || 0));
-    if (coll.who && !owners.has(coll.who)) coll.who = "";
-    const shown = items.filter(x => (!coll.who || x.owner === coll.who) && tests.every(f => f(x)) && hit(x));
+    const picks = Object.fromEntries(Object.entries(kinds).map(([k, of]) => {
+      const m = new Map(); for (const [o, v] of owners) for (const n of of(o)) m.set(n, (m.get(n) || 0) + v);
+      return [k, [...m].sort((a, b) => byName(a[0], b[0]))];
+    }));
+    const [pickKind, pickName] = coll.pick ? [coll.pick.split(":")[0], coll.pick.slice(coll.pick.indexOf(":") + 1)] : [];
+    const picked = pickKind && picks[pickKind].some(([n]) => n === pickName) ? new Set([...owners.keys()].filter(o => kinds[pickKind](o).includes(pickName))) : null;
+    if (!picked) coll.pick = "";
+    const shown = items.filter(x => (!picked || picked.has(x.owner)) && tests.every(f => f(x)) && hit(x));
     // Only places have a route.
     const sortBy = coll.sort === "distance" && coll.by !== "where" ? "value" : coll.sort, way = coll.flip ? -1 : 1;
     const total = shown.reduce((a, x) => a + (x.value || 0), 0), vol = shown.reduce((a, x) => a + (x.m3 || 0), 0);
     let h = `<div class="collbar">
       <input type="search" id="collQ" placeholder="find a ship, item, place or character" value="${esc(coll.q)}">
-      <label>Group by <select id="collBy">${[["where", "Where"], ["who", "Who"], ["what", "What"]].map(([k, t]) => `<option value="${k}"${coll.by === k ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-      <label>Character <select id="collWho"><option value="">Everyone</option>${[...owners].sort((a, b) => String(a[0]).localeCompare(String(b[0]), undefined, { numeric: true })).map(([n, v]) => `<option value="${esc(n)}"${coll.who === n ? " selected" : ""}>${esc(n)} · ${isk(v)}</option>`).join("")}</select></label>
+      <label>Group by <select id="collBy">${GROUPS.filter(([k]) => k !== "corp" || corpKnown).map(([k, t]) => `<option value="${k}"${coll.by === k ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label>Whose <select id="collWho"><option value="">All characters · ${isk([...owners.values()].reduce((a, v) => a + v, 0))}</option>${[["corp", "Corporation"], ["profile", "Profile (account)"], ["group", "Launch group"], ["who", "Character"]].filter(([k]) => k !== "corp" || corpKnown).map(([k, t]) => `<optgroup label="${t}">${picks[k].map(([n, v]) => `<option value="${esc(k + ":" + n)}"${coll.pick === k + ":" + n ? " selected" : ""}>${esc(n)} · ${isk(v)}</option>`).join("")}</optgroup>`).join("")}</select></label>
       <span class="note">${isk(total)} ISK · ${m3t(vol)} m³ · ${shown.length.toLocaleString()} stacks${shown.length < items.length ? ` of ${items.length.toLocaleString()}` : ""}${data.count > (data.items || []).length ? ` · SeAT sent the ${(data.items || []).length.toLocaleString()} most valuable of ${data.count.toLocaleString()} stacks` : ""}</span></div>
       <div class="chips">${CHIPS.map(([k, t]) => `<button type="button" class="chip${coll.chips.has(k) ? " on" : ""}" data-chip="${k}">${t}</button>`).join("")}</div>`;
     if (data.mapper && data.mapper.exits && data.mapper.exits.length) h += `<p class="note">Exits on ${esc((data.mapper.maps || []).join(", "))} now: ${data.mapper.exits.map(esc).join(", ")}${data.mapper.discord ? "" : " · link Discord on the mapper for 🔔 alerts"}</p>`;
     else if (coll.by === "where") h += `<p class="note">${data.mapper ? "No known-space exit on the map right now, so “nearest” means jumps to a trade hub." : "The mapper didn't answer, so there are no routes."}</p>`;
+    if (coll.by === "group") h += `<p class="note">A character in several launch groups is counted in each of them.</p>`;
     if (coll.chips.has("sell")) h += `<p class="note"><button type="button" class="btn small" id="copySell">Copy as a list</button> name and amount per line, for an appraisal site or EVE's multi-sell. Market value: expect less after fees and undercutting. Things inside containers and ships are included.</p>`;
     // Groups: [key, label html, route html, owners, items, sortKeys]
     const sum = (xs, f) => xs.reduce((a, x) => a + (f(x) || 0), 0);
     const groupBy = (xs, f) => { const m = new Map(); for (const x of xs) { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; };
-    const byName = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
     // Every level follows the heading clicked; what a level doesn't have goes by ISK.
     const inOrder = (name, whose, dist) => (a, b) => {
       const by = sortBy === "volume" ? b.m3 - a.m3 : sortBy === "name" ? byName(name(a), name(b)) : sortBy === "who" ? byName(whose(a), whose(b)) : sortBy === "distance" && dist ? dist(a) - dist(b) : 0;
@@ -1178,6 +1201,14 @@
         const dist = p.home ? -1 : r.from_home != null ? r.from_home : r.exit ? 100 + r.exit.jumps : r.hub ? 200 + r.hub.jumps : 1e6;
         top.push({ key: "s" + sys, label: p.name || xs[0].place, labelHtml: `<b>${esc(p.name || xs[0].place)}</b>${secTxt(p.security)}${p.home ? ' <span class="tag hi">home · Daisy</span>' : ""}`, route: routeTxt(p), who: holders(xs), items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist, place: p, sub: (ys) => groupBy(ys, y => y.place) });
       }
+    } else if (coll.by === "corp" || coll.by === "profile" || coll.by === "group") {
+      const m = new Map(), of = new Map();
+      for (const x of shown) {
+        if (!of.has(x.owner)) of.set(x.owner, kinds[coll.by](x.owner));
+        for (const n of of.get(x.owner)) { if (!m.has(n)) m.set(n, []); m.get(n).push(x); }
+      }
+      // Looking at one profile, group or corporation: not the other groups its characters are in too.
+      for (const [n, xs] of m) if (pickKind !== coll.by || !picked || n === pickName) top.push({ key: coll.by + n, label: n, labelHtml: esc(n), route: "", who: holders(xs), items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist: 0, sub: (ys) => groupBy(ys, y => y.place) });
     } else if (coll.by === "who") {
       for (const [who, xs] of groupBy(shown, x => x.owner)) top.push({ key: "o" + who, label: who, labelHtml: esc(who), route: "", who: [who], items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist: 0, sub: (ys) => groupBy(ys, y => y.place) });
     } else {
@@ -1222,7 +1253,7 @@
         } else rows += itemRows(sb.ys, k2, 52);
       }
       if (coll.by === "where") {
-        const cl = clonesL.filter(c => c.system === (p && p.id) && (!coll.who || c.character === coll.who));
+        const cl = clonesL.filter(c => c.system === (p && p.id) && (!picked || picked.has(c.character)));
         if (cl.length && !tests.length) rows += `<tr class="sub"><td style="padding-left:26px" colspan="6" class="note">Jump clones here: ${cl.map(c => `${esc(c.character)} (${c.implants} implants, ${isk(c.value)})`).join(", ")}</td></tr>`;
       }
     }
@@ -1230,7 +1261,7 @@
     const down = { distance: false, name: false, who: false, volume: true, value: true };
     const head = (k, t) => { const on = sortBy === k, desc = down[k] !== (on && coll.flip); return `<button type="button" data-sort="${k}" class="${on ? "on" : ""}" title="${on ? "Click to turn it round" : "Sort by this"}">${t} <span>${on ? desc ? "▼" : "▲" : "↕"}</span></button>`; };
     const aria = (k) => sortBy === k ? ` aria-sort="${down[k] !== coll.flip ? "descending" : "ascending"}"` : "";
-    h += `<div style="overflow-x:auto"><table class="t tree"><thead><tr><th style="width:38%"${aria("name")}>${head("name", coll.by === "where" ? "Where / what" : coll.by === "who" ? "Who / where / what" : "What / where")}</th><th style="width:24%"${aria("distance")}>${coll.by === "where" ? head("distance", "Route") : "Route"}</th><th style="width:14%"${aria("who")}>${head("who", "Whose")}</th><th class="num" style="width:8%"${aria("volume")}>${head("volume", "m³")}</th><th class="num" style="width:10%"${aria("value")}>${head("value", "ISK")}</th><th class="num" style="width:6%">Alert</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="note">Nothing matches.</td></tr>`}</tbody></table></div>`;
+    h += `<div style="overflow-x:auto"><table class="t tree"><thead><tr><th style="width:38%"${aria("name")}>${head("name", coll.by === "where" ? "Where / what" : coll.by === "what" ? "What / where" : `${GROUPS.find(([k]) => k === coll.by)[1]} / where / what`)}</th><th style="width:24%"${aria("distance")}>${coll.by === "where" ? head("distance", "Route") : "Route"}</th><th style="width:14%"${aria("who")}>${head("who", "Whose")}</th><th class="num" style="width:8%"${aria("volume")}>${head("volume", "m³")}</th><th class="num" style="width:10%"${aria("value")}>${head("value", "ISK")}</th><th class="num" style="width:6%">Alert</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="note">Nothing matches.</td></tr>`}</tbody></table></div>`;
     h += `<p class="note" id="collSay"></p>`;
     el.innerHTML = h;
     const redraw = () => collection();
@@ -1246,7 +1277,7 @@
       store.set("collChips", [...coll.chips]); redraw();
     });
     $("collBy").onchange = (e) => { coll.by = e.target.value; store.set("collBy", coll.by); redraw(); };
-    $("collWho").onchange = (e) => { coll.who = e.target.value; redraw(); };
+    $("collWho").onchange = (e) => { coll.pick = e.target.value; redraw(); };
     el.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => {
       const k = b.dataset.sort;
       coll.flip = sortBy === k ? !coll.flip : false; coll.sort = k;
@@ -1270,9 +1301,45 @@
   function render() { scope(); overview(); corpBanner(); collection(); nothing(); roles(); coffins(); clones(); hulls(); needs(); draw(); }
 
   // ---------- actions ----------
+  // 29 Dec (Tsa: "all characters" of the corporation): each member's list, put together here (SeAT
+  // would run out of memory doing them all at once). Hangars come once, from your own list.
+  async function loadEveryone(offline) {
+    const own = await invoke("seat_assets", { offline, system: view.system, asUser: null });
+    if (!(own.can_view ?? own.admin)) throw "Only admins and directors can see the whole corp.";
+    const lists = [{ who: own.me, d: own }], missing = [];
+    const others = (own.members || []).filter(m => m.name !== own.me);
+    for (const [i, m] of others.entries()) {
+      if (view.as !== EVERYONE) return null;
+      $("loaded").textContent = `Loading ${i + 2} of ${others.length + 1}: ${m.name}…`;
+      try { const d = await invoke("seat_assets", { offline, system: view.system, asUser: m.id }); lists.push({ who: m.name, d }); if (d.offlineBecause) missing.push(m.name + " (saved copy)"); }
+      catch (e) { missing.push(m.name); }
+    }
+    const once = (key, of) => { const m = new Map(); for (const l of lists) for (const x of of(l)) if (!m.has(x[key])) m.set(x[key], x); return [...m.values()]; };
+    const personal = (l, k) => (l.d[k] || []).filter(x => !x.division || l.d === own);
+    const places = new Map();
+    for (const l of lists) for (const p of l.d.places || []) {
+      const had = places.get(p.id);
+      // Alerts are yours only.
+      if (!had) places.set(p.id, { ...p, watch: l.d === own ? p.watch : null }); else if (!had.route) had.route = p.route;
+    }
+    const items = once("item_id", l => personal(l, "items").map(x => ({ ...x, mine: true }))).sort((a, b) => b.value - a.value);
+    const worth = new Map(); for (const x of items) if (places.has(x.system)) { const n = places.get(x.system).name; worth.set(n, (worth.get(n) || 0) + x.value); }
+    return { ...own, viewing_as: "the whole corp", missing, items,
+      count: items.length + lists.reduce((a, l) => a + Math.max(0, (l.d.count || 0) - (l.d.items || []).length), 0),
+      hulls: once("item_id", l => personal(l, "hulls")),
+      pilots: once("id", l => (l.d.pilots || []).map(p => ({ ...p, member: l.who, own: l.d === own }))),
+      clones: lists.flatMap(l => l.d.clones || []), characters: [...new Set(lists.flatMap(l => l.d.characters || []))],
+      places: [...places.values()], systems: [...worth].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([name, value]) => ({ name, value })) };
+  }
   async function load(offline) {
     $("loaded").textContent = offline ? "" : "Loading from SeAT…";
-    try { [data] = await Promise.all([invoke("seat_assets", { offline, system: view.system, asUser: view.as }), loadHd()]); render(); }
+    const as = view.as;
+    try {
+      const [got] = await Promise.all([as === EVERYONE ? loadEveryone(offline) : invoke("seat_assets", { offline, system: view.system, asUser: as }), loadHd()]);
+      // Someone else was picked meanwhile.
+      if (!got || view.as !== as) return;
+      data = got; render();
+    }
     catch (e) { $("loaded").textContent = String(e); }
   }
   $("load").addEventListener("click", () => load(false));
