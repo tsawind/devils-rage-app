@@ -27,6 +27,19 @@ fn why(e: windows::core::Error) -> String {
     e.message().to_string()
 }
 
+/// 29 Dec: when the last thread using Windows' capture ends, Windows takes its shared part down and
+/// may unload the capture code while a piece of it is still finishing: the program goes with it.
+/// Said once, this keeps it there for as long as the program runs.
+fn stay_loaded() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: a plain call; what it hands back is kept on purpose (it's for the whole run).
+        if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            log::warn!("capture: couldn't keep Windows' capture code loaded: {e}");
+        }
+    });
+}
+
 pub struct Capture {
     hwnd: HWND,
     device: ID3D11Device,
@@ -51,6 +64,7 @@ impl Capture {
     pub fn start(handle: isize) -> Result<Capture, String> {
         // SAFETY: plain Windows calls; every object made here is owned by the Capture and released with it.
         unsafe {
+            stay_loaded();
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
             let hwnd = HWND(handle as *mut core::ffi::c_void);
             let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(why)?;
