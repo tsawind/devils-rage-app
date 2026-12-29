@@ -132,6 +132,11 @@
   .chip.on { background: #1f3a66; color: #fff; border-color: #3b6fd1; }
   table.tree { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
   table.tree th, table.tree td { border-bottom: 1px solid #222228; padding: 6px 8px; text-align: left; vertical-align: top; }
+  table.tree thead th button { background: none; border: 0; padding: 0; margin: 0; color: inherit; font: inherit; cursor: pointer; }
+  table.tree thead th button:hover { color: var(--text); }
+  table.tree thead th button.on { color: var(--text); font-weight: 600; }
+  table.tree thead th button span { color: var(--muted); }
+  table.tree thead th button.on span { color: var(--red-hi); }
   table.tree thead th { color: var(--muted); font-weight: 500; font-size: 12px; background: #141418; }
   table.tree tr.sys td { background: #15151b; }
   table.tree .num { text-align: right; white-space: nowrap; }
@@ -1102,7 +1107,7 @@
     ["far", "Not near an exit", null],
     ["sell", "💰 At a trade hub", null],
   ];
-  let coll = { by: store.get("collBy", "where"), sort: store.get("collSort", "distance"), chips: new Set(store.get("collChips", ["all"])), q: "", open: new Set(), more: {} };
+  let coll = { by: store.get("collBy", "where"), sort: store.get("collSort", "distance"), flip: store.get("collFlip", false), who: "", chips: new Set(store.get("collChips", ["all"])), q: "", open: new Set(), more: {} };
   const secTxt = (s) => s == null ? "" : ` <span class="sec" style="color:${s >= 0.45 ? "#7fd18b" : s > 0 ? "#e0c060" : "#f08080"}">${Number(s).toFixed(1)}</span>`;
   const m3t = (v) => v >= 1e6 ? (v / 1e6).toFixed(2) + " M" : v >= 1e3 ? Math.round(v / 1e3) + " k" : Math.round(v);
   function routeTxt(p) {
@@ -1137,12 +1142,18 @@
     const tests = CHIPS.filter(([k]) => coll.chips.has(k) && k !== "all").map(([k, , f]) => k === "far" ? far : k === "sell" ? sellable : f);
     const q = coll.q.trim().toLowerCase();
     const hit = (x) => !q || [x.type, x.name, x.place, x.owner, x.group, x.in].some(t => String(t || "").toLowerCase().includes(q));
-    const shown = items.filter(x => tests.every(f => f(x)) && hit(x));
+    // 29 Dec: one character's (or division's) things only; gone when they aren't in the list any more.
+    const owners = new Map(personalOn() ? pilots().map(p => [p.name, 0]) : []);
+    for (const x of items) owners.set(x.owner, (owners.get(x.owner) || 0) + (x.value || 0));
+    if (coll.who && !owners.has(coll.who)) coll.who = "";
+    const shown = items.filter(x => (!coll.who || x.owner === coll.who) && tests.every(f => f(x)) && hit(x));
+    // Only places have a route.
+    const sortBy = coll.sort === "distance" && coll.by !== "where" ? "value" : coll.sort, way = coll.flip ? -1 : 1;
     const total = shown.reduce((a, x) => a + (x.value || 0), 0), vol = shown.reduce((a, x) => a + (x.m3 || 0), 0);
     let h = `<div class="collbar">
       <input type="search" id="collQ" placeholder="find a ship, item, place or character" value="${esc(coll.q)}">
       <label>Group by <select id="collBy">${[["where", "Where"], ["who", "Who"], ["what", "What"]].map(([k, t]) => `<option value="${k}"${coll.by === k ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-      <label>Sort <select id="collSort">${[["distance", "Nearest first"], ["value", "Value"], ["name", "Name"], ["volume", "Volume"]].map(([k, t]) => `<option value="${k}"${coll.sort === k ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label>Character <select id="collWho"><option value="">Everyone</option>${[...owners].sort((a, b) => String(a[0]).localeCompare(String(b[0]), undefined, { numeric: true })).map(([n, v]) => `<option value="${esc(n)}"${coll.who === n ? " selected" : ""}>${esc(n)} · ${isk(v)}</option>`).join("")}</select></label>
       <span class="note">${isk(total)} ISK · ${m3t(vol)} m³ · ${shown.length.toLocaleString()} stacks${shown.length < items.length ? ` of ${items.length.toLocaleString()}` : ""}${data.count > (data.items || []).length ? ` · SeAT sent the ${(data.items || []).length.toLocaleString()} most valuable of ${data.count.toLocaleString()} stacks` : ""}</span></div>
       <div class="chips">${CHIPS.map(([k, t]) => `<button type="button" class="chip${coll.chips.has(k) ? " on" : ""}" data-chip="${k}">${t}</button>`).join("")}</div>`;
     if (data.mapper && data.mapper.exits && data.mapper.exits.length) h += `<p class="note">Exits on ${esc((data.mapper.maps || []).join(", "))} now: ${data.mapper.exits.map(esc).join(", ")}${data.mapper.discord ? "" : " · link Discord on the mapper for 🔔 alerts"}</p>`;
@@ -1151,27 +1162,29 @@
     // Groups: [key, label html, route html, owners, items, sortKeys]
     const sum = (xs, f) => xs.reduce((a, x) => a + (f(x) || 0), 0);
     const groupBy = (xs, f) => { const m = new Map(); for (const x of xs) { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; };
-    const sorter = (a, b) => {
-      if (coll.sort === "value") return b.value - a.value;
-      if (coll.sort === "volume") return b.m3 - a.m3;
-      if (coll.sort === "name") return String(a.label).localeCompare(String(b.label));
-      return (a.dist ?? 1e9) - (b.dist ?? 1e9) || b.value - a.value;
+    const byName = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
+    // Every level follows the heading clicked; what a level doesn't have goes by ISK.
+    const inOrder = (name, whose, dist) => (a, b) => {
+      const by = sortBy === "volume" ? b.m3 - a.m3 : sortBy === "name" ? byName(name(a), name(b)) : sortBy === "who" ? byName(whose(a), whose(b)) : sortBy === "distance" && dist ? dist(a) - dist(b) : 0;
+      return by * way || (b.value - a.value) * (sortBy === "value" ? way : 1);
     };
+    // Whose: who has the most there comes first.
+    const holders = (xs) => { const m = new Map(); for (const x of xs) m.set(x.owner, (m.get(x.owner) || 0) + (x.value || 0)); return [...m].sort((a, b) => b[1] - a[1]).map(([n]) => n); };
     let top = [];
     if (coll.by === "where") {
       for (const [sys, xs] of groupBy(shown, x => x.system)) {
         const p = bySys.get(sys) || { id: sys, name: sys ? xs[0].place : "Place not known", home: xs[0].home, unknown: !sys };
         const r = p.route || {};
         const dist = p.home ? -1 : r.from_home != null ? r.from_home : r.exit ? 100 + r.exit.jumps : r.hub ? 200 + r.hub.jumps : 1e6;
-        top.push({ key: "s" + sys, label: p.name || xs[0].place, labelHtml: `<b>${esc(p.name || xs[0].place)}</b>${secTxt(p.security)}${p.home ? ' <span class="tag hi">home · Daisy</span>' : ""}`, route: routeTxt(p), who: [...new Set(xs.map(x => x.owner))], items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist, place: p, sub: (ys) => groupBy(ys, y => y.place) });
+        top.push({ key: "s" + sys, label: p.name || xs[0].place, labelHtml: `<b>${esc(p.name || xs[0].place)}</b>${secTxt(p.security)}${p.home ? ' <span class="tag hi">home · Daisy</span>' : ""}`, route: routeTxt(p), who: holders(xs), items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist, place: p, sub: (ys) => groupBy(ys, y => y.place) });
       }
     } else if (coll.by === "who") {
       for (const [who, xs] of groupBy(shown, x => x.owner)) top.push({ key: "o" + who, label: who, labelHtml: esc(who), route: "", who: [who], items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist: 0, sub: (ys) => groupBy(ys, y => y.place) });
     } else {
-      for (const [g, xs] of groupBy(shown, x => x.group || "Other")) top.push({ key: "g" + g, label: g, labelHtml: esc(g), route: "", who: [...new Set(xs.map(x => x.owner))], items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist: 0, sub: (ys) => groupBy(ys, y => y.place) });
+      for (const [g, xs] of groupBy(shown, x => x.group || "Other")) top.push({ key: "g" + g, label: g, labelHtml: esc(g), route: "", who: holders(xs), items: xs, value: sum(xs, x => x.value), m3: sum(xs, x => x.m3), dist: 0, sub: (ys) => groupBy(ys, y => y.place) });
     }
-    top.sort(sorter);
-    const whoTxt = (w) => w.length > 2 ? `${esc(w[0])} +${w.length - 1}` : w.map(esc).join(", ");
+    top.sort(inOrder(g => g.label, g => g.who[0], g => g.dist ?? 1e9));
+    const whoTxt = (w) => w.length > 2 ? `<span title="${esc(w.join(", "))}">${esc(w[0])} +${w.length - 1}</span>` : w.map(esc).join(", ");
     const itemRow = (x, pad) => `<tr><td style="padding-left:${pad}px">${esc(x.type)}${x.qty > 1 ? ` <span class="note">×${x.qty.toLocaleString()}</span>` : ""}${x.name ? ` <span class="note">“${esc(x.name)}”</span>` : ""}${x.ship && x.assembled ? ' <span class="tag">assembled</span>' : ""}${x.rigged ? ' <span class="tag">rigged</span>' : ""}${x.in ? ` <span class="note">in ${esc(x.in)}</span>` : ""}</td><td></td><td class="note">${esc(x.owner)}</td><td class="num note">${m3t(x.m3)}</td><td class="num">${isk(x.value)}</td><td></td></tr>`;
     const stacks = (n) => `${n.toLocaleString()} stack${n === 1 ? "" : "s"}`;
     // The same thing lying in the same container several times is one line.
@@ -1182,7 +1195,7 @@
         if (had) { had.qty += x.qty; had.value += x.value; had.m3 += x.m3; } else { const c = { ...x }; m.set(key, c); out.push(c); }
       } return out; };
     const itemRows = (ys, key, pad) => {
-      const list = merged(ys).sort((a, b) => coll.sort === "name" ? a.type.localeCompare(b.type) : coll.sort === "volume" ? b.m3 - a.m3 : b.value - a.value), n = coll.more[key] || 100;
+      const list = merged(ys).sort(inOrder(x => x.type, x => x.owner)), n = coll.more[key] || 100;
       return list.slice(0, n).map(x => itemRow(x, pad)).join("") + (list.length > n ? `<tr><td colspan="6" style="padding-left:${pad}px"><a class="jump" data-more="${esc(key)}">show ${Math.min(500, list.length - n).toLocaleString()} more of ${(list.length - n).toLocaleString()}</a></td></tr>` : "");
     };
     let rows = "";
@@ -1193,14 +1206,14 @@
       const bell = p && !p.home && !p.unknown && !(p.route && p.route.wormhole) ? `<button class="bell${p.watch != null ? " on" : ""}" data-bell="${p.id}" title="${p.watch != null ? `On: a DM when an exit opens within ${p.watch} jumps. Click to stop.` : "Get a Discord DM when an exit opens within 5 jumps of here"}">🔔${p.watch != null ? " " + p.watch + "j" : ""}</button>` : "";
       rows += `<tr class="sys"><td class="caretrow" data-open="${esc(k)}"><span class="caret">${isOpen ? "▾" : "▸"}</span> ${g.labelHtml}</td><td>${g.route}</td><td class="note">${whoTxt(g.who)}</td><td class="num note">${m3t(g.m3)}</td><td class="num"><b>${isk(g.value)}</b></td><td class="num">${bell}</td></tr>`;
       if (!isOpen) continue;
-      const subs = [...g.sub(g.items)].map(([name, ys]) => ({ name, ys, value: sum(ys, y => y.value), m3: sum(ys, y => y.m3) })).sort((a, b) => b.value - a.value);
+      const subs = [...g.sub(g.items)].map(([name, ys]) => ({ name, ys, who: holders(ys), value: sum(ys, y => y.value), m3: sum(ys, y => y.m3) })).sort(inOrder(o => o.name, o => o.who[0]));
       for (const sb of subs) {
         const k2 = k + "|" + sb.name, open2 = open(k2) || subs.length === 1;
-        rows += `<tr class="sub"><td style="padding-left:26px" class="caretrow" data-open="${esc(k2)}"><span class="caret">${open2 ? "▾" : "▸"}</span> ${esc(sb.name)} <span class="note">· ${stacks(sb.ys.length)}</span></td><td></td><td class="note">${whoTxt([...new Set(sb.ys.map(y => y.owner))])}</td><td class="num note">${m3t(sb.m3)}</td><td class="num">${isk(sb.value)}</td><td></td></tr>`;
+        rows += `<tr class="sub"><td style="padding-left:26px" class="caretrow" data-open="${esc(k2)}"><span class="caret">${open2 ? "▾" : "▸"}</span> ${esc(sb.name)} <span class="note">· ${stacks(sb.ys.length)}</span></td><td></td><td class="note">${whoTxt(sb.who)}</td><td class="num note">${m3t(sb.m3)}</td><td class="num">${isk(sb.value)}</td><td></td></tr>`;
         if (!open2) continue;
         const people = groupBy(sb.ys, y => y.owner);
         if (coll.by !== "who" && people.size > 1) {
-          const ps = [...people].map(([name, ys]) => ({ name, ys, value: sum(ys, y => y.value), m3: sum(ys, y => y.m3) })).sort((a, b) => b.value - a.value);
+          const ps = [...people].map(([name, ys]) => ({ name, ys, value: sum(ys, y => y.value), m3: sum(ys, y => y.m3) })).sort(inOrder(o => o.name, o => o.name));
           for (const o of ps) {
             const k3 = k2 + "|" + o.name, open3 = open(k3);
             rows += `<tr class="sub"><td style="padding-left:48px" class="caretrow" data-open="${esc(k3)}"><span class="caret">${open3 ? "▾" : "▸"}</span> ${esc(o.name)} <span class="note">· ${stacks(o.ys.length)}</span></td><td></td><td></td><td class="num note">${m3t(o.m3)}</td><td class="num">${isk(o.value)}</td><td></td></tr>`;
@@ -1209,11 +1222,15 @@
         } else rows += itemRows(sb.ys, k2, 52);
       }
       if (coll.by === "where") {
-        const cl = clonesL.filter(c => c.system === (p && p.id));
+        const cl = clonesL.filter(c => c.system === (p && p.id) && (!coll.who || c.character === coll.who));
         if (cl.length && !tests.length) rows += `<tr class="sub"><td style="padding-left:26px" colspan="6" class="note">Jump clones here: ${cl.map(c => `${esc(c.character)} (${c.implants} implants, ${isk(c.value)})`).join(", ")}</td></tr>`;
       }
     }
-    h += `<div style="overflow-x:auto"><table class="t tree"><thead><tr><th style="width:38%">${coll.by === "where" ? "Where / what" : coll.by === "who" ? "Who / where / what" : "What / where"}</th><th style="width:24%">Route</th><th style="width:14%">Whose</th><th class="num" style="width:8%">m³</th><th class="num" style="width:10%">ISK</th><th class="num" style="width:6%">Alert</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="note">Nothing matches.</td></tr>`}</tbody></table></div>`;
+    // A heading sorts by its column, and clicked again the other way round.
+    const down = { distance: false, name: false, who: false, volume: true, value: true };
+    const head = (k, t) => { const on = sortBy === k, desc = down[k] !== (on && coll.flip); return `<button type="button" data-sort="${k}" class="${on ? "on" : ""}" title="${on ? "Click to turn it round" : "Sort by this"}">${t} <span>${on ? desc ? "▼" : "▲" : "↕"}</span></button>`; };
+    const aria = (k) => sortBy === k ? ` aria-sort="${down[k] !== coll.flip ? "descending" : "ascending"}"` : "";
+    h += `<div style="overflow-x:auto"><table class="t tree"><thead><tr><th style="width:38%"${aria("name")}>${head("name", coll.by === "where" ? "Where / what" : coll.by === "who" ? "Who / where / what" : "What / where")}</th><th style="width:24%"${aria("distance")}>${coll.by === "where" ? head("distance", "Route") : "Route"}</th><th style="width:14%"${aria("who")}>${head("who", "Whose")}</th><th class="num" style="width:8%"${aria("volume")}>${head("volume", "m³")}</th><th class="num" style="width:10%"${aria("value")}>${head("value", "ISK")}</th><th class="num" style="width:6%">Alert</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="note">Nothing matches.</td></tr>`}</tbody></table></div>`;
     h += `<p class="note" id="collSay"></p>`;
     el.innerHTML = h;
     const redraw = () => collection();
@@ -1229,7 +1246,13 @@
       store.set("collChips", [...coll.chips]); redraw();
     });
     $("collBy").onchange = (e) => { coll.by = e.target.value; store.set("collBy", coll.by); redraw(); };
-    $("collSort").onchange = (e) => { coll.sort = e.target.value; store.set("collSort", coll.sort); redraw(); };
+    $("collWho").onchange = (e) => { coll.who = e.target.value; redraw(); };
+    el.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => {
+      const k = b.dataset.sort;
+      coll.flip = sortBy === k ? !coll.flip : false; coll.sort = k;
+      store.set("collSort", k); store.set("collFlip", coll.flip); redraw();
+      const again = el.querySelector(`[data-sort="${k}"]`); if (again) again.focus({ preventScroll: true });
+    });
     el.querySelectorAll("[data-open]").forEach(a => a.onclick = () => { const k = a.dataset.open; coll.open.has(k) ? coll.open.delete(k) : coll.open.add(k); redraw(); });
     el.querySelectorAll("[data-more]").forEach(a => a.onclick = () => { const k = a.dataset.more; coll.more[k] = (coll.more[k] || 100) + 500; redraw(); });
     const qi = $("collQ");
