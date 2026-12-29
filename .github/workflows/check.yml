@@ -53,6 +53,7 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --lib looks_at_a_real_window -- --ignored --nocapture --test-threads=1 || bad=1
           cargo test --manifest-path src-tauri/Cargo.toml --lib clicks_go_through -- --ignored --nocapture --test-threads=1 || bad=1
           cargo test --manifest-path src-tauri/Cargo.toml --lib writes_a_clip -- --ignored --nocapture --test-threads=1 || bad=1
+          for again in 1 2 3 4; do cargo test --manifest-path src-tauri/Cargo.toml --lib comes_and_goes -- --ignored --nocapture --test-threads=1 || bad=1; done
           for again in 1 2 3; do cargo test --manifest-path src-tauri/Cargo.toml --lib several_at_once -- --ignored --nocapture --test-threads=1 || bad=1; done
           exit $bad
 
