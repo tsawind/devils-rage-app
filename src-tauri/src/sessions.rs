@@ -51,6 +51,8 @@ fn append(dir: &Path, event: serde_json::Value) {
 
 /// Started with the app: follows which clients are watching (every 3 s).
 pub fn start(app: AppHandle) {
+    let app3 = app.clone();
+    let _ = std::thread::Builder::new().name("sessions-move".into()).spawn(move || bring_over(&app3));
     let _ = std::thread::Builder::new().name("sessions".into()).spawn(move || {
         let mut tidied: Option<Instant> = None;
         loop {
@@ -67,6 +69,75 @@ pub fn start(app: AppHandle) {
             }
         }
     });
+}
+
+/// 29 Dec: sessions saved in the default folder while Peepshow's folder was another one (Tsa: on
+/// C:, with D: picked) go to where sessions are now, so the page shows them and they're cleared
+/// at their age like the rest.
+fn bring_over(app: &AppHandle) {
+    let (Some(old), Ok(new)) = (crate::devrec::default_videos(app).map(|d| d.join("Sessions")), root(app)) else { return };
+    if old == new || !old.is_dir() {
+        return;
+    }
+    let (moved, left) = move_sessions(&old, &new);
+    if moved + left > 0 {
+        log::info!("sessions: moved {moved} from {} to {} ({left} left there)", old.display(), new.display());
+    }
+}
+
+/// Moves each `<character>\<session>` folder; one that's already there, or doesn't copy whole,
+/// stays where it was. Returns how many moved and how many stayed.
+fn move_sessions(old: &Path, new: &Path) -> (u32, u32) {
+    let (mut moved, mut left) = (0, 0);
+    for person in std::fs::read_dir(old).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        for from in std::fs::read_dir(&person).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            let (Some(who), Some(name)) = (person.file_name(), from.file_name()) else { continue };
+            let to = new.join(who).join(name);
+            if !to.exists() && (std::fs::create_dir_all(new.join(who)).is_ok() && std::fs::rename(&from, &to).is_ok() || copy_whole(&from, &to)) {
+                // Copied to another drive: the original goes only now that every file is there.
+                if from.exists() {
+                    let _ = std::fs::remove_dir_all(&from);
+                }
+                moved += 1;
+            } else {
+                left += 1;
+            }
+        }
+        // Only when it's empty.
+        let _ = std::fs::remove_dir(&person);
+    }
+    let _ = std::fs::remove_dir(old);
+    (moved, left)
+}
+
+/// Copies a folder; true when every file arrived with its size. A half copy is taken away again.
+fn copy_whole(from: &Path, to: &Path) -> bool {
+    fn go(from: &Path, to: &Path) -> std::io::Result<bool> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let target = to.join(e.file_name());
+            if e.file_type()?.is_dir() {
+                if !go(&e.path(), &target)? {
+                    return Ok(false);
+                }
+            } else if std::fs::copy(e.path(), &target)? != e.metadata()?.len() || std::fs::metadata(&target)?.len() != e.metadata()?.len() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    let whole = go(from, to).unwrap_or(false);
+    if !whole {
+        let _ = std::fs::remove_dir_all(to);
+    }
+    whole
+}
+
+/// Whether a session is still going, by its files: Peepshow's page can't see the Devils app's
+/// list. No "stopped" at the end of its log, and something written in the last few minutes.
+fn still_going(events: &[serde_json::Value], newest: Option<SystemTime>, now: SystemTime) -> bool {
+    events.last().is_some_and(|e| e["kind"] != "stopped") && newest.is_some_and(|t| now.duration_since(t).unwrap_or_default() < PART * 2)
 }
 
 fn look(app: &AppHandle) {
@@ -226,7 +297,7 @@ pub fn sessions_list(app: AppHandle) -> Vec<serde_json::Value> {
                 "jumps": events.iter().filter(|e| e["kind"] == "jump").count(),
                 "latest": summary,
                 "mb": bytes >> 20,
-                "running": running.contains(&s),
+                "running": running.contains(&s) || still_going(&events, newest_in(&s), SystemTime::now()),
                 "kept": s.join("keep").exists(),
             }));
         }
@@ -273,6 +344,47 @@ pub fn sessions_act(app: AppHandle, path: String, what: String) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_session(root: &Path, who: &str, name: &str) -> PathBuf {
+        let dir = root.join(who).join(name);
+        std::fs::create_dir_all(dir.join("copies")).unwrap();
+        std::fs::write(dir.join("log.jsonl"), "{}\n").unwrap();
+        std::fs::write(dir.join("cam.mp4"), vec![7u8; 5000]).unwrap();
+        std::fs::write(dir.join("copies").join("d.txt"), "scan").unwrap();
+        dir
+    }
+
+    #[test]
+    fn sessions_move_whole_and_never_over_another() {
+        let base = std::env::temp_dir().join(format!("dr-move-{}", std::process::id()));
+        let (old, new) = (base.join("c"), base.join("d"));
+        a_session(&old, "Luigi", "one");
+        let kept = a_session(&old, "Luigi", "two");
+        let there = a_session(&new, "Luigi", "two");
+        std::fs::write(there.join("cam.mp4"), "mine").unwrap();
+        assert_eq!(move_sessions(&old, &new), (1, 1));
+        assert_eq!(std::fs::read(new.join("Luigi/one/copies/d.txt")).unwrap(), b"scan");
+        assert!(!old.join("Luigi/one").exists());
+        assert!(kept.join("cam.mp4").exists());
+        assert_eq!(std::fs::read(there.join("cam.mp4")).unwrap(), b"mine");
+        // To another drive it's a copy.
+        assert!(copy_whole(&kept, &new.join("Luigi/three")));
+        assert_eq!(std::fs::metadata(new.join("Luigi/three/cam.mp4")).unwrap().len(), 5000);
+        assert!(!copy_whole(&base.join("nothing"), &new.join("Luigi/four")));
+        assert!(!new.join("Luigi/four").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_session_is_going_until_it_says_stopped() {
+        let ev = |k: &str| serde_json::json!({ "kind": k });
+        let now = SystemTime::now();
+        let ago = |s: u64| Some(now - Duration::from_secs(s));
+        assert!(still_going(&[ev("started"), ev("dscan")], ago(200), now));
+        assert!(!still_going(&[ev("started"), ev("stopped")], ago(5), now));
+        // The PC went off in the middle of it.
+        assert!(!still_going(&[ev("started")], ago(3600), now));
+    }
 
     #[test]
     fn tells_copies_apart() {

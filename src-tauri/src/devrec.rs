@@ -71,19 +71,23 @@ impl Kind {
     }
 }
 
-/// A folder this app can write to (made if needed; checked once per folder).
+/// A folder this app can write to (made if needed; checked until it's been fine once, so a drive
+/// that was still waking up isn't given up on).
 fn writable(dir: &std::path::Path) -> bool {
-    static CHECKED: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
-    if let Some((_, ok)) = CHECKED.lock().unwrap().iter().find(|(d, _)| d == dir) {
-        return *ok && dir.is_dir();
+    static FINE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    if FINE.lock().unwrap().iter().any(|d| d == dir) {
+        return dir.is_dir();
     }
     let ok = std::fs::create_dir_all(dir).is_ok() && {
-        let probe = dir.join(".write-test");
+        // Its own name: both programs may be checking at once.
+        let probe = dir.join(format!(".write-test-{}", std::process::id()));
         let wrote = std::fs::write(&probe, b"ok").is_ok();
         let _ = std::fs::remove_file(&probe);
         wrote
     };
-    CHECKED.lock().unwrap().push((dir.to_path_buf(), ok));
+    if ok {
+        FINE.lock().unwrap().push(dir.to_path_buf());
+    }
     ok
 }
 
@@ -110,28 +114,46 @@ fn default_root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// The other program's settings file (Peepshow's for the Devils app, and the other way round).
+fn other_settings() -> Option<PathBuf> {
+    if crate::clienttools::on() {
+        crate::shared::app_config_plain("settings.json")
+    } else {
+        crate::shared::peepshow_config("settings.json")
+    }
+}
+
+/// The recordings folder in a settings file's text.
+fn recordings_dir_in(text: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    v.get("recordings_dir")?.as_str().map(str::to_string).filter(|d| !d.trim().is_empty())
+}
+
+/// A settings file's text with another recordings folder (`None`: the default), and the rest as
+/// it was. `None` when the file isn't settings we can read: it's left alone.
+fn with_recordings_dir(text: &str, dir: Option<&str>) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let map = v.as_object_mut()?;
+    match dir {
+        Some(d) => map.insert("recordings_dir".into(), d.into()),
+        None => map.remove("recordings_dir"),
+    };
+    serde_json::to_string_pretty(&v).ok()
+}
+
+/// The folder used when none is picked (watch sessions saved there before are moved: sessions.rs).
+pub fn default_videos(app: &AppHandle) -> Option<PathBuf> {
+    default_root(app).ok().map(|d| d.join(Kind::Videos.name()))
+}
+
 /// Where Videos, Pictures and Scans go: the folder picked in the capture window, else the
 /// default. A picked folder that's gone (a drive unplugged) falls back to the default until
 /// it's back; the second value says so.
 pub fn root(app: &AppHandle) -> Result<(PathBuf, Option<String>), String> {
-    // 28 Nov: Peepshow (the client bars' camera) uses the folder picked in the Devils app too,
-    // unless one was picked in Peepshow itself.
-    let own = crate::settings::load(app)
-        .recordings_dir
-        .filter(|d| !d.trim().is_empty());
-    let from_app = || {
-        crate::clienttools::on()
-            .then(|| crate::shared::app_config_plain("settings.json"))
-            .flatten()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| {
-                v.get("recordings_dir")
-                    .and_then(|d| d.as_str())
-                    .map(str::to_string)
-            })
-            .filter(|d| !d.trim().is_empty())
-    };
+    // One choice for both programs (29 Dec: picked in Peepshow, the Devils app's watch sessions
+    // still went to C:). Picking writes it for both; one picked before that counts for both too.
+    let own = crate::settings::load(app).recordings_dir.filter(|d| !d.trim().is_empty());
+    let from_app = || other_settings().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| recordings_dir_in(&t));
     if let Some(picked) = own.or_else(from_app) {
         let picked = PathBuf::from(picked);
         if picked.is_dir() && writable(&picked) {
@@ -253,8 +275,16 @@ pub async fn dev_recordings_choose(
         Some(path.display().to_string())
     };
     let mut s = crate::settings::load(&app);
-    s.recordings_dir = picked;
+    s.recordings_dir = picked.clone();
     crate::settings::save(&app, &s)?;
+    // And for the other program (no settings file yet: it reads ours).
+    if let Some(p) = other_settings() {
+        if let Some(text) = std::fs::read_to_string(&p).ok().and_then(|t| with_recordings_dir(&t, picked.as_deref())) {
+            if let Err(e) = std::fs::write(&p, text) {
+                log::warn!("couldn't note the recordings folder for the other program: {e}");
+            }
+        }
+    }
     log::info!("recordings go to {}", root(&app)?.0.display());
     dev_recordings_folder(app)
 }
@@ -1114,5 +1144,23 @@ mod folder_tests {
         assert_eq!(Kind::of_file("scan2-1794883473-001.bin"), Some(Kind::Scans));
         assert_eq!(Kind::of_file("scan-1793734456"), Some(Kind::Scans));
         assert_eq!(Kind::of_file("notes.txt"), None);
+    }
+}
+
+#[cfg(test)]
+mod shared_folder_tests {
+    use super::*;
+
+    #[test]
+    fn a_picked_folder_goes_into_the_other_programs_settings_and_leaves_the_rest() {
+        let app = r#"{ "channel": "dev", "developer": true }"#;
+        assert_eq!(recordings_dir_in(app), None);
+        let with = with_recordings_dir(app, Some("D:\\Devils Rage")).unwrap();
+        assert_eq!(recordings_dir_in(&with).as_deref(), Some("D:\\Devils Rage"));
+        assert!(with.contains("\"channel\": \"dev\"") && with.contains("\"developer\": true"));
+        let back = with_recordings_dir(&with, None).unwrap();
+        assert_eq!(recordings_dir_in(&back), None);
+        assert_eq!(with_recordings_dir("not settings", Some("D:")), None);
+        assert_eq!(recordings_dir_in(r#"{ "recordings_dir": " " }"#), None);
     }
 }

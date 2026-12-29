@@ -926,6 +926,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_minimize,
             clientbar::clientbar_close,
             clientbar::close_all_clients,
+            clientbar::open_profiles,
+            clientbar::close_profile_clients,
             launchergroup::launch_group,
             launchergroup::launch_account,
             launchergroup::launch_character,

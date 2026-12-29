@@ -27,6 +27,19 @@ fn why(e: windows::core::Error) -> String {
     e.message().to_string()
 }
 
+/// 29 Dec: when the last thread using Windows' capture ends, Windows takes its shared part down and
+/// may unload the capture code while a piece of it is still finishing: the program goes with it.
+/// Said once, this keeps it there for as long as the program runs.
+fn stay_loaded() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: a plain call; what it hands back is kept on purpose (it's for the whole run).
+        if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            log::warn!("capture: couldn't keep Windows' capture code loaded: {e}");
+        }
+    });
+}
+
 pub struct Capture {
     hwnd: HWND,
     device: ID3D11Device,
@@ -51,6 +64,7 @@ impl Capture {
     pub fn start(handle: isize) -> Result<Capture, String> {
         // SAFETY: plain Windows calls; every object made here is owned by the Capture and released with it.
         unsafe {
+            stay_loaded();
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
             let hwnd = HWND(handle as *mut core::ffi::c_void);
             let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(why)?;
@@ -396,6 +410,55 @@ mod tests {
         assert_eq!((small.0, small.1), (400, 300));
         let at = |x: usize, y: usize| { let p = (y * small.0 + x) * 4; [small.2[p], small.2[p + 1], small.2[p + 2]] };
         assert_eq!((at(50, 50), at(200, 150), at(350, 250)), ([0, 0, 255], [0, 255, 0], [255, 0, 0]));
+    }
+
+    /// Watches that start and end one after another, each on a thread of its own with nothing else
+    /// going on (the last watch ending, a client that closes under it): that crashed now and then.
+    #[test]
+    #[ignore = "needs a Windows desktop: check.yml runs it by itself"]
+    fn comes_and_goes() {
+        let mut pictures = 0u32;
+        for round in 0..60 {
+            pictures += std::thread::spawn(move || {
+                // SAFETY: a plain window of this thread's own, closed at the end.
+                let hwnd = unsafe {
+                    let class: Vec<u16> = "devils-goes-test\0".encode_utf16().collect();
+                    let mut wc: wm::WNDCLASSW = std::mem::zeroed();
+                    wc.lpfnWndProc = Some(paint);
+                    wc.lpszClassName = class.as_ptr();
+                    wm::RegisterClassW(&wc);
+                    wm::CreateWindowExW(wm::WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), wm::WS_POPUP | wm::WS_VISIBLE, 0, 0, W, H, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+                };
+                let mut got = 0u32;
+                let Ok(mut capture) = Capture::start(hwnd as isize) else { return 0 };
+                for _ in 0..8 {
+                    // SAFETY: this thread's own window and messages.
+                    unsafe {
+                        gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+                        let mut msg: wm::MSG = std::mem::zeroed();
+                        while wm::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, wm::PM_REMOVE) != 0 {
+                            wm::DispatchMessageW(&msg);
+                        }
+                    }
+                    got += u32::from(matches!(capture.look(&[], Some(400)), Ok(Some(_))));
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                // Every other time the client closes before its watch ends.
+                if round % 2 == 0 {
+                    drop(capture);
+                    // SAFETY: our own window.
+                    unsafe { wm::DestroyWindow(hwnd) };
+                } else {
+                    // SAFETY: our own window.
+                    unsafe { wm::DestroyWindow(hwnd) };
+                    drop(capture);
+                }
+                got
+            })
+            .join()
+            .expect("a watch crashed");
+        }
+        eprintln!("COMES AND GOES: {pictures} pictures over 60 watches");
     }
 
     /// Several clients watched at once: each thread captures and writes its own clips, starting and

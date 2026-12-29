@@ -34,6 +34,7 @@
 <div id="box">
   <div class="head"><b id="title">…</b><span class="chip main" id="edit">Arrange</span></div>
   <div class="row"><label class="tick"><input type="checkbox" id="shown"> Shown</label><label class="tick" title="Clicks go straight through to the game; switch with the pedal / hotkeys"><input type="checkbox" id="through"> Click-through</label></div>
+  <div class="row" id="throughNote" hidden style="color:#f0c040">Right-clicks go through it now too. To undo it later: this client's ⚙ → Its preview.</div>
   <div class="row" id="sqRow" hidden><span class="lab" title="Its stack squares (top right of the preview)">Squares</span><span id="sqs" style="display:flex;gap:5px;flex-wrap:wrap"></span></div>
   <div class="row"><span class="lab">Opacity</span><input type="range" id="opacity" min="20" max="100" step="5"></div>
   <div class="row"><span class="lab">Size</span>
@@ -83,6 +84,7 @@
     $("edit").textContent = st.edit ? "Done arranging" : "Arrange";
     $("shown").checked = !!st.enabled;
     $("through").checked = !!st.clickThrough;
+    $("throughNote").hidden = !st.clickThrough;
     $("opacity").value = String(Math.round((st.opacity || 1) * 100));
     $("snap").checked = !!st.snapOn;
     const square = st.cols === st.rows && presets.includes(st.cols);

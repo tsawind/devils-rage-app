@@ -96,6 +96,7 @@
   .bigbtn svg { width: 32px; height: 32px; stroke: #ff40aa; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
   .bigbtn b { font-size: 17px; font-weight: 600; margin-top: 4px; }
   .bigbtn span { color: var(--muted); font-size: 13px; }
+  [hidden] { display: none !important; }
   .power { width: 614px; margin-top: 12px; }
   .power .row { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
   .power select { background: #0d0d10; color: inherit; border: 1px solid #3a3a44; border-radius: 6px; padding: 3px 6px; font: inherit; }
@@ -138,9 +139,15 @@
   <div class="quick">
     <button id="qOpen" title="A live preview for each EVE client: click one to bring it to the front">Open previews</button>
     <button id="pClose" title="Close every preview (they open again with the next client, or Open previews)">Close previews</button>
+    <button id="qPreviewSettings" title="Every preview's settings in one place: shown, click-through, opacity, and its exact spot and size">Preview settings</button>
     <button id="qLaunch" title="Start this launch group in the EVE launcher (it must be open and signed in): Peepshow picks the group in the launcher's &quot;Pick a launch group&quot; box and presses its LAUNCH button. Right-click to choose another group.">Launch DailyLogin</button>
     <button id="qCloseAll" title="Close every EVE client, as the taskbar's &quot;Close all windows&quot; would (EVE may ask each one to confirm)">Close all clients</button>
+    <button id="qCloseSome" title="Close only the clients of one profile, for example DailyLogin, and keep the rest">Close a profile…</button>
     <button id="qApp" title="The corp's Devils Rage app (mapper, SeAT, cameras)" hidden>Devils Rage app</button>
+  </div>
+  <div class="pcard" id="closeBox" hidden>
+    <div class="line"><b>Close the clients of one profile</b><span style="flex:1"></span><button id="closeBoxHide">Hide</button></div>
+    <div id="closeList"></div>
   </div>
   <div class="pcard switches">
     <label title="Open the previews by themselves when EVE clients start"><input type="checkbox" id="pAuto"> Open previews by themselves</label>
@@ -194,7 +201,7 @@
       <h3>Previews</h3>
       <label title="Hide the preview of the client you're looking at; the rest stay"><input type="checkbox" id="pHide"> Hide the one in front</label>
       <label title="Previews drawn by the graphics card with Windows' own live thumbnails (smooth, almost no CPU). Untick to go back to pictures made by Peepshow."><input type="checkbox" id="pGpu"> Drawn by the graphics card</label>
-      <label title="The name, marks, stack squares and frame on each preview drawn by Peepshow itself, not a web page each (lighter: they keep working when the memory is full during a big launch). Untick to go back to the web previews."><input type="checkbox" id="pNative"> Name and frame drawn by Peepshow (no web pages)</label>
+      <label title="The name, marks, stack squares and frame on each preview drawn by Peepshow itself, not a web page each (lighter: they keep working when the memory is full during a big launch). Untick to go back to the web previews."><input type="checkbox" id="pNative"> Light names and frames</label>
       <label title="A square on every preview: ticked = that client is in the pedal / hotkey cycle. Click the square to take it in or out."><input type="checkbox" id="pGroup"> Hotkey group squares</label>
       <label title="See-through-ness of every preview at once (each client's own opacity still applies)">Opacity <input type="range" id="pOpacity" min="10" max="100" step="5" value="100"> <span id="pOpacityVal">100%</span></label>
       <div class="line" title="Width × height in pixels for every preview">Size <input type="number" id="pW" min="80" max="4000" step="10"> × <input type="number" id="pH" min="45" max="4000" step="10">
@@ -306,7 +313,7 @@
   invoke("preview_layout").then(l => { pHide.checked = !!(l && l.hide_active); pGpu.checked = !(l && l.gpu === false); pNative.checked = !(l && l.native === false); }).catch(() => {});
   pNative.addEventListener("change", () => invoke("set_previews_native", { on: pNative.checked }).catch(() => {}));
   pGpu.addEventListener("change", () => invoke("set_previews_gpu", { on: pGpu.checked }).catch(() => {}));
-  document.getElementById("pSettings").addEventListener("click", () => { location.href = "previews.html"; });
+  for (const id of ["pSettings", "qPreviewSettings"]) document.getElementById(id).addEventListener("click", () => { location.href = "previews.html"; });
   const pLogins = document.getElementById("pLogins");
   invoke("preview_layout").then(l => { pLogins.checked = !!(l && l.login_previews); }).catch(() => {});
   pLogins.addEventListener("change", () => invoke("set_previews_logins", { on: pLogins.checked }).catch(() => {}));
@@ -364,6 +371,7 @@
       list.append(b, document.createTextNode(" "));
     };
     if (st.every) {
+      if (!(st.off || []).length) list.textContent = "Every client has one. Take it off one client in that client's ⚙.";
       (st.off || []).forEach(name => chip(`${name} (off) ↺`, `Give ${name} its bar back`, () => invoke("clientbar_set", { name, on: true }).catch(() => {})));
     } else {
       if (!st.clients.length) { const s2 = document.createElement("span"); s2.className = "soon"; s2.style.margin = "0"; s2.textContent = "none yet"; list.append(s2); }
@@ -506,6 +514,52 @@
     const n = await invoke("close_all_clients").catch(() => 0);
     soon.textContent = n ? `Asked ${n} client${n === 1 ? "" : "s"} to close.` : "No EVE clients are open.";
   });
+  // 29 Dec (Tsa): close one profile's clients (DailyLogin's 32) and keep the one you play.
+  const closeBox = document.getElementById("closeBox"), closeList = document.getElementById("closeList");
+  let closeArmed = null, closeTimer = null, closeSeen = "";
+  async function showProfiles() {
+    if (closeBox.hidden) return;
+    const groups = await invoke("open_profiles").catch(() => []);
+    const seen = JSON.stringify([groups, closeArmed]);
+    if (seen === closeSeen) return;
+    closeSeen = seen;
+    closeList.textContent = "";
+    if (!groups.length) closeList.textContent = "No EVE clients are open.";
+    for (const g of groups) {
+      const line = document.createElement("div");
+      line.className = "line";
+      const n = g.in_game.length + g.at_login;
+      const what = document.createElement("span");
+      const who = [];
+      if (g.in_game.length) who.push(`in game: ${g.in_game.join(", ")}`);
+      if (g.at_login) who.push(`${g.at_login} at character select`);
+      what.textContent = `${g.profile ?? "Profile not known"} · ${n} client${n === 1 ? "" : "s"} · ${who.join(" · ")}`;
+      line.append(what);
+      if (g.profile !== null) {
+        const b = document.createElement("button");
+        const armed = closeArmed === g.profile;
+        b.textContent = armed ? `Click again: close ${n}` : `Close ${n === 1 ? "it" : `these ${n}`}`;
+        b.className = armed ? "on" : "";
+        b.addEventListener("click", async () => {
+          clearTimeout(closeTimer);
+          if (!armed) {
+            closeArmed = g.profile;
+            closeTimer = setTimeout(() => { closeArmed = null; showProfiles(); }, 5000);
+            return showProfiles();
+          }
+          closeArmed = null;
+          const asked = await invoke("close_profile_clients", { profile: g.profile }).catch(() => 0);
+          soon.textContent = asked ? `Asked ${asked} client${asked === 1 ? "" : "s"} in ${g.profile} to close.` : `No clients in ${g.profile} are open any more.`;
+          showProfiles();
+        });
+        line.append(b);
+      }
+      closeList.append(line);
+    }
+  }
+  document.getElementById("qCloseSome").addEventListener("click", () => { closeBox.hidden = !closeBox.hidden; closeSeen = ""; showProfiles(); });
+  document.getElementById("closeBoxHide").addEventListener("click", () => { closeBox.hidden = true; });
+  setInterval(showProfiles, 2000);
   document.getElementById("pClose").addEventListener("click", async () => { await invoke("close_previews").catch(() => {}); showEdit(false); soon.textContent = "Previews closed."; });
 
 </script>

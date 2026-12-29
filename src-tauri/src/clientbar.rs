@@ -2289,6 +2289,61 @@ pub fn close_all_clients() -> usize {
     clients.len()
 }
 
+/// The open clients of one settings profile.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ProfileClients {
+    /// `None`: which profile they use couldn't be read, so they're never closed as a group.
+    pub profile: Option<String>,
+    /// Characters in the game.
+    pub in_game: Vec<String>,
+    /// How many sit at the login or character-select screen.
+    pub at_login: usize,
+}
+
+/// Groups (name, profile, at the login screen?) by profile, the most clients first and the
+/// unknown ones last.
+fn by_profile(clients: impl IntoIterator<Item = (String, Option<String>, bool)>) -> Vec<ProfileClients> {
+    let mut groups: Vec<ProfileClients> = Vec::new();
+    for (name, profile, login) in clients {
+        let same = |g: &ProfileClients| match (&g.profile, &profile) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (None, None) => true,
+            _ => false,
+        };
+        let at = groups.iter().position(same).unwrap_or_else(|| {
+            groups.push(ProfileClients { profile: profile.clone(), in_game: Vec::new(), at_login: 0 });
+            groups.len() - 1
+        });
+        if login {
+            groups[at].at_login += 1;
+        } else {
+            groups[at].in_game.push(name);
+        }
+    }
+    groups.sort_by_key(|g| (g.profile.is_none(), std::cmp::Reverse(g.in_game.len() + g.at_login), g.profile.clone()));
+    groups
+}
+
+/// 29 Dec (Tsa: 32 daily-login clients to close, and the one he plays to keep): which profiles
+/// are open, and with how many clients.
+#[tauri::command]
+pub fn open_profiles() -> Vec<ProfileClients> {
+    let logins = crate::clipboard::open_login_windows();
+    by_profile(crate::clipboard::open_clients().into_iter().map(|(name, handle)| (name, crate::startline::settings_folder_of_window(handle), logins.contains(&handle))))
+}
+
+/// Asks every client of one profile to close, as each one's ✕ would. Returns how many were asked.
+#[tauri::command]
+pub fn close_profile_clients(profile: String) -> usize {
+    // No client is called "": everyone in the profile.
+    let clients = sharing_clients("", &profile);
+    for (_, handle) in &clients {
+        win::close(*handle);
+    }
+    log::info!("clients: asked the {} EVE clients in settings_{profile} to close", clients.len());
+    clients.len()
+}
+
 /// Back to the client after using the bar (the bar took the focus when clicked).
 #[tauri::command]
 pub fn clientbar_focus_client(name: String) {
@@ -2330,6 +2385,19 @@ mod tests {
     use super::*;
 
     const WORK: Spot = Spot { x: 0, y: 0, w: 3840, h: 2112 };
+
+    #[test]
+    fn open_clients_are_grouped_by_their_profile() {
+        let client = |name: &str, profile: Option<&str>, login| (name.to_string(), profile.map(str::to_string), login);
+        let mut open = vec![client("MarioSquirrel", Some("10"), false), client("Login 40", None, true)];
+        open.extend((1..=32).map(|n| client(&format!("Login {n}"), Some(if n == 1 { "dailylogin" } else { "DailyLogin" }), true)));
+        let groups = by_profile(open);
+        assert_eq!(groups.len(), 3);
+        assert_eq!((groups[0].at_login, groups[0].in_game.len()), (32, 0));
+        assert_eq!((groups[1].profile.as_deref(), groups[1].in_game.as_slice()), (Some("10"), ["MarioSquirrel".to_string()].as_slice()));
+        // Not known which profile: last, and apart from the rest.
+        assert_eq!((groups[2].profile.as_deref(), groups[2].at_login), (None, 1));
+    }
 
     #[test]
     fn a_login_screen_near_a_fixed_characters_spot_keeps_its_size() {
