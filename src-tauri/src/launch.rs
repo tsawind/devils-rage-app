@@ -2612,16 +2612,17 @@ mod hotkeys {
     /// 30 Nov: with a key on several groups (or a group's login screens and another's pedal on
     /// one key), it goes to the one whose clients include the one in front: the one it went to
     /// last if that still does, else the first. Nothing of any of them in front: the last one.
-    pub fn fired(app: &AppHandle, shortcut: &Shortcut) {
+    /// Returns the window it brought forward.
+    pub fn fired(app: &AppHandle, shortcut: &Shortcut) -> Option<isize> {
         let hits: Vec<(String, bool)> = BOUND.lock().unwrap().iter().filter(|(s, _, _)| s == shortcut).map(|(_, id, fwd)| (id.clone(), *fwd)).collect();
-        let Some((first, _)) = hits.first() else { return };
+        let (first, _) = hits.first()?;
         if first == "replay:save" {
             crate::replay::save_from_hotkey(app);
-            return;
+            return None;
         }
         if let Some(client) = first.strip_prefix("client:") {
             crate::clientkeys::bring(app, client);
-            return;
+            return None;
         }
         // 6 Dec: the stacks (pedal keys) and the launch groups (login-screen keys).
         let mut groups = all_groups(app);
@@ -2656,7 +2657,7 @@ mod hotkeys {
         let rank = |binding: &str| if binding.starts_with("logins:") { 0 } else { stack_ids.iter().position(|s| s == binding).map_or(usize::MAX, |i| i + 1) };
         let ranked: Vec<(usize, usize, bool)> = candidates.iter().map(|c| (rank(&c.0), open_in(&c.3), Some(&c.0) == last.as_ref())).collect();
         let chosen = super::shared_key_pick(&ranked).and_then(|i| candidates.get(i));
-        let Some((group_id, forward, group, order)) = chosen.cloned() else { return };
+        let (group_id, forward, group, order) = chosen.cloned()?;
         log::info!("pedal: {} {} ({} open in it; front: {})", group.name, if forward { "next" } else { "back" }, open_in(&order), front_names.first().map_or("not a client", String::as_str));
         *LAST.lock().unwrap() = Some(group_id.clone());
         let mut open: HashSet<String> = clients.iter().map(|(name, _)| name.clone()).collect();
@@ -2694,7 +2695,15 @@ mod hotkeys {
             };
             crate::previews::push_active(app, Some(&next).filter(|n| !n.starts_with("login:")).map(String::as_str));
             log::info!("cycle {}: brought {next} forward", group.name);
+            return handle_of(&next);
         }
+        None
+    }
+
+    /// 29 Dec: a key that goes through a stack or the login screens (not one client's own key,
+    /// or Save replay): holding it can keep going.
+    pub fn cycles(shortcut: &Shortcut) -> bool {
+        BOUND.lock().unwrap().iter().any(|(s, id, _)| s == shortcut && id != "replay:save" && !id.starts_with("client:"))
     }
 }
 
@@ -2746,8 +2755,17 @@ pub fn resume_cycle_hotkeys(app: AppHandle) {
 }
 
 #[cfg(desktop)]
-pub fn cycle_shortcut_fired(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcut) {
-    hotkeys::fired(app, shortcut);
+pub fn cycle_shortcut_fired(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcut) -> Option<isize> {
+    hotkeys::fired(app, shortcut)
+}
+
+#[cfg(desktop)]
+pub fn shortcut_cycles(shortcut: &tauri_plugin_global_shortcut::Shortcut) -> bool {
+    hotkeys::cycles(shortcut)
+}
+
+pub fn hold_file(app: &AppHandle) -> Option<PathBuf> {
+    config_file(app, "pedal-hold.json")
 }
 
 #[cfg(test)]
