@@ -207,7 +207,7 @@
       <label title="Previews drawn by the graphics card with Windows' own live thumbnails (smooth, almost no CPU). Untick to go back to pictures made by Peepshow."><input type="checkbox" id="pGpu"> Drawn by the graphics card</label>
       <label title="The name, marks, stack squares and frame on each preview drawn by Peepshow itself, not a web page each (lighter: they keep working when the memory is full during a big launch). Untick to go back to the web previews."><input type="checkbox" id="pNative"> Light names and frames</label>
       <label title="A square on every preview: ticked = that client is in the pedal / hotkey cycle. Click the square to take it in or out."><input type="checkbox" id="pGroup"> Hotkey group squares</label>
-      <label title="See-through-ness of every preview at once (each client's own opacity still applies)">Opacity <input type="range" id="pOpacity" min="10" max="100" step="5" value="100"> <span id="pOpacityVal">100%</span></label>
+      <label title="100% is solid; lower lets you see what's behind the previews (each client's own opacity still applies)">Opacity <input type="range" id="pOpacity" min="10" max="100" step="5" value="100"> <span id="pOpacityVal">100% (solid)</span></label>
       <div class="line" title="Width × height in pixels for every preview">Size <input type="number" id="pW" min="80" max="4000" step="10"> × <input type="number" id="pH" min="45" max="4000" step="10">
         <button id="pSame" title="Make every preview this size (open ones and the saved spots of the rest)">Set</button>
         <button id="pSmaller" title="Every preview 10% smaller">−</button><button id="pBigger" title="Every preview 10% bigger">+</button></div>
@@ -315,7 +315,7 @@
   invoke("preview_layout").then(l => {
     showEdit(!!(l && l.edit));
     const pct = Math.round(((l && l.opacity) || 1) * 100);
-    pOpacity.value = String(pct); pOpacityVal.textContent = pct + "%";
+    pOpacity.value = String(pct); pOpacityVal.textContent = pct + (pct >= 100 ? "% (solid)" : "%");
   }).catch(() => {});
   const pAuto = document.getElementById("pAuto");
   invoke("preview_layout").then(l => { pAuto.checked = !l || l.auto_open !== false; }).catch(() => {});
@@ -412,7 +412,7 @@
   document.getElementById("cwRemember").addEventListener("click", () => cwSay("client_windows_remember"));
   document.getElementById("cwPlace").addEventListener("click", () => cwSay("client_windows_place"));
   pOpacity.addEventListener("input", () => {
-    pOpacityVal.textContent = pOpacity.value + "%";
+    pOpacityVal.textContent = pOpacity.value + (Number(pOpacity.value) >= 100 ? "% (solid)" : "%");
     invoke("set_previews_opacity", { opacity: Number(pOpacity.value) / 100 }).catch(() => {});
   });
   pEdit.addEventListener("click", async () => {

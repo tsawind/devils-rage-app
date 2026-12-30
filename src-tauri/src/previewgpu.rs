@@ -109,9 +109,11 @@ pub fn sync(previews: &[Wanted]) {
     let mut turned = Vec::new();
     for Wanted { label, overlay, source, opacity, through } in previews {
         let Some(h) = hosts.get_mut(label) else { continue };
-        if *through != h.through {
+        let alpha = (opacity.clamp(0.05, 1.0) * 255.0).round() as u8;
+        if *through != h.through || alpha != h.opacity {
             h.through = *through;
-            turned.push((h.host, h.through));
+            h.opacity = alpha;
+            turned.push((h.host, h.through, h.opacity));
         }
         if let Some(src) = source.filter(|s| *s != h.source) {
             if let Some(thumb) = imp::retarget(h.host, h.thumb, src) {
@@ -126,23 +128,21 @@ pub fn sync(previews: &[Wanted]) {
         // dev.311: no picture to show (its client closed or is minimized): no host either, or
         // it's a black box on screen (28 Nov: dead previews left black boxes over a client).
         let shown = shown && src_size.0 > 0 && src_size.1 > 0;
-        let alpha = (opacity.clamp(0.05, 1.0) * 255.0).round() as u8;
         if rect != h.rect || shown != h.shown {
             imp::place(h.host, *overlay, rect, shown);
         }
-        if rect != h.rect || src_size != h.src_size || alpha != h.opacity || shown != h.shown {
-            imp::show_thumb(h.thumb, (rect.2, rect.3), src_size, alpha, shown);
+        if rect != h.rect || src_size != h.src_size || shown != h.shown {
+            imp::show_thumb(h.thumb, (rect.2, rect.3), src_size, shown);
         }
         h.rect = rect;
         h.shown = shown;
-        h.opacity = alpha;
         h.src_size = src_size;
     }
     drop(guard);
     // On the windows' own thread, and with HOSTS free: a style change waits for that thread, which
     // may be waiting for HOSTS itself.
     if !turned.is_empty() {
-        crate::mainthread::run(move |_| turned.into_iter().for_each(|(host, on)| imp::let_through(host, on)));
+        crate::mainthread::run(move |_| turned.into_iter().for_each(|(host, through, alpha)| imp::set_look(host, through, alpha)));
     }
 }
 
@@ -292,25 +292,27 @@ mod imp {
     /// 29 Dec (Tsa: a finger over a click-through preview, and nothing under it could be clicked):
     /// Windows only lets the mouse through a window that's both layered and transparent. The
     /// preview window on top was, this one wasn't, so it took the clicks.
-    pub fn let_through(host: isize, on: bool) {
+    ///
+    /// And (Tsa: "100% opacity doesn't seem very see-through"): the whole window is made
+    /// see-through, not the picture in it. The picture alone only got darker, over this window's
+    /// black.
+    pub fn set_look(host: isize, through: bool, alpha: u8) {
         // SAFETY: our own window's styles; a layered window shows nothing until its alpha is set.
         unsafe {
-            let ex = GetWindowLongPtrW(host as _, GWL_EXSTYLE) as u32;
-            let ex = if on { ex | WS_EX_LAYERED } else { ex & !WS_EX_LAYERED };
+            let ex = GetWindowLongPtrW(host as _, GWL_EXSTYLE) as u32 | WS_EX_LAYERED;
+            let ex = if through { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT };
             SetWindowLongPtrW(host as _, GWL_EXSTYLE, ex as isize);
-            if on {
-                SetLayeredWindowAttributes(host as _, 0, 255, LWA_ALPHA);
-            }
+            SetLayeredWindowAttributes(host as _, 0, alpha, LWA_ALPHA);
         }
     }
 
-    pub fn show_thumb(thumb: isize, boxed: (i32, i32), src: (i32, i32), opacity: u8, shown: bool) {
+    pub fn show_thumb(thumb: isize, boxed: (i32, i32), src: (i32, i32), shown: bool) {
         let (l, t, r, b) = super::contain(boxed, src);
         let props = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: TNP_RECTDESTINATION | TNP_OPACITY | TNP_VISIBLE | TNP_SOURCECLIENTAREAONLY,
             rcDestination: RECT { left: l, top: t, right: r, bottom: b },
             rcSource: RECT::default(),
-            opacity,
+            opacity: 255,
             fVisible: shown.into(),
             fSourceClientAreaOnly: true.into(),
         };
@@ -334,9 +336,9 @@ mod imp {
     pub fn client_size(_source: isize) -> (i32, i32) {
         (0, 0)
     }
-    pub fn let_through(_host: isize, _on: bool) {}
+    pub fn set_look(_host: isize, _through: bool, _alpha: u8) {}
     pub fn place(_host: isize, _overlay: isize, _rect: (i32, i32, i32, i32), _shown: bool) {}
-    pub fn show_thumb(_thumb: isize, _boxed: (i32, i32), _src: (i32, i32), _opacity: u8, _shown: bool) {}
+    pub fn show_thumb(_thumb: isize, _boxed: (i32, i32), _src: (i32, i32), _shown: bool) {}
 }
 
 #[cfg(test)]
@@ -404,7 +406,7 @@ mod tests {
         pump(300);
         let (host, thumb) = super::imp::create(overlay, source).expect("a thumbnail");
         super::imp::place(host, overlay, (150, 130, 160, 90), true);
-        super::imp::show_thumb(thumb, (160, 90), (320, 180), 255, true);
+        super::imp::show_thumb(thumb, (160, 90), (320, 180), true);
         unsafe { ShowWindow(overlay as _, SW_HIDE) };
         let at = || {
             pump(600);
@@ -417,12 +419,17 @@ mod tests {
         };
         let name = |h: isize| if h == under { "under" } else if h == host { "picture" } else { "other" };
         let before = at();
-        super::imp::let_through(host, true);
+        super::imp::set_look(host, true, 255);
         let on = at();
-        super::imp::let_through(host, false);
+        super::imp::set_look(host, false, 255);
         let off = at();
-        println!("mouse finds: before {}, click-through {}, off again {}; picture {:06x} {:06x} {:06x}", name(before.0), name(on.0), name(off.0), before.1, on.1, off.1);
+        super::imp::set_look(host, true, 128);
+        let half = at();
+        println!("mouse finds: before {}, click-through {}, off again {}; picture {:06x} {:06x} {:06x}, half {:06x}", name(before.0), name(on.0), name(off.0), before.1, on.1, off.1, half.1);
         assert_eq!((name(before.0), name(on.0), name(off.0)), ("picture", "under", "picture"));
         assert_eq!((before.1, on.1, off.1), (0x0000ff, 0x0000ff, 0x0000ff), "the picture (red) stays");
+        // Half see-through: the picture's red and the green of the window under it, no black.
+        let (red, green) = (half.1 & 0xff, (half.1 >> 8) & 0xff);
+        assert!((0x60..=0xa0).contains(&red) && (0x60..=0xa0).contains(&green), "half: {:06x}", half.1);
     }
 }
