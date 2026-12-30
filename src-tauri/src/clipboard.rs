@@ -10,7 +10,7 @@
 //! sent to the EVE client.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
@@ -20,6 +20,26 @@ use crate::settings;
 static LAST_WRITTEN: Mutex<Option<String>> = Mutex::new(None);
 /// What Settings shows: the last scan handed over ("Tsawind, 12 signatures").
 static LAST_SCAN: Mutex<Option<String>> = Mutex::new(None);
+
+/// 29 Dec: a D-scan that shows the same as before, copied again, is news too (they're still
+/// there), but one copy can count more than once in Windows' eyes for a moment.
+const SAME_COPY: Duration = Duration::from_secs(2);
+
+/// Windows' count of clipboard changes: it moves on when the same text is copied again.
+#[cfg(windows)]
+fn copy_number() -> u32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+    }
+    // SAFETY: a plain query without arguments.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+#[cfg(not(windows))]
+fn copy_number() -> u32 {
+    0
+}
 
 pub fn last_scan() -> Option<String> {
     LAST_SCAN.lock().unwrap().clone()
@@ -43,6 +63,7 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut clipboard: Option<arboard::Clipboard> = None;
         let mut last_seen: Option<String> = None;
+        let mut last_copy = (copy_number(), Instant::now());
         loop {
             std::thread::sleep(Duration::from_millis(400));
             let wanted = settings::load(&app).clipboard_scans()
@@ -68,9 +89,12 @@ pub fn start(app: AppHandle) {
 
             // The first look only learns what's there already (no paste of an old copy at start).
             let first = last_seen.is_none();
-            if last_seen.as_deref() == Some(text.as_str()) {
+            let copy = copy_number();
+            let copied_again = copy != last_copy.0 && last_copy.1.elapsed() >= SAME_COPY;
+            if last_seen.as_deref() == Some(text.as_str()) && !(copied_again && dscan_lines(&text) > 0) {
                 continue;
             }
+            last_copy = (copy, Instant::now());
             last_seen = Some(text.clone());
             if first || LAST_WRITTEN.lock().unwrap().as_deref() == Some(text.as_str()) {
                 continue;

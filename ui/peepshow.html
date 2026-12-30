@@ -157,6 +157,10 @@
     <label title="Start Peepshow when Windows starts"><input type="checkbox" id="psAuto"> Start Peepshow with Windows</label>
     <label title="Started with Windows, Peepshow stays in the tray (no window) until you open it" id="psMinBox" hidden><input type="checkbox" id="psMin"> Start minimized (in the tray)</label>
   </div>
+  <div class="pcard" id="holdBox" style="width:614px;margin-top:12px">
+    <div class="line"><label style="flex:1" title="Keep the pedal (or cycle key) down and it goes on to the next client by itself until you let go. It waits while any other key or a mouse button is down, so a held key never runs through your clients."><input type="checkbox" id="phOn"> Hold the pedal to keep going through the clients</label>
+      <input type="range" id="phMs" min="150" max="1500" step="50" value="500" aria-label="Time on each client"> <span id="phVal" style="min-width:6.5em;text-align:right">0.50 s each</span></div>
+  </div>
   <details class="more" id="powerBox"><summary>Client power: clients you're not looking at</summary>
   <!-- 28 Nov: clients you're not looking at use less of the PC. -->
     <div class="pcard power">
@@ -258,6 +262,14 @@
   const qApp = document.getElementById("qApp");
   invoke("peepshow_app_installed").then(yes => { qApp.hidden = !yes; }).catch(() => {});
   qApp.addEventListener("click", async () => { try { soon.textContent = await invoke("open_devils_app"); } catch (e) { soon.textContent = String(e); } });
+  // 29 Dec (Tsa): hold the pedal to keep cycling, and how long on each client.
+  const phOn = document.getElementById("phOn"), phMs = document.getElementById("phMs"), phVal = document.getElementById("phVal");
+  const phShow = () => { phVal.textContent = (phMs.value / 1000).toFixed(2) + " s each"; phMs.disabled = !phOn.checked; };
+  invoke("pedal_hold_get").then(h => { phOn.checked = h.on; phMs.value = h.ms; phShow(); }).catch(() => {});
+  const phSave = () => { phShow(); invoke("pedal_hold_set", { hold: { on: phOn.checked, ms: Number(phMs.value) } }).catch(e => { soon.textContent = String(e); }); };
+  phOn.addEventListener("change", phSave);
+  phMs.addEventListener("input", phShow);
+  phMs.addEventListener("change", phSave);
   // 28 Nov: client power.
   const cpLevel = document.getElementById("cpLevel"), cpTrim = document.getElementById("cpTrim"), cpTrimLogins = document.getElementById("cpTrimLogins"), cpMakeRoom = document.getElementById("cpMakeRoom");
   const cpTarget = document.getElementById("cpTarget"), cpTargetBox = document.getElementById("cpTargetBox");

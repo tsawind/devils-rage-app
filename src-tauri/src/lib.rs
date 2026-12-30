@@ -66,6 +66,7 @@ mod eveapps;
 mod location;
 mod mainwindow;
 mod parsec;
+mod pedalhold;
 mod piscan;
 mod planetscan;
 mod previews;
@@ -690,6 +691,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                     .with_handler(|app, shortcut, event| {
                         if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                             launch::cycle_shortcut_fired(app, shortcut);
+                            pedalhold::pressed(app, shortcut);
+                        } else {
+                            pedalhold::released(shortcut);
                         }
                     })
                     .build(),
@@ -829,6 +833,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::stack_order,
             launch::stacks_get,
             launch::stacks_save,
+            pedalhold::pedal_hold_get,
+            pedalhold::pedal_hold_set,
             launch::save_group_order,
             launch::group_order,
             clientbar::clientbar_title,
