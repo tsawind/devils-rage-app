@@ -3,9 +3,10 @@
 //!
 //! It only does what tapping the pedal does: bring the next window forward. Nothing is sent to
 //! EVE. It waits while any other key or a mouse button is down: a held F1 must never run through
-//! the clients one after another. 29 Dec (Tsa: "it stops in the middle of doing something if I hold
-//! it"): a click or key press no longer starts the wait over; it goes on in its rhythm, a moment
-//! after the key or button is let go.
+//! the clients one after another. 29 Dec (Tsa: "Don't let it change the real time rythm, I want to
+//! hold the pedal to cycle, then just enough time to do a task on each client"): the beat runs from
+//! the press at the pace set, whatever is clicked or pressed. Only a key or button still down at
+//! the beat holds that one switch back, until it's let go; the beats after it stay where they were.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -16,8 +17,6 @@ const MIN_MS: u64 = 150;
 const MAX_MS: u64 = 3000;
 /// A tap never turns into a hold.
 const FIRST: Duration = Duration::from_millis(400);
-/// After a click or key press is let go: the client gets it before the next one comes forward.
-const SETTLE: Duration = Duration::from_millis(150);
 /// The pedal counts as let go after this many looks (20 ms each) in a row without it.
 const LET_GO: u32 = 3;
 
@@ -81,7 +80,7 @@ pub fn pressed(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
         let Some(hold) = crate::mainthread::app().map(load).filter(|h| h.on) else { return };
         let step = Duration::from_millis(hold.ms.clamp(MIN_MS, MAX_MS));
         let mut next = mine.1 + step.max(FIRST);
-        let (mut busy_until, mut ups, mut steps) = (mine.1, 0u32, 0u32);
+        let (mut ups, mut steps) = (0u32, 0u32);
         loop {
             std::thread::sleep(Duration::from_millis(20));
             if *HELD.lock().unwrap() != Some(mine) {
@@ -96,9 +95,7 @@ pub fn pressed(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
                     }
                     return;
                 }
-                Keys::PedalUp => {}
-                Keys::Others => busy_until = Instant::now() + SETTLE,
-                Keys::PedalOnly if Instant::now() >= next.max(busy_until) => {
+                Keys::PedalOnly if Instant::now() >= next => {
                     steps += 1;
                     // Still loading or a busy PC: the same client is tried again, none is skipped.
                     let started = Instant::now();
@@ -108,12 +105,22 @@ pub fn pressed(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
                     if started.elapsed() > Duration::from_millis(400) {
                         log::info!("holding the pedal: that step took {} ms", started.elapsed().as_millis());
                     }
-                    next = Instant::now() + step;
+                    next = next_beat(next, started, step);
                 }
-                Keys::PedalOnly => {}
+                _ => {}
             }
         }
     });
+}
+
+/// The beat after `beat`, whose switch really came at `now` (later when a key was still down): on
+/// the same rhythm, and never so soon that the client just brought up gets less than half its time.
+fn next_beat(beat: Instant, now: Instant, step: Duration) -> Instant {
+    let mut next = beat + step;
+    while next < now + step / 2 {
+        next += step;
+    }
+    next
 }
 
 #[derive(Debug, PartialEq)]
@@ -265,6 +272,24 @@ mod tests {
         }
         // The pedal let go with a module key still down: never goes on.
         assert_eq!(state(&[F1], Some(F13), false), Keys::PedalUp);
+    }
+
+    #[test]
+    fn clicks_never_change_the_beat() {
+        let (start, step) = (Instant::now(), Duration::from_millis(500));
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        // On time, or held back a little by a key still down: the next beat stays on the half second.
+        assert_eq!(next_beat(at(500), at(500), step), at(1000));
+        assert_eq!(next_beat(at(500), at(740), step), at(1000));
+        // Held back most of a beat, or several: the client gets its time, back on the same rhythm.
+        assert_eq!(next_beat(at(500), at(900), step), at(1500));
+        assert_eq!(next_beat(at(500), at(2600), step), at(3000));
+        // Ten looks a little late each don't add up.
+        let mut beat = at(500);
+        for _ in 0..10 {
+            beat = next_beat(beat, beat + Duration::from_millis(19), step);
+        }
+        assert_eq!(beat, at(5500));
     }
 
     #[test]
