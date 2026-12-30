@@ -61,6 +61,10 @@ pub struct Group {
     /// …and every character on these accounts (Your accounts' names). This PC's groups only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<String>,
+    /// 29 Dec: someone dragged its rows into an order of their own (not saved here: from the
+    /// group's prefs).
+    #[serde(skip)]
+    pub dragged: bool,
 }
 
 /// Members in this PC's dragged order: listed ones first, in that order, then the rest as they were.
@@ -115,6 +119,7 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
                 out
             };
             Group {
+                dragged: false,
             id: g.id,
             name: g.name.chars().take(60).collect(),
             members,
@@ -1215,7 +1220,7 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
             } else if p.login_screens {
                 members.push(crate::cycle::LOGIN_SCREENS.to_string());
             }
-            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_pick: p.stack_pick, stack_order: p.stack_order, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
+            Group { dragged: !p.order.is_empty(), id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_pick: p.stack_pick, stack_order: p.stack_order, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
         })
         .collect();
     let mut local = load(app).groups;
@@ -1926,7 +1931,7 @@ pub struct StackDef {
     /// Taken out of this stack altogether.
     #[serde(default)]
     pub hidden: Vec<String>,
-    /// Who leads the cycle, of those in `joined`; the rest follow in launch order.
+    /// Before 29 Dec: the cycle order. Not used any more (see `stack_as_group`).
     #[serde(default)]
     pub order: Vec<String>,
     /// 7 Dec (Tsa: remove squares from the previews): no square for this stack on the previews.
@@ -2032,11 +2037,11 @@ fn slot_in(members: &mut Vec<String>, name: &str, by_account: bool, account: &Ha
 
 /// A stack as the cycling code's `Group`: its own members, then its launch groups' members.
 ///
-/// 29 Dec (Tsa: "my pedal order is off somehow"): the order is that of the launch group that's
-/// running (the most of its clients open, else the smaller one); anyone from the stack's other
-/// groups is slotted in by account number.
-/// Only who was put in from their preview's square leads; ticking a square used to freeze the
-/// whole list as it stood, so what older versions saved in `order` counts for those alone.
+/// 29 Dec (Tsa: "my pedal order is off somehow"): by account number, as the previews are stacked.
+/// Only when the launch group that's running (the most of its clients open, else the smaller one)
+/// has rows someone dragged does that group keep its own order, with the others slotted in.
+/// Ticking a square used to put its character first and freeze the whole list like that: ticked
+/// from top to bottom, the pedal went backwards. What older versions saved in `order` is ignored.
 fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap<String, String>, facts: &PedalFacts) -> Group {
     // 7 Dec (Tsa: "get rid of all the characters in the Stacks"): a stack's characters come from
     // its launch groups only: the ones placed in it (place_in_stacks).
@@ -2049,7 +2054,7 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
     for (i, g) in mine.into_iter().enumerate() {
         for m in g.members.iter().filter(|m| placed.get(*m).is_some_and(|p| *p == d.id)) {
             if !members.contains(m) {
-                slot_in(&mut members, m, i > 0, &facts.account);
+                slot_in(&mut members, m, i > 0 || !g.dragged, &facts.account);
             }
         }
     }
@@ -2059,8 +2064,6 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
             slot_in(&mut members, m, true, &facts.account);
         }
     }
-    let leads: Vec<&String> = d.order.iter().filter(|o| d.joined.iter().any(|j| joined_as(j, o))).collect();
-    members.sort_by_key(|m| leads.iter().position(|o| *o == m).unwrap_or(usize::MAX));
     Group {
         id: d.id.clone(),
         name: d.name.clone(),
@@ -2387,18 +2390,12 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
     d.skipped.retain(|s| s != name);
     if on {
         // 7 Dec (Tsa: "when I check the red square, Tsawind moves to the bottom left, on top of the
-        // stack of DPS"): it joins (straight, when no launch group put it there) and leads the
-        // cycle; its window moves to the stack's spot and comes to the front.
+        // stack of DPS"): it joins (straight, when no launch group put it there); its window moves to the stack's spot and comes to the front.
         d.hidden.retain(|s| s != name);
         if !natural {
             d.joined.push(format!("{name}|{}", running_profile(name)));
         }
-        // Its own launch group's characters keep their place in the group's order.
-        let joined = d.joined.clone();
-        d.order.retain(|o| o != name && joined.iter().any(|j| joined_as(j, o)));
-        if d.joined.iter().any(|j| joined_as(j, name)) {
-            d.order.insert(0, name.to_string());
-        }
+        d.order.clear();
     } else if d.joined.iter().any(|j| joined_as(j, name)) {
         // Joined from its preview: unticking takes it out again (its window goes home).
         d.joined.retain(|j| !joined_as(j, name));
@@ -2958,7 +2955,7 @@ mod tests {
     fn the_pedal_follows_the_launch_group_that_is_running() {
         let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<String>>();
         let group = |id: &str, members: &[&str]| Group { id: id.into(), name: id.into(), members: list(members), ..Default::default() };
-        let groups = vec![group("pi", &["Lloyd", "Delta", "Mai", "William"]), group("daisy2", &["Darkness", "Delta", "Mai", "Lloyd", "Nancy"])];
+        let mut groups = vec![Group { dragged: true, ..group("pi", &["Lloyd", "Delta", "Mai", "William"]) }, group("daisy2", &["Darkness", "Delta", "Mai", "Lloyd", "Nancy"])];
         // An older version saved the whole list when a square was ticked.
         let d = super::StackDef { id: "dps".into(), groups: list(&["pi", "daisy2"]), order: list(&["Tsawind", "Mai", "Lloyd", "Delta"]), joined: vec!["Tsawind|1".into()], ..Default::default() };
         let mut placed = super::place_in_stacks(std::slice::from_ref(&d), &groups, &[]);
@@ -2972,6 +2969,13 @@ mod tests {
         assert_eq!(order(&["Delta", "Mai", "Lloyd", "William"]), list(&["Tsawind", "Darkness", "Lloyd", "Delta", "Mai", "William", "Nancy"]));
         // Nothing open: the stack's first group first.
         assert_eq!(order(&[]), list(&["Tsawind", "Darkness", "Lloyd", "Delta", "Mai", "William", "Nancy"]));
+        // Not dragged by anyone: by account, whatever order the group's list came in.
+        groups[0].dragged = false;
+        assert_eq!(super::stack_as_group(&d, 0, &groups, &placed, &super::PedalFacts { open: list(&["Delta", "Mai", "Lloyd", "William"]).into_iter().collect(), account: account.clone() }).members, list(&["Tsawind", "Darkness", "Delta", "William", "Mai", "Lloyd", "Nancy"]));
+        // Squares ticked one after another don't turn it round.
+        let ticked = super::StackDef { id: "logi".into(), order: list(&["Lloyd", "Mai", "Delta"]), joined: list(&["Delta|4", "Mai|9", "Lloyd|12"]), ..Default::default() };
+        let placed = list(&["Delta", "Mai", "Lloyd"]).into_iter().map(|n| (n, "logi".to_string())).collect();
+        assert_eq!(super::stack_as_group(&ticked, 0, &[], &placed, &super::PedalFacts { account, ..Default::default() }).members, list(&["Delta", "Mai", "Lloyd"]));
     }
 
     #[test]
