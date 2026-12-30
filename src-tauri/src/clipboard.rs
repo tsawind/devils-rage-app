@@ -370,13 +370,27 @@ fn visible_titled_windows() -> Vec<(String, isize)> {
         1
     }
 
+    // 29 Dec: the bars, previews, spots and client power each ask many times a second, often
+    // several times in one look: one answer serves them all for a moment.
+    let mut latest = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, windows)) = latest.as_ref() {
+        if at.elapsed() < WINDOWS_FOR {
+            return windows.clone();
+        }
+    }
     let mut windows: Vec<(String, isize)> = Vec::new();
     // SAFETY: the callback only touches `windows` through the pointer, during this call.
     unsafe {
         EnumWindows(Some(each), &mut windows as *mut Vec<(String, isize)> as LPARAM);
     }
+    *latest = Some((std::time::Instant::now(), windows.clone()));
     windows
 }
+
+#[cfg(windows)]
+static WINDOWS: Mutex<Option<(std::time::Instant, Vec<(String, isize)>)>> = Mutex::new(None);
+#[cfg(windows)]
+const WINDOWS_FOR: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// 28 Nov: a client's own window, not a message box it shows (EVE's "connection lost" box is
 /// titled "EVE" too: 29 of them were taken for new login screens, Login 34–62).

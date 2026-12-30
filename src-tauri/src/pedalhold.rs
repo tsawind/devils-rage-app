@@ -57,9 +57,8 @@ pub fn released(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
 
 /// Before the press's own switch: that is when Windows lets us ask (see `FreeToSwitch`).
 #[cfg(desktop)]
-pub fn pressed(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcut) {
-    let hold = load(app);
-    if !hold.on || !crate::launch::shortcut_cycles(shortcut) {
+pub fn pressed(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
+    if !crate::launch::shortcut_cycles(shortcut) {
         return;
     }
     let mine = (shortcut.id(), Instant::now());
@@ -68,6 +67,8 @@ pub fn pressed(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcu
     let free = FreeToSwitch::ask();
     std::thread::spawn(move || {
         let _free = free;
+        // Read here: the press itself never waits for the disk.
+        let Some(hold) = crate::mainthread::app().map(load).filter(|h| h.on) else { return };
         let step = Duration::from_millis(hold.ms.clamp(MIN_MS, MAX_MS));
         let mut next = mine.1 + step.max(FIRST);
         loop {

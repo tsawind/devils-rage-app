@@ -2524,7 +2524,82 @@ mod hotkeys {
     /// The binding a shared key went to last (it keeps going there while you're on its clients).
     static LAST: Mutex<Option<String>> = Mutex::new(None);
 
+    /// 29 Dec (Tsa: "pedal feels a little squishy", RAM and CPU full): who is in which group and
+    /// stack, in what order, worked out ahead. A press used to read and work through every group,
+    /// stack, account and launcher file (some twice) before it switched; now that happens only
+    /// after a client opened or closed or one of those files changed, and Peepshow does it before
+    /// the next press (see `keep_ready`).
+    struct Plan {
+        clients: Vec<(String, isize)>,
+        files: Vec<Option<(std::time::SystemTime, u64)>>,
+        /// Every client's start-up line had been read (its profile decides its group).
+        complete: bool,
+        made: std::time::Instant,
+        groups: Vec<Group>,
+        stack_ids: Vec<String>,
+    }
+
+    static PLAN: Mutex<Option<std::sync::Arc<Plan>>> = Mutex::new(None);
+    const PLAN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+    impl Plan {
+        fn fits(&self, clients: &[(String, isize)], files: &[Option<(std::time::SystemTime, u64)>], at_most: std::time::Duration) -> bool {
+            let age = self.made.elapsed();
+            self.clients == clients && self.files == files && age < at_most && (self.complete || age < std::time::Duration::from_secs(1))
+        }
+    }
+
+    fn plan(app: &AppHandle, clients: &[(String, isize)], at_most: std::time::Duration) -> std::sync::Arc<Plan> {
+        // Windows lists them front to back, so every switch changes the order: compared by name.
+        let mut clients = clients.to_vec();
+        clients.sort_unstable();
+        let files = crate::shared::group_file_stamps(app);
+        let ready = PLAN.lock().unwrap().clone();
+        if let Some(ready) = ready.filter(|p| p.fits(&clients, &files, at_most)) {
+            return ready;
+        }
+        // 6 Dec: the stacks (pedal keys) and the launch groups (login-screen keys).
+        let mut groups = all_groups(app);
+        let stack_ids: Vec<String> = super::load_stacks_with(app, &groups).into_iter().map(|d| d.id).collect();
+        let stacks = super::stack_groups_from(app, &groups);
+        groups.extend(stacks);
+        // 7 Dec: every login screen, for the login keys.
+        groups.push(Group { id: "all".into(), name: "Login screens".into(), members: vec![crate::cycle::LOGIN_SCREENS.to_string()], ..Default::default() });
+        let complete = clients.iter().all(|(_, h)| crate::startline::known_profile_of_window(*h).is_some());
+        let made = std::sync::Arc::new(Plan { clients, files, complete, made: std::time::Instant::now(), groups, stack_ids });
+        *PLAN.lock().unwrap() = Some(made.clone());
+        made
+    }
+
+    /// Worked out before the next press needs it (every 2 s; does nothing while it still fits).
+    pub fn keep_ready(app: &AppHandle) {
+        let clients = crate::clipboard::open_clients();
+        if !clients.is_empty() && !BOUND.lock().unwrap().is_empty() {
+            let _ = plan(app, &clients, PLAN_FOR / 2);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::Duration;
+
+        #[test]
+        fn the_plan_holds_until_a_client_or_a_file_changes() {
+            let at = Some((std::time::SystemTime::UNIX_EPOCH, 5));
+            let clients = vec![("A".to_string(), 1), ("B".to_string(), 2)];
+            let plan = |complete, age| Plan { clients: clients.clone(), files: vec![at, None], complete, made: std::time::Instant::now().checked_sub(Duration::from_secs(age)).unwrap(), groups: vec![], stack_ids: vec![] };
+            assert!(plan(true, 20).fits(&clients, &[at, None], PLAN_FOR));
+            assert!(!plan(true, 20).fits(&clients[..1], &[at, None], PLAN_FOR));
+            assert!(!plan(true, 20).fits(&clients, &[at, at], PLAN_FOR));
+            assert!(!plan(true, 61).fits(&clients, &[at, None], PLAN_FOR));
+            // A client whose profile isn't known yet: asked again soon.
+            assert!(plan(false, 0).fits(&clients, &[at, None], PLAN_FOR) && !plan(false, 2).fits(&clients, &[at, None], PLAN_FOR));
+        }
+    }
+
     pub fn register(app: &AppHandle) {
+        *PLAN.lock().unwrap() = None;
         let gs = app.global_shortcut();
         let _ = gs.unregister_all();
         let mut bound = BOUND.lock().unwrap();
@@ -2628,20 +2703,17 @@ mod hotkeys {
             crate::clientkeys::bring(app, client);
             return None;
         }
-        // 6 Dec: the stacks (pedal keys) and the launch groups (login-screen keys).
-        let mut groups = all_groups(app);
-        let stacks = super::stack_groups_from(app, &groups);
-        groups.extend(stacks);
-        // 7 Dec: every login screen, for the login keys.
-        groups.push(Group { id: "all".into(), name: "Login screens".into(), members: vec![crate::cycle::LOGIN_SCREENS.to_string()], ..Default::default() });
+        let started = std::time::Instant::now();
         // Every open client by name, login screens as "Login N" too (28 Nov).
         let clients = crate::clipboard::open_clients();
+        let plan = plan(app, &clients, PLAN_FOR);
+        let groups = &plan.groups;
         let number_of = |h: isize| clients.iter().find(|(_, c)| *c == h).and_then(|(n, _)| super::login_number(n)).unwrap_or(u32::MAX);
         let mut logins = crate::clipboard::open_login_windows();
         // 28 Nov: "Login screens" go Login 1, 2, 3… (they went by window age).
         logins.sort_by_key(|h| number_of(*h));
         let front = crate::clipboard::foreground_handle();
-        let front_names: Vec<String> = [clients.iter().find(|(_, h)| *h == front).map(|(n, _)| n.clone()), logins.contains(&front).then(|| format!("login:{front}")), crate::clipboard::foreground_client()].into_iter().flatten().collect();
+        let front_names: Vec<String> = [clients.iter().find(|(_, h)| *h == front).map(|(n, _)| n.clone()), logins.contains(&front).then(|| format!("login:{front}"))].into_iter().flatten().collect();
         let candidates: Vec<(String, bool, Group, Vec<String>)> = hits
             .iter()
             .filter_map(|(binding, forward)| {
@@ -2657,7 +2729,7 @@ mod hotkeys {
         // several stacks goes to the highest one on the page with a client open (the login
         // screens' keys first, as they sit above the stacks); nothing open: the one used last.
         let open_in = |order: &[String]| order.iter().filter(|n| n.starts_with("login:") || clients.iter().any(|(c, _)| c == *n)).count();
-        let stack_ids: Vec<String> = super::load_stacks(app).into_iter().map(|d| d.id).collect();
+        let stack_ids = &plan.stack_ids;
         let rank = |binding: &str| if binding.starts_with("logins:") { 0 } else { stack_ids.iter().position(|s| s == binding).map_or(usize::MAX, |i| i + 1) };
         let ranked: Vec<(usize, usize, bool)> = candidates.iter().map(|c| (rank(&c.0), open_in(&c.3), Some(&c.0) == last.as_ref())).collect();
         let chosen = super::shared_key_pick(&ranked).and_then(|i| candidates.get(i));
@@ -2683,7 +2755,7 @@ mod hotkeys {
         } else if logins.contains(&front) {
             Some(format!("login:{front}"))
         } else {
-            crate::clipboard::foreground_client()
+            clients.iter().find(|(_, h)| *h == front).map(|(n, _)| n.clone())
         };
         if let Some(next) = crate::cycle::advance(&group_id, &order, &open, focused.as_deref(), forward) {
             let handle_of = |name: &String| crate::cycle::login_handle(name).or_else(|| clients.iter().find(|(n, _)| n == name).map(|(_, h)| *h));
@@ -2693,13 +2765,14 @@ mod hotkeys {
                 let group: Vec<isize> = order.iter().filter_map(handle_of).collect();
                 crate::clientpower::pedal(target, &group);
             }
-            match crate::cycle::login_handle(&next).or_else(|| super::login_number(&next).and_then(|_| clients.iter().find(|(n, _)| *n == next).map(|(_, h)| *h))) {
-                Some(handle) => crate::capture::focus_handle(handle),
-                None => crate::capture::focus_client(&next),
-            };
+            let target = handle_of(&next);
+            if let Some(handle) = target {
+                crate::capture::focus_handle(handle);
+            }
+            let took = started.elapsed().as_millis();
             crate::previews::push_active(app, Some(&next).filter(|n| !n.starts_with("login:")).map(String::as_str));
-            log::info!("cycle {}: brought {next} forward", group.name);
-            return handle_of(&next);
+            log::info!("cycle {}: brought {next} forward in {took} ms{}", group.name, if took > 50 { " (slow switch)" } else { "" });
+            return target;
         }
         None
     }
@@ -2766,6 +2839,12 @@ pub fn cycle_shortcut_fired(app: &AppHandle, shortcut: &tauri_plugin_global_shor
 #[cfg(desktop)]
 pub fn shortcut_cycles(shortcut: &tauri_plugin_global_shortcut::Shortcut) -> bool {
     hotkeys::cycles(shortcut)
+}
+
+/// The pedal's next press answered from memory (see `hotkeys::Plan`).
+#[cfg(desktop)]
+pub fn keep_pedal_ready(app: &AppHandle) {
+    hotkeys::keep_ready(app);
 }
 
 pub fn hold_file(app: &AppHandle) -> Option<PathBuf> {
