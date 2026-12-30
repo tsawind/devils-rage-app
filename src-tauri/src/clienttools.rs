@@ -582,6 +582,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         return Ok(());
     }
     close_old_client_tools();
+    stay_quick();
     crate::shared::note_own_exe(true);
     crate::shared::copy_app_settings_once(app);
     crate::incognito::load(app);
@@ -606,6 +607,26 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     crate::updates::start(app.clone());
     Ok(())
 }
+
+/// 29 Dec (Tsa: "pedal feels a little squishy, I know I am out of ram and CPU"): this program's
+/// main thread (it answers the pedal) goes before the clients when the CPU is full, and Windows
+/// keeps this program's own 48 MB in memory when that is full.
+#[cfg(windows)]
+fn stay_quick() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetProcessWorkingSetSizeEx(process: *mut std::ffi::c_void, min: usize, max: usize, flags: u32) -> i32;
+    }
+    const KEEP_MIN: u32 = 1;
+    const NO_MAX: u32 = 8;
+    // SAFETY: our own process and thread only; a refusal changes nothing.
+    let (thread, memory) = unsafe { (SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) != 0, SetProcessWorkingSetSizeEx(GetCurrentProcess(), 48 << 20, 512 << 20, KEEP_MIN | NO_MAX) != 0) };
+    log::info!("quick pedal: main thread first {}, own memory kept {}", if thread { "yes" } else { "no" }, if memory { "yes" } else { "no" });
+}
+
+#[cfg(not(windows))]
+fn stay_quick() {}
 
 /// The app's pages change its group keys, launch groups, accounts and incognito characters:
 /// reload them here when their files change (every 2 s). 7 Dec: by content, and only what each
@@ -640,6 +661,8 @@ fn follow_app_files() {
                 }
             }
             last = Some(now);
+            #[cfg(desktop)]
+            crate::launch::keep_pedal_ready(app);
         }
     });
 }

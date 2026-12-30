@@ -690,7 +690,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                 tauri_plugin_global_shortcut::Builder::new()
                     .with_handler(|app, shortcut, event| {
                         if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                            pedalhold::pressed(app, shortcut);
+                            pedalhold::pressed(shortcut);
                             launch::cycle_shortcut_fired(app, shortcut);
                         } else {
                             pedalhold::released(shortcut);

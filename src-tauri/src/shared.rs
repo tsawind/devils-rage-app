@@ -120,6 +120,15 @@ pub fn followed_fingerprints(app: &AppHandle) -> Vec<u64> {
     out
 }
 
+/// When each file that decides the pedal's groups last changed, and its size: cheap enough to ask
+/// at every press.
+pub fn group_file_stamps(app: &AppHandle) -> Vec<Option<(std::time::SystemTime, u64)>> {
+    let stamp = |p: PathBuf| std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    let mut out: Vec<_> = FOLLOWED.iter().chain(std::iter::once(&"launcher-survey.json")).map(|name| app_config(app, name).and_then(stamp)).collect();
+    out.push(dirs::config_dir().and_then(|d| stamp(d.join(PEEPSHOW_ID).join("your-accounts.json"))));
+    out
+}
+
 /// Which of the followed files differ between two fingerprint lists.
 pub fn changed_files(before: &[u64], now: &[u64]) -> Vec<&'static str> {
     FOLLOWED.iter().chain(std::iter::once(&"your-accounts.json")).zip(before.iter().zip(now)).filter(|(_, (a, b))| a != b).map(|(name, _)| *name).collect()
