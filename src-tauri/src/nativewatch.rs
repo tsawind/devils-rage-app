@@ -59,6 +59,20 @@ const WINDOW_MS: u64 = 1000;
 /// Something gone (a ship, a signature, a pilot) waits this long: when the client logged out in
 /// the meantime, it was only its lists going away.
 const GONE_WAIT: Duration = Duration::from_secs(3);
+/// How alike the box and the hole it learned are (1: the same). On Tsa's 18 recordings it's 0.8 to
+/// 1 with the hole in it, whatever it does, and under 0.5 once the pilot left, a window covers it
+/// or the client logs out.
+const SAME_HOLE: f64 = 0.8;
+const NO_HOLE: f64 = 0.5;
+/// A picture as even as this is a window or a black screen.
+const EVEN: f64 = 4.0;
+/// Looked at once a second: this many to learn the hole, to say it's gone, and that it's back.
+const SIGHT_LEARN: u32 = 10;
+const SIGHT_GONE: u32 = 10;
+const SIGHT_BACK: u32 = 4;
+/// Only something with a glow in its middle is learned as the hole (a window may be over it when
+/// the watch starts); after this long without one, whatever is there, unless a window was.
+const SIGHT_ANYTHING: u64 = 120_000;
 const ROW_CONTRAST: i32 = 40;
 const ROW_BUSY_SHARE: f64 = 0.06;
 const MIN_ROW_HEIGHT: usize = 2;
@@ -275,6 +289,134 @@ impl JumpWatch {
             self.behind = None;
         }
         uncovering
+    }
+}
+
+/// How alike two pictures are, however light each is: 1 the same, 0 nothing to do with each other.
+fn alike(a: &[f64], b: &[u8]) -> f64 {
+    let n = a.len().min(b.len()).max(1) as f64;
+    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().map(|v| *v as f64).sum::<f64>() / n);
+    let (mut both, mut va, mut vb) = (0.0, 0.0, 0.0);
+    for (x, y) in a.iter().zip(b) {
+        let (x, y) = (x - ma, *y as f64 - mb);
+        both += x * y;
+        va += x * x;
+        vb += y * y;
+    }
+    // The spread of the new one: an even picture is like nothing.
+    if (vb / n).sqrt() < EVEN || va <= 0.0 { 0.0 } else { both / (va * vb).sqrt() }
+}
+
+fn even(grey: &[u8]) -> bool {
+    let n = grey.len().max(1) as f64;
+    let mean = grey.iter().map(|v| *v as f64).sum::<f64>() / n;
+    (grey.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / n).sqrt() < EVEN
+}
+
+/// The middle half of the box clearly lighter than the rest.
+fn glows(grey: &[u8]) -> bool {
+    let (mut middle, mut rest) = ((0u64, 0u64), (0u64, 0u64));
+    for (i, v) in grey.iter().enumerate() {
+        let (x, y) = (i % LOOK_W, i / LOOK_W);
+        let inside = (LOOK_W / 4..LOOK_W * 3 / 4).contains(&x) && (LOOK_H / 4..LOOK_H * 3 / 4).contains(&y);
+        let sum = if inside { &mut middle } else { &mut rest };
+        *sum = (sum.0 + *v as u64, sum.1 + 1);
+    }
+    middle.0 * rest.1.max(1) * 100 > rest.0 * middle.1.max(1) * 115
+}
+
+/// 30 Dec: a hole nobody looks at isn't watched: Luigi warped off (29 Dec 10:14) and the mapper
+/// still counted Delta as watched. Learns what the box normally looks like and says when that's
+/// gone for a while, and when it's back.
+#[derive(Default)]
+struct SightWatch {
+    usual: Vec<f64>,
+    learned: u32,
+    /// Seconds in a row that say otherwise than `blind`.
+    turning: u32,
+    /// Told that the hole can't be seen.
+    blind: bool,
+    looked: Option<u64>,
+    begun: Option<u64>,
+    /// A window was over it before the hole was learned: only a glow is the hole then.
+    covered: bool,
+    /// What it learned glows, as a hole does.
+    glowing: bool,
+}
+
+impl SightWatch {
+    /// A box that was drawn again (or a watch turned back on) is on the hole: it learns it anew
+    /// and says it's back once it has.
+    fn after(blind: bool) -> SightWatch {
+        SightWatch { blind, ..SightWatch::default() }
+    }
+
+    /// "blind" or "sighted" when that changed. `grey`: None when the client drew nothing new.
+    /// While you play that client you see it yourself: it's told when you've left it.
+    fn push(&mut self, grey: Option<&[u8]>, playing: bool, now: u64) -> Option<&'static str> {
+        let since = self.looked.map_or(1000, |at| now.saturating_sub(at));
+        // EVE draws all the time: a client that stopped for a few seconds is minimized or stuck.
+        if since < if grey.is_some() { 1000 } else { 3000 } {
+            return None;
+        }
+        self.looked = Some(now);
+        let begun = *self.begun.get_or_insert(now);
+        let seconds = (since / 1000).clamp(1, 4) as u32;
+        let grey = grey.filter(|grey| !even(grey));
+        if self.learned < SIGHT_LEARN {
+            let Some(grey) = grey else { return self.turn(false, seconds, playing) };
+            if !glows(grey) && (self.covered || now < begun + SIGHT_ANYTHING) {
+                self.learned = 0;
+                return None;
+            }
+            if self.learned > 0 && alike(&self.usual, grey) < SAME_HOLE {
+                self.learned = 0;
+            }
+            self.learned += 1;
+            if self.learned == 1 {
+                self.usual = grey.iter().map(|v| *v as f64).collect();
+            }
+            self.learn(grey, 1.0 / self.learned as f64);
+            if self.learned < SIGHT_LEARN {
+                self.turning = if self.blind { self.turning } else { 0 };
+                return None;
+            }
+            self.glowing = glows(grey);
+            self.turning = SIGHT_BACK;
+            return self.turn(true, 0, playing);
+        }
+        let like = grey.map_or(0.0, |grey| alike(&self.usual, grey));
+        // It learned a window that was over it, and there's the hole.
+        if like < NO_HOLE && !self.glowing && grey.is_some_and(glows) {
+            self.learned = 0;
+            return None;
+        }
+        if let Some(grey) = grey.filter(|_| like >= SAME_HOLE) {
+            self.learn(grey, 0.01);
+        }
+        // In between is neither: it stays what it was.
+        self.turn(if self.blind { like >= SAME_HOLE } else { like >= NO_HOLE }, seconds, playing)
+    }
+
+    fn learn(&mut self, grey: &[u8], rate: f64) {
+        for (usual, v) in self.usual.iter_mut().zip(grey) {
+            *usual += (*v as f64 - *usual) * rate;
+        }
+    }
+
+    fn turn(&mut self, sees: bool, seconds: u32, playing: bool) -> Option<&'static str> {
+        if sees != self.blind {
+            self.turning = 0;
+            return None;
+        }
+        self.turning = self.turning.saturating_add(seconds);
+        if self.turning < if sees { SIGHT_BACK } else { SIGHT_GONE } || (!sees && playing) {
+            return None;
+        }
+        self.turning = 0;
+        self.blind = !sees;
+        self.covered = !sees && self.learned < SIGHT_LEARN;
+        Some(if sees { "sighted" } else { "blind" })
     }
 }
 
@@ -624,6 +766,7 @@ struct Eye {
     trigger: Trigger,
     jump: JumpWatch,
     size: SizeWatch,
+    sight: SightWatch,
     rows: RowWatch,
     last_rows: Option<i32>,
     quiet_until: u64,
@@ -632,21 +775,27 @@ struct Eye {
 impl Eye {
     fn new(trigger: Trigger) -> Eye {
         let s = trigger.strictness;
-        Eye { trigger, jump: JumpWatch::new(spreads_for(s, false)), size: SizeWatch::default(), rows: RowWatch::new(steady_for(s, false)), last_rows: None, quiet_until: 0 }
+        Eye { trigger, jump: JumpWatch::new(spreads_for(s, false)), size: SizeWatch::default(), sight: SightWatch::default(), rows: RowWatch::new(steady_for(s, false)), last_rows: None, quiet_until: 0 }
     }
 
     /// Look at the box's new picture (None: nothing in the window changed): kind and strength of a hit.
     fn look(&mut self, picture: Option<(usize, usize, &[u8])>, playing: bool, now: u64) -> Option<(&'static str, u32)> {
         if self.trigger.detect == Detect::Flash {
-            let (w, h, bgra) = picture?;
+            let Some((w, h, bgra)) = picture else {
+                return self.sight.push(None, playing, now).map(|kind| (kind, 100));
+            };
             self.jump.spike.spreads = spreads_for(self.trigger.strictness, playing);
             self.jump.warmer = warmer_for(self.trigger.strictness, playing);
             let grey = shrink_grey(bgra, w, h, LOOK_W, LOOK_H);
+            let sight = self.sight.push(Some(&grey), playing, now);
             let shrunk = self.size.push(&grey, self.jump.behind.is_some(), now);
             let strength = self.jump.push(grey, tint_of(bgra, w, h), now);
             if strength > 0 {
                 self.size.jumped(now);
                 return Some(("activation", strength));
+            }
+            if let Some(kind) = sight {
+                return Some((kind, 100));
             }
             return shrunk.then_some(("shrunk", 80));
         }
@@ -935,7 +1084,11 @@ mod run {
                     masks = now.1.masks.clone();
                     // A trigger that didn't change keeps what it learned.
                     let mut kept = std::mem::take(&mut eyes);
-                    eyes = now.1.triggers.iter().map(|t| kept.iter().position(|e| e.trigger == *t).map_or_else(|| Eye::new(t.clone()), |i| kept.swap_remove(i))).collect();
+                    let blind: Vec<String> = kept.iter().filter(|e| e.sight.blind).map(|e| e.trigger.key.clone()).collect();
+                    eyes = now.1.triggers.iter().map(|t| kept.iter().position(|e| e.trigger == *t).map_or_else(
+                        || Eye { sight: SightWatch::after(blind.contains(&t.key)), ..Eye::new(t.clone()) },
+                        |i| kept.swap_remove(i),
+                    )).collect();
                 }
             }
             if capture.is_none() {
@@ -984,7 +1137,7 @@ mod run {
                 if let Some((kind, strength)) = e.look(picture, playing, now) {
                     log::info!("watch: {name}: {kind} ({strength})");
                     let hit = serde_json::json!({ "client": name, "key": e.trigger.key, "kind": kind, "strength": strength, "playing": playing });
-                    if handle_of(name) != Some(handle) {
+                    if handle_of(name) != Some(handle) && kind != "blind" {
                         log::info!("watch: {name}: logged out: that wasn't {kind}");
                     } else if is_gone(kind) {
                         gone.push((Instant::now(), hit));
@@ -1067,6 +1220,63 @@ mod tests {
         let mut watch = JumpWatch::new(14.0);
         let breathing = (0..80).map(|i| hole(1.0 + (i as f64 / 5.0).sin() * 0.04));
         breathing.chain(pictures).enumerate().filter(|(i, p)| watch.push(p.clone(), [(0.0, 0.0); TINT_W * TINT_H], *i as u64 * 125) > 0).map(|(i, _)| i - 80).collect()
+    }
+
+    /// What the sight watch says over a run of pictures, one a second: the second and the word.
+    fn sights(watch: &mut SightWatch, from: u64, pictures: impl IntoIterator<Item = Vec<u8>>) -> Vec<(u64, &'static str)> {
+        pictures.into_iter().enumerate().filter_map(|(i, p)| watch.push(Some(&p), false, (from + i as u64) * 1000).map(|kind| (i as u64, kind))).collect()
+    }
+
+    /// The pilot's own ship on empty space, off to one side.
+    fn ship() -> Vec<u8> {
+        (0..LOOK_W * LOOK_H).map(|i| if (i / LOOK_W) % 9 < 2 && i % LOOK_W > 40 { 170 } else { 14 + ((i * 31) % 7) as u8 }).collect()
+    }
+
+    #[test]
+    fn it_says_when_the_hole_cannot_be_seen_and_when_it_can_again() {
+        let mut watch = SightWatch::default();
+        let breathing = |n: u64| (0..n).map(|i| hole(1.0 + (i as f64 / 5.0).sin() * 0.3));
+        // Whatever the hole does, brighter or darker, it's the hole.
+        assert_eq!(sights(&mut watch, 0, breathing(300)), vec![]);
+        // Something in front of it for a moment.
+        assert_eq!(sights(&mut watch, 300, (0..8).map(|_| covered(1.0, 1.0)).chain(breathing(20))), vec![]);
+        // Warped off, and back.
+        assert_eq!(sights(&mut watch, 328, (0..60).map(|_| ship())), vec![(9, "blind")]);
+        assert_eq!(sights(&mut watch, 388, breathing(20)), vec![(3, "sighted")]);
+        // A window left over it.
+        assert_eq!(sights(&mut watch, 408, (0..60).map(|_| vec![12; LOOK_W * LOOK_H])), vec![(9, "blind")]);
+    }
+
+    #[test]
+    fn while_you_play_that_client_it_waits_until_you_leave_it() {
+        let mut watch = SightWatch::default();
+        sights(&mut watch, 0, (0..20).map(|_| hole(1.0)));
+        assert!((20..60).all(|s| watch.push(Some(&ship()), true, s * 1000).is_none()));
+        assert_eq!(watch.push(Some(&ship()), false, 60_000), Some("blind"));
+    }
+
+    #[test]
+    fn a_client_that_draws_nothing_sees_nothing() {
+        let mut watch = SightWatch::default();
+        sights(&mut watch, 0, (0..20).map(|_| hole(1.0)));
+        // A look eight times a second; a gap of two seconds is nothing.
+        assert!((160..176).all(|i| watch.push(None, false, i * 125).is_none()));
+        assert_eq!(watch.push(Some(&hole(1.0)), false, 22_000), None);
+        let told: Vec<u64> = (177..400).filter(|i| watch.push(None, false, i * 125).is_some()).collect();
+        assert_eq!(told.len(), 1);
+        assert!((30..36).contains(&(told[0] / 8)), "{told:?}");
+    }
+
+    #[test]
+    fn a_window_over_it_from_the_start_is_not_learned_as_the_hole() {
+        let mut watch = SightWatch::default();
+        assert_eq!(sights(&mut watch, 0, (0..60).map(|_| vec![12; LOOK_W * LOOK_H])), vec![(9, "blind")]);
+        assert_eq!(sights(&mut watch, 60, (0..200).map(|_| ship())), vec![]);
+        assert_eq!(sights(&mut watch, 260, (0..30).map(|_| hole(1.0))), vec![(9, "sighted")]);
+        // Drawing the box again: it's on the hole.
+        assert_eq!(sights(&mut watch, 290, (0..30).map(|_| ship())), vec![(9, "blind")]);
+        let mut again = SightWatch::after(watch.blind);
+        assert_eq!(sights(&mut again, 0, (0..30).map(|_| hole(0.6))), vec![(9, "sighted")]);
     }
 
     #[test]
