@@ -1926,7 +1926,7 @@ pub struct StackDef {
     /// Taken out of this stack altogether.
     #[serde(default)]
     pub hidden: Vec<String>,
-    /// Who leads the cycle, of those in `joined`; the rest follow in launch order.
+    /// Before 29 Dec: the cycle order. Not used any more (see `stack_as_group`).
     #[serde(default)]
     pub order: Vec<String>,
     /// 7 Dec (Tsa: remove squares from the previews): no square for this stack on the previews.
@@ -2034,9 +2034,9 @@ fn slot_in(members: &mut Vec<String>, name: &str, by_account: bool, account: &Ha
 ///
 /// 29 Dec (Tsa: "my pedal order is off somehow"): the order is that of the launch group that's
 /// running (the most of its clients open, else the smaller one); anyone from the stack's other
-/// groups is slotted in by account number.
-/// Only who was put in from their preview's square leads; ticking a square used to freeze the
-/// whole list as it stood, so what older versions saved in `order` counts for those alone.
+/// groups, or put in from their preview's square, is slotted in by account number.
+/// Ticking a square used to put its character first and freeze the whole list like that: ticked
+/// from top to bottom, the pedal went backwards. What older versions saved in `order` is ignored.
 fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap<String, String>, facts: &PedalFacts) -> Group {
     // 7 Dec (Tsa: "get rid of all the characters in the Stacks"): a stack's characters come from
     // its launch groups only: the ones placed in it (place_in_stacks).
@@ -2059,8 +2059,6 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
             slot_in(&mut members, m, true, &facts.account);
         }
     }
-    let leads: Vec<&String> = d.order.iter().filter(|o| d.joined.iter().any(|j| joined_as(j, o))).collect();
-    members.sort_by_key(|m| leads.iter().position(|o| *o == m).unwrap_or(usize::MAX));
     Group {
         id: d.id.clone(),
         name: d.name.clone(),
@@ -2387,18 +2385,12 @@ pub fn set_stack_member(app: &AppHandle, group_id: &str, name: &str, on: bool) -
     d.skipped.retain(|s| s != name);
     if on {
         // 7 Dec (Tsa: "when I check the red square, Tsawind moves to the bottom left, on top of the
-        // stack of DPS"): it joins (straight, when no launch group put it there) and leads the
-        // cycle; its window moves to the stack's spot and comes to the front.
+        // stack of DPS"): it joins (straight, when no launch group put it there); its window moves to the stack's spot and comes to the front.
         d.hidden.retain(|s| s != name);
         if !natural {
             d.joined.push(format!("{name}|{}", running_profile(name)));
         }
-        // Its own launch group's characters keep their place in the group's order.
-        let joined = d.joined.clone();
-        d.order.retain(|o| o != name && joined.iter().any(|j| joined_as(j, o)));
-        if d.joined.iter().any(|j| joined_as(j, name)) {
-            d.order.insert(0, name.to_string());
-        }
+        d.order.clear();
     } else if d.joined.iter().any(|j| joined_as(j, name)) {
         // Joined from its preview: unticking takes it out again (its window goes home).
         d.joined.retain(|j| !joined_as(j, name));
@@ -2972,6 +2964,10 @@ mod tests {
         assert_eq!(order(&["Delta", "Mai", "Lloyd", "William"]), list(&["Tsawind", "Darkness", "Lloyd", "Delta", "Mai", "William", "Nancy"]));
         // Nothing open: the stack's first group first.
         assert_eq!(order(&[]), list(&["Tsawind", "Darkness", "Lloyd", "Delta", "Mai", "William", "Nancy"]));
+        // Squares ticked one after another don't turn it round.
+        let ticked = super::StackDef { id: "logi".into(), order: list(&["Lloyd", "Mai", "Delta"]), joined: list(&["Delta|4", "Mai|9", "Lloyd|12"]), ..Default::default() };
+        let placed = list(&["Delta", "Mai", "Lloyd"]).into_iter().map(|n| (n, "logi".to_string())).collect();
+        assert_eq!(super::stack_as_group(&ticked, 0, &[], &placed, &super::PedalFacts { account, ..Default::default() }).members, list(&["Delta", "Mai", "Lloyd"]));
     }
 
     #[test]
