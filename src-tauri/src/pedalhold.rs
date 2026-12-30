@@ -260,10 +260,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         crate::capture::focus_handle(undocking);
         std::thread::sleep(Duration::from_millis(1500));
-        if crate::clipboard::foreground_handle() != undocking {
-            eprintln!("no foreground window on this desktop: not tested");
-            return;
-        }
+        assert_eq!(crate::clipboard::foreground_handle(), undocking, "the busy window isn't in front: nothing tested");
         let began = Instant::now();
         crate::capture::focus_handle(next);
         make_sure(next);
