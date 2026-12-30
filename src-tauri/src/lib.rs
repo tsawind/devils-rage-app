@@ -690,8 +690,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                 tauri_plugin_global_shortcut::Builder::new()
                     .with_handler(|app, shortcut, event| {
                         if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                            launch::cycle_shortcut_fired(app, shortcut);
                             pedalhold::pressed(app, shortcut);
+                            launch::cycle_shortcut_fired(app, shortcut);
                         } else {
                             pedalhold::released(shortcut);
                         }
@@ -874,6 +874,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             launch::seat_assets,
             launch::seat_asset_mode,
             launch::seat_asset_watch,
+            launch::seat_asset_waypoint,
             launch::group_accounts_from_launcher,
             previews::import_eveo,
             launch::launch_groups,
@@ -965,6 +966,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_focus_client,
             clientbar::clientbar_open_page,
             clientbar::clientbar_every,
+            clientbar::clientbar_title_bar,
             clientbar::clientbar_mini,
             clientbar::clientbar_camera,
             clientbar::clientbar_buttons,
@@ -1247,12 +1249,19 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                 }
                 // 27 Nov: camera recordings get their files finished (index written).
                 tauri::RunEvent::Exit => {
-                    camrec::stop_all();
-                    clientpower::release_all();
+                    leave_clients_as_found();
                 }
                 _ => {}
             }
         });
+}
+
+/// As this program ends (quit, or an update about to install): recordings get their files finished,
+/// clients aren't slowed down any more and have Windows' own title bar again.
+pub(crate) fn leave_clients_as_found() {
+    camrec::stop_all();
+    clientpower::release_all();
+    clientbar::give_frames_back();
 }
 
 /// Fake address pages use to ask the app for things (see pip.js).

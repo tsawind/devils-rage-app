@@ -55,6 +55,7 @@ pub fn released(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
     }
 }
 
+/// Before the press's own switch: that is when Windows lets us ask (see `FreeToSwitch`).
 #[cfg(desktop)]
 pub fn pressed(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcut) {
     let hold = load(app);
@@ -64,7 +65,9 @@ pub fn pressed(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcu
     let mine = (shortcut.id(), Instant::now());
     *HELD.lock().unwrap() = Some(mine);
     let (shortcut, with_modifiers) = (*shortcut, !shortcut.mods.is_empty());
+    let free = FreeToSwitch::ask();
     std::thread::spawn(move || {
+        let _free = free;
         let step = Duration::from_millis(hold.ms.clamp(MIN_MS, MAX_MS));
         let mut next = mine.1 + step.max(FIRST);
         loop {
@@ -77,8 +80,12 @@ pub fn pressed(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcu
                 Keys::Others => next = Instant::now() + step,
                 Keys::PedalOnly if Instant::now() >= next => {
                     // Still loading or a busy PC: the same client is tried again, none is skipped.
+                    let started = Instant::now();
                     if let Some(Some(window)) = crate::mainthread::run(move |app| crate::launch::cycle_shortcut_fired(app, &shortcut)) {
                         make_sure(window);
+                    }
+                    if started.elapsed() > Duration::from_millis(400) {
+                        log::info!("holding the pedal: that step took {} ms", started.elapsed().as_millis());
                     }
                     next = Instant::now() + step;
                 }
@@ -122,33 +129,79 @@ fn keys_down() -> Vec<u8> {
     Vec::new()
 }
 
-/// Windows lets a program bring a window forward right after its hotkey; later in a hold it may
-/// only blink on the taskbar. Then our thread joins the front window's input queue for that one
-/// call, as window switchers do. Never with a window that isn't answering.
+/// Windows lets a program bring a window forward right after its hotkey; later in a hold (and after
+/// a click in a client) it may only blink on the taskbar. So Windows' wait for that is set to 0
+/// while the key is down and put back as it's let go. Asked at the key press itself, the moment
+/// Windows allows it.
+/// 29 Dec (Tsa: "mass undocks, while holding the pedal, it seemed to have froze"): this used to
+/// join the front client's input queue instead, which waits for a client that is busy undocking.
+/// Nothing here waits for a client.
 #[cfg(windows)]
-fn make_sure(window: isize) {
-    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsHungAppWindow, SetForegroundWindow};
-    std::thread::sleep(Duration::from_millis(30));
-    let front = crate::clipboard::foreground_handle();
-    if front == window || front == 0 {
-        return;
-    }
-    // SAFETY: plain window calls; a stale handle makes them fail. The queues are always parted again.
-    unsafe {
-        if IsHungAppWindow(front as _) != 0 || IsHungAppWindow(window as _) != 0 {
-            return;
+struct FreeToSwitch;
+
+/// Holds going on (a quick second press can overlap the first), and the setting to put back.
+#[cfg(windows)]
+static SWITCHING: Mutex<(u32, Option<u32>)> = Mutex::new((0, None));
+
+#[cfg(windows)]
+impl FreeToSwitch {
+    fn ask() -> Self {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT};
+        let mut now = SWITCHING.lock().unwrap();
+        now.0 += 1;
+        if now.1.is_none() {
+            let mut before = 0u32;
+            // SAFETY: reads the setting into our own number, then sets it for now (not saved: no
+            // update flag); the new value goes in the pointer argument itself, as documented.
+            unsafe {
+                if SystemParametersInfoW(SPI_GETFOREGROUNDLOCKTIMEOUT, 0, (&mut before as *mut u32).cast(), 0) != 0 && before != 0 && SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, std::ptr::null_mut(), 0) != 0 {
+                    now.1 = Some(before);
+                }
+            }
         }
-        let (ours, theirs) = (GetCurrentThreadId(), GetWindowThreadProcessId(front as _, std::ptr::null_mut()));
-        if theirs != 0 && AttachThreadInput(ours, theirs, 1) != 0 {
-            SetForegroundWindow(window as _);
-            AttachThreadInput(ours, theirs, 0);
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for FreeToSwitch {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_SETFOREGROUNDLOCKTIMEOUT};
+        let mut now = SWITCHING.lock().unwrap();
+        now.0 -= 1;
+        if now.0 == 0 {
+            if let Some(before) = now.1.take() {
+                // SAFETY: the value it had, in the pointer argument itself, as documented.
+                unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, before as usize as *mut _, 0) };
+            }
         }
     }
 }
 
 #[cfg(not(windows))]
-fn make_sure(_window: isize) {}
+struct FreeToSwitch;
+
+#[cfg(not(windows))]
+impl FreeToSwitch {
+    fn ask() -> Self {
+        Self
+    }
+}
+
+/// The client asked for is in front, or is asked once more; the next step tries it again.
+fn make_sure(window: isize) {
+    for wait in [30, 120] {
+        std::thread::sleep(Duration::from_millis(wait));
+        if crate::clipboard::foreground_handle() == window {
+            return;
+        }
+        crate::capture::focus_handle(window);
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    if crate::clipboard::foreground_handle() != window {
+        log::info!("holding the pedal: Windows hasn't brought the next client forward yet");
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -168,6 +221,54 @@ mod tests {
         assert_eq!(state(&[0x10, 0xA0, F13], false), Keys::Others);
         assert_eq!(state(&[0x10, 0xA0, F13], true), Keys::PedalOnly);
         assert_eq!(state(&[0x10, 0xA0], true), Keys::PedalUp);
+    }
+
+    /// A real window on a thread of its own; `stuck` = it stops answering once shown.
+    #[cfg(windows)]
+    fn window(stuck: bool) -> isize {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            // SAFETY: a plain window of a class Windows has, pumped on the thread that made it.
+            unsafe {
+                let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 300, 200, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                tx.send(hwnd as isize).unwrap();
+                let began = Instant::now();
+                let mut msg: MSG = std::mem::zeroed();
+                while began.elapsed() < Duration::from_secs(20) {
+                    if stuck && began.elapsed() > Duration::from_millis(1500) {
+                        std::thread::sleep(Duration::from_secs(12));
+                        return;
+                    }
+                    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+        rx.recv().unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_client_busy_undocking_never_holds_up_the_next() {
+        let _free = FreeToSwitch::ask();
+        let next = window(false);
+        let undocking = window(true);
+        std::thread::sleep(Duration::from_millis(500));
+        crate::capture::focus_handle(undocking);
+        std::thread::sleep(Duration::from_millis(1500));
+        if crate::clipboard::foreground_handle() != undocking {
+            eprintln!("no foreground window on this desktop: not tested");
+            return;
+        }
+        let began = Instant::now();
+        crate::capture::focus_handle(next);
+        make_sure(next);
+        assert!(began.elapsed() < Duration::from_millis(700), "took {:?}", began.elapsed());
+        assert_eq!(crate::clipboard::foreground_handle(), next);
     }
 
     #[test]

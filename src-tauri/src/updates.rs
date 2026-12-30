@@ -92,7 +92,7 @@ async fn check(app: &AppHandle, manual: bool) -> Result<(), String> {
     let updater = app
         .updater_builder()
         .endpoints(vec![manifest])
-        .and_then(|b| b.build())
+        .and_then(|b| b.on_before_exit(crate::leave_clients_as_found).build())
         .map_err(|e| e.to_string())?;
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
         record("You have the newest version");

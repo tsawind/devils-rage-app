@@ -153,6 +153,7 @@
     <label title="Open the previews by themselves when EVE clients start"><input type="checkbox" id="pAuto"> Open previews by themselves</label>
     <label title="Previews for clients still at the login / character-select screen"><input type="checkbox" id="pLogins"> Previews for login screens too</label>
     <label title="A slim bar on each client: move it, camera, pop-out, minimise, close, its profile in ⚙"><input type="checkbox" id="cbEvery"> A client bar on every client</label>
+    <label title="Ticked: every client opens with our slim title bar instead of Windows' own (nothing to resize or maximise by accident). Unticked: Windows' own title bar, on all of them, now. One client can differ: its ⚙ → Window. When Peepshow closes, Windows' own comes back by itself."><input type="checkbox" id="cbOurs"> Our title bar instead of Windows'</label>
     <label title="A client goes back to its spot when it starts or logs in"><input type="checkbox" id="cwAuto"> Put clients back on their spots</label>
     <label title="Start Peepshow when Windows starts"><input type="checkbox" id="psAuto"> Start Peepshow with Windows</label>
     <label title="Started with Windows, Peepshow stays in the tray (no window) until you open it" id="psMinBox" hidden><input type="checkbox" id="psMin"> Start minimized (in the tray)</label>
@@ -375,6 +376,7 @@
     if (!st) return;
     const list = document.getElementById("cbList"), add = document.getElementById("cbAdd");
     document.getElementById("cbEvery").checked = !!st.every;
+    document.getElementById("cbOurs").checked = st.ours !== false;
     list.innerHTML = "";
     const chip = (text, title, onClick) => {
       const b = document.createElement("button");
@@ -395,6 +397,10 @@
     add.append(new Option("+ Add a client…", ""));
     offer.forEach(n => add.append(new Option(n, n)));
   }
+  document.getElementById("cbOurs").addEventListener("change", async (e) => {
+    try { soon.textContent = await invoke("clientbar_title_bar", { ours: e.target.checked }); } catch (err) { soon.textContent = String(err); }
+    clientBars();
+  });
   document.getElementById("cbEvery").addEventListener("change", async (e) => {
     await invoke("clientbar_every", { on: e.target.checked }).catch(() => {});
     clientBars();
