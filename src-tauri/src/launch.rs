@@ -61,6 +61,10 @@ pub struct Group {
     /// …and every character on these accounts (Your accounts' names). This PC's groups only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<String>,
+    /// 29 Dec: someone dragged its rows into an order of their own (not saved here: from the
+    /// group's prefs).
+    #[serde(skip)]
+    pub dragged: bool,
 }
 
 /// Members in this PC's dragged order: listed ones first, in that order, then the rest as they were.
@@ -115,6 +119,7 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
                 out
             };
             Group {
+                dragged: false,
             id: g.id,
             name: g.name.chars().take(60).collect(),
             members,
@@ -1215,7 +1220,7 @@ pub fn all_groups(app: &AppHandle) -> Vec<Group> {
             } else if p.login_screens {
                 members.push(crate::cycle::LOGIN_SCREENS.to_string());
             }
-            Group { id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_pick: p.stack_pick, stack_order: p.stack_order, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
+            Group { dragged: !p.order.is_empty(), id: format!("seat-{}", g.id), name: g.name, members, skipped: p.skipped, forward_hotkey: p.forward_hotkey, backward_hotkey: p.backward_hotkey, color: p.color, remember_windows: p.remember_windows, hidden: p.hidden, stack_pick: p.stack_pick, stack_order: p.stack_order, login_forward_hotkey: p.login_forward_hotkey, login_backward_hotkey: p.login_backward_hotkey, ..Default::default() }
         })
         .collect();
     let mut local = load(app).groups;
@@ -2032,9 +2037,9 @@ fn slot_in(members: &mut Vec<String>, name: &str, by_account: bool, account: &Ha
 
 /// A stack as the cycling code's `Group`: its own members, then its launch groups' members.
 ///
-/// 29 Dec (Tsa: "my pedal order is off somehow"): the order is that of the launch group that's
-/// running (the most of its clients open, else the smaller one); anyone from the stack's other
-/// groups, or put in from their preview's square, is slotted in by account number.
+/// 29 Dec (Tsa: "my pedal order is off somehow"): by account number, as the previews are stacked.
+/// Only when the launch group that's running (the most of its clients open, else the smaller one)
+/// has rows someone dragged does that group keep its own order, with the others slotted in.
 /// Ticking a square used to put its character first and freeze the whole list like that: ticked
 /// from top to bottom, the pedal went backwards. What older versions saved in `order` is ignored.
 fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap<String, String>, facts: &PedalFacts) -> Group {
@@ -2049,7 +2054,7 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
     for (i, g) in mine.into_iter().enumerate() {
         for m in g.members.iter().filter(|m| placed.get(*m).is_some_and(|p| *p == d.id)) {
             if !members.contains(m) {
-                slot_in(&mut members, m, i > 0, &facts.account);
+                slot_in(&mut members, m, i > 0 || !g.dragged, &facts.account);
             }
         }
     }
@@ -2950,7 +2955,7 @@ mod tests {
     fn the_pedal_follows_the_launch_group_that_is_running() {
         let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<String>>();
         let group = |id: &str, members: &[&str]| Group { id: id.into(), name: id.into(), members: list(members), ..Default::default() };
-        let groups = vec![group("pi", &["Lloyd", "Delta", "Mai", "William"]), group("daisy2", &["Darkness", "Delta", "Mai", "Lloyd", "Nancy"])];
+        let mut groups = vec![Group { dragged: true, ..group("pi", &["Lloyd", "Delta", "Mai", "William"]) }, group("daisy2", &["Darkness", "Delta", "Mai", "Lloyd", "Nancy"])];
         // An older version saved the whole list when a square was ticked.
         let d = super::StackDef { id: "dps".into(), groups: list(&["pi", "daisy2"]), order: list(&["Tsawind", "Mai", "Lloyd", "Delta"]), joined: vec!["Tsawind|1".into()], ..Default::default() };
         let mut placed = super::place_in_stacks(std::slice::from_ref(&d), &groups, &[]);
@@ -2964,6 +2969,9 @@ mod tests {
         assert_eq!(order(&["Delta", "Mai", "Lloyd", "William"]), list(&["Tsawind", "Darkness", "Lloyd", "Delta", "Mai", "William", "Nancy"]));
         // Nothing open: the stack's first group first.
         assert_eq!(order(&[]), list(&["Tsawind", "Darkness", "Lloyd", "Delta", "Mai", "William", "Nancy"]));
+        // Not dragged by anyone: by account, whatever order the group's list came in.
+        groups[0].dragged = false;
+        assert_eq!(super::stack_as_group(&d, 0, &groups, &placed, &super::PedalFacts { open: list(&["Delta", "Mai", "Lloyd", "William"]).into_iter().collect(), account: account.clone() }).members, list(&["Tsawind", "Darkness", "Delta", "William", "Mai", "Lloyd", "Nancy"]));
         // Squares ticked one after another don't turn it round.
         let ticked = super::StackDef { id: "logi".into(), order: list(&["Lloyd", "Mai", "Delta"]), joined: list(&["Delta|4", "Mai|9", "Lloyd|12"]), ..Default::default() };
         let placed = list(&["Delta", "Mai", "Lloyd"]).into_iter().map(|n| (n, "logi".to_string())).collect();
