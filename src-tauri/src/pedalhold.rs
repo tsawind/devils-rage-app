@@ -3,7 +3,9 @@
 //!
 //! It only does what tapping the pedal does: bring the next window forward. Nothing is sent to
 //! EVE. It waits while any other key or a mouse button is down: a held F1 must never run through
-//! the clients one after another.
+//! the clients one after another. 29 Dec (Tsa: "it stops in the middle of doing something if I hold
+//! it"): a click or key press no longer starts the wait over; it goes on in its rhythm, a moment
+//! after the key or button is let go.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -14,6 +16,10 @@ const MIN_MS: u64 = 150;
 const MAX_MS: u64 = 3000;
 /// A tap never turns into a hold.
 const FIRST: Duration = Duration::from_millis(400);
+/// After a click or key press is let go: the client gets it before the next one comes forward.
+const SETTLE: Duration = Duration::from_millis(150);
+/// The pedal counts as let go after this many looks (20 ms each) in a row without it.
+const LET_GO: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Hold {
@@ -47,8 +53,12 @@ pub fn pedal_hold_set(app: AppHandle, hold: Hold) -> Result<(), String> {
 /// The cycle key that is down now, and when it went down.
 static HELD: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
 
+/// Only for a key we can't look at ourselves (see `key_code`): one empty look ends those.
 #[cfg(desktop)]
 pub fn released(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
+    if key_code(&shortcut.key.to_string()).is_some() {
+        return;
+    }
     let mut held = HELD.lock().unwrap();
     if held.is_some_and(|(id, _)| id == shortcut.id()) {
         *held = None;
@@ -63,7 +73,7 @@ pub fn pressed(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
     }
     let mine = (shortcut.id(), Instant::now());
     *HELD.lock().unwrap() = Some(mine);
-    let (shortcut, with_modifiers) = (*shortcut, !shortcut.mods.is_empty());
+    let (shortcut, with_modifiers, pedal) = (*shortcut, !shortcut.mods.is_empty(), key_code(&shortcut.key.to_string()));
     let free = FreeToSwitch::ask();
     std::thread::spawn(move || {
         let _free = free;
@@ -71,15 +81,25 @@ pub fn pressed(shortcut: &tauri_plugin_global_shortcut::Shortcut) {
         let Some(hold) = crate::mainthread::app().map(load).filter(|h| h.on) else { return };
         let step = Duration::from_millis(hold.ms.clamp(MIN_MS, MAX_MS));
         let mut next = mine.1 + step.max(FIRST);
+        let (mut busy_until, mut ups, mut steps) = (mine.1, 0u32, 0u32);
         loop {
             std::thread::sleep(Duration::from_millis(20));
             if *HELD.lock().unwrap() != Some(mine) {
                 return;
             }
-            match state(&keys_down(), with_modifiers) {
-                Keys::PedalUp => return,
-                Keys::Others => next = Instant::now() + step,
-                Keys::PedalOnly if Instant::now() >= next => {
+            let looks = state(&keys_down(), pedal, with_modifiers);
+            ups = if looks == Keys::PedalUp { ups + 1 } else { 0 };
+            match looks {
+                Keys::PedalUp if ups >= LET_GO => {
+                    if steps > 0 {
+                        log::info!("holding the pedal: let go after {steps} step(s), {} ms", mine.1.elapsed().as_millis());
+                    }
+                    return;
+                }
+                Keys::PedalUp => {}
+                Keys::Others => busy_until = Instant::now() + SETTLE,
+                Keys::PedalOnly if Instant::now() >= next.max(busy_until) => {
+                    steps += 1;
                     // Still loading or a busy PC: the same client is tried again, none is skipped.
                     let started = Instant::now();
                     if let Some(Some(window)) = crate::mainthread::run(move |app| crate::launch::cycle_shortcut_fired(app, &shortcut)) {
@@ -108,12 +128,31 @@ fn is_modifier(key: u8) -> bool {
     matches!(key, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
 
+/// The Windows key code of a cycle key ("F13", "KeyA", "Digit1", "Numpad1"), when it's one of
+/// these.
+fn key_code(name: &str) -> Option<u8> {
+    let number = |s: &str| s.parse::<u8>().ok();
+    if let Some(letter) = name.strip_prefix("Key") {
+        return letter.bytes().next().filter(|b| letter.len() == 1 && b.is_ascii_uppercase());
+    }
+    if let Some(n) = name.strip_prefix("Digit").and_then(number) {
+        return (n <= 9).then(|| 0x30 + n);
+    }
+    if let Some(n) = name.strip_prefix("Numpad").and_then(number) {
+        return (n <= 9).then(|| 0x60 + n);
+    }
+    name.strip_prefix('F').and_then(number).filter(|n| (1..=24).contains(n)).map(|n| 0x6F + n)
+}
+
 /// What the keys (and mouse buttons) that are down mean while a cycle key is held. The modifiers
-/// of a key like Ctrl+F13 are part of it.
-fn state(down: &[u8], with_modifiers: bool) -> Keys {
-    match down.iter().filter(|key| !(with_modifiers && is_modifier(**key))).count() {
-        0 => Keys::PedalUp,
-        1 => Keys::PedalOnly,
+/// of a key like Ctrl+F13 are part of it. `pedal`: the cycle key's own code; without it, one key
+/// down is taken for the pedal.
+fn state(down: &[u8], pedal: Option<u8>, with_modifiers: bool) -> Keys {
+    let others = down.iter().filter(|key| Some(**key) != pedal && !(with_modifiers && is_modifier(**key))).count();
+    match (pedal, others) {
+        (Some(p), _) if !down.contains(&p) => Keys::PedalUp,
+        (Some(_), 0) | (None, 1) => Keys::PedalOnly,
+        (None, 0) => Keys::PedalUp,
         _ => Keys::Others,
     }
 }
@@ -213,15 +252,26 @@ mod tests {
 
     #[test]
     fn only_the_pedal_alone_keeps_going() {
-        assert_eq!(state(&[F13], false), Keys::PedalOnly);
-        assert_eq!(state(&[], false), Keys::PedalUp);
-        // A module key or a mouse button held down: wait.
-        assert_eq!(state(&[F13, F1], false), Keys::Others);
-        assert_eq!(state(&[0x01, F13], false), Keys::Others);
-        // Shift is another key for F13, but part of Shift+F13.
-        assert_eq!(state(&[0x10, 0xA0, F13], false), Keys::Others);
-        assert_eq!(state(&[0x10, 0xA0, F13], true), Keys::PedalOnly);
-        assert_eq!(state(&[0x10, 0xA0], true), Keys::PedalUp);
+        for pedal in [Some(F13), None] {
+            assert_eq!(state(&[F13], pedal, false), Keys::PedalOnly);
+            assert_eq!(state(&[], pedal, false), Keys::PedalUp);
+            // A module key or a mouse button held down: wait.
+            assert_eq!(state(&[F13, F1], pedal, false), Keys::Others);
+            assert_eq!(state(&[0x01, F13], pedal, false), Keys::Others);
+            // Shift is another key for F13, but part of Shift+F13.
+            assert_eq!(state(&[0x10, 0xA0, F13], pedal, false), Keys::Others);
+            assert_eq!(state(&[0x10, 0xA0, F13], pedal, true), Keys::PedalOnly);
+            assert_eq!(state(&[0x10, 0xA0], pedal, true), Keys::PedalUp);
+        }
+        // The pedal let go with a module key still down: never goes on.
+        assert_eq!(state(&[F1], Some(F13), false), Keys::PedalUp);
+    }
+
+    #[test]
+    fn cycle_keys_have_their_windows_code() {
+        let codes = ["F13", "F14", "F1", "F24", "KeyA", "Digit0", "Numpad9"].map(key_code);
+        assert_eq!(codes, [Some(F13), Some(0x7D), Some(F1), Some(0x87), Some(b'A'), Some(0x30), Some(0x69)]);
+        assert_eq!(["PageDown", "F25", "NumpadAdd", "Fn", "F0"].map(key_code), [None; 5]);
     }
 
     /// A real window on a thread of its own; `stuck` = it stops answering once shown.
