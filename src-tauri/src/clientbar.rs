@@ -59,6 +59,11 @@ pub struct BarSettings {
     /// Every other launch-group profile opens with our title bar, login screens included.
     #[serde(default)]
     pub framed: BTreeSet<String>,
+    /// 29 Dec (Tsa: "our fixed taskbar really is the best and should be default", and a switch for
+    /// Windows' own): every client opens with our title bar, unless it or its profile is in
+    /// `framed`. Off: they all keep Windows'.
+    #[serde(default = "yes")]
+    pub ours: bool,
     /// "right" (default), "center" or "left" (past EVE's Neocom).
     #[serde(default = "default_corner")]
     pub corner: String,
@@ -96,7 +101,7 @@ pub fn bar_width(buttons: &[String]) -> f64 {
 
 impl Default for BarSettings {
     fn default() -> Self {
-        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), framed: BTreeSet::new(), corner: default_corner(), buttons: default_buttons(), version: 1, native: true }
+        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), framed: BTreeSet::new(), ours: true, corner: default_corner(), buttons: default_buttons(), version: 1, native: true }
     }
 }
 
@@ -729,6 +734,33 @@ mod win {
             SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != 0
         }
     }
+
+    /// Windows' frame back round the picture, without waiting for the client (this runs as we
+    /// close). One that isn't answering is left alone; a minimised one gets only the style.
+    pub fn frame_back(handle: isize, bits: u32, ex_bits: u32) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            AdjustWindowRectEx, IsHungAppWindow, IsWindow, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+        };
+        let hwnd = handle as HWND;
+        let picture = client_on_screen(handle);
+        // SAFETY: style changes and a move on a client window handle; a stale one just fails.
+        unsafe {
+            if IsWindow(hwnd) == 0 || IsHungAppWindow(hwnd) != 0 {
+                return false;
+            }
+            let (style, ex) = styles(handle);
+            let (style, ex) = (style | bits, ex | ex_bits);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+            let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+            let Some(c) = picture else {
+                return SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE) != 0;
+            };
+            let mut r = RECT { left: c.x, top: c.y, right: c.x + c.w, bottom: c.y + c.h };
+            AdjustWindowRectEx(&mut r, style, 0, ex);
+            SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, flags) != 0
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -770,6 +802,9 @@ mod win {
     pub fn resize(_h: isize, _to: Spot) {}
     pub const FRAME_BITS: u32 = 0xCF0000;
     pub const EX_FRAME_BITS: u32 = 0;
+    pub fn frame_back(_handle: isize, _bits: u32, _ex_bits: u32) -> bool {
+        false
+    }
     pub fn styles(_h: isize) -> (u32, u32) {
         (0, 0)
     }
@@ -1564,7 +1599,7 @@ pub fn clientbar_state(app: AppHandle) -> serde_json::Value {
     let s = settings(&app);
     let mut open: Vec<String> = crate::clipboard::open_clients().into_iter().map(|(n, _)| n).filter(|n| crate::clientwindows::keeps_a_spot(n)).collect();
     open.sort();
-    serde_json::json!({ "every": s.every, "off": s.off, "clients": s.clients, "mini": s.mini, "corner": s.corner, "buttons": s.buttons, "open": open, "native": s.native })
+    serde_json::json!({ "every": s.every, "off": s.off, "clients": s.clients, "mini": s.mini, "corner": s.corner, "buttons": s.buttons, "ours": s.ours, "open": open, "native": s.native })
 }
 
 /// Give a client a bar, or take it away.
@@ -1593,6 +1628,42 @@ pub fn clientbar_set(app: AppHandle, name: String, on: bool) -> Result<(), Strin
 #[tauri::command]
 pub fn clientbar_every(app: AppHandle, on: bool) {
     change(&app, |s| s.every = on);
+}
+
+/// 29 Dec: our title bar on every client, or Windows' own on every client, now and from now on.
+#[tauri::command]
+pub fn clientbar_title_bar(app: AppHandle, ours: bool) -> String {
+    change(&app, |s| {
+        s.ours = ours;
+        s.framed.clear();
+        // Windows' for everyone: also the ones picked one by one before.
+        if !ours {
+            s.bare.clear();
+        }
+    });
+    let mut done = 0;
+    for (name, handle) in crate::clipboard::open_eve_windows() {
+        if ours {
+            // The follower takes the frame off, as when a client opens.
+            if let Some(set) = AUTO_DONE.lock().unwrap().as_mut() {
+                set.remove(&(handle, name.clone()));
+            }
+            FIRST_SEEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(handle, Instant::now());
+            done += 1;
+        } else if is_bare(handle) {
+            match make_framed(&app, &name, handle) {
+                Ok(()) => {
+                    done += 1;
+                    if crate::clientwindows::keeps_a_spot(&name) {
+                        remember_soon(name, handle);
+                    }
+                }
+                Err(err) => log::warn!("{name}: couldn't put Windows' frame back: {err}"),
+            }
+        }
+    }
+    log::info!("title bars: {} ({done} client(s) open)", if ours { "ours" } else { "Windows'" });
+    if ours { "Every client gets our title bar.".into() } else { format!("Windows' own title bar is back{}.", if done > 0 { format!(" on {done} client{}", if done == 1 { "" } else { "s" }) } else { String::new() }) }
 }
 
 /// Shrink a bar to just ⚙ and ✕, or show it whole again.
@@ -2431,6 +2502,25 @@ mod tests {
     }
 
     #[test]
+    fn our_title_bar_unless_someone_chose_windows() {
+        let gets = |s: &BarSettings, name: &str, profile: Option<&str>| opens_with_ours(s, name, profile, false, true);
+        // Settings from before the switch: on.
+        let old: BarSettings = serde_json::from_str(r#"{"framed":["Tsawind","profile:7"]}"#).unwrap();
+        assert!(old.ours);
+        assert!(gets(&old, "Luigi", Some("profile:10")) && gets(&old, "Login 4", None));
+        assert!(!gets(&old, "Tsawind", Some("profile:1")) && !gets(&old, "Luigi", Some("profile:7")));
+        // Not before its profile is known, unless it was picked by name.
+        assert!(!opens_with_ours(&old, "Luigi", None, false, false));
+        // No bar on it, or Windows' for everyone: its frame stays.
+        let no_bar = BarSettings { off: ["Luigi".to_string()].into(), bare: ["Luigi".to_string()].into(), ..Default::default() };
+        assert!(!gets(&no_bar, "Luigi", None));
+        let windows = BarSettings { ours: false, bare: ["Luigi".to_string()].into(), ..Default::default() };
+        assert!(!gets(&windows, "Tsawind", Some("profile:1")) && !opens_with_ours(&windows, "Tsawind", Some("profile:PI1"), true, true));
+        // Switched to Fixed on its own afterwards: that one is ours.
+        assert!(gets(&windows, "Luigi", None));
+    }
+
+    #[test]
     fn only_a_frameless_client_covering_its_screen_is_fullscreen() {
         let screen = Spot { x: 0, y: 0, w: 3840, h: 2160 };
         // EVE's Fullscreen, or a Fixed Window the size of the screen.
@@ -2798,6 +2888,7 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
                 } else {
                     s.floating.remove(&name);
                 }
+                s.framed.remove(&name);
                 // EVE's own Fixed Window is EVE's: not remembered as ours.
                 if remembers && !now.starts_with("eve-") {
                     s.bare.insert(name.clone());
@@ -2832,6 +2923,9 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
             }
             change(&app, |s| {
                 s.bare.remove(&name);
+                if remembers {
+                    s.framed.insert(name.clone());
+                }
                 if let Some(key) = &profile_key {
                     s.bare.remove(key);
                     s.floating.remove(key);
@@ -2897,6 +2991,8 @@ fn load_bare(app: &AppHandle, clients: &[(String, isize)]) {
     let Ok(list) = serde_json::from_str::<Vec<(isize, u32, u32)>>(&text) else { return };
     let mut guard = BARE.lock().unwrap();
     let map = guard.get_or_insert_with(HashMap::new);
+    let given: HashSet<isize> = list.iter().map(|(h, ..)| *h).filter(|h| clients.iter().any(|(_, c)| c == h) && win::captioned(*h)).collect();
+    *GIVEN_BACK.lock().unwrap() = Some(given);
     for (handle, bits, ex_bits) in list {
         // Still open and still without Windows' frame: still ours.
         if clients.iter().any(|(_, h)| *h == handle) && !win::captioned(handle) {
@@ -2955,10 +3051,71 @@ fn eve_switch_while_bare(app: &AppHandle, name: &str, handle: isize) {
     remember_soon(name, handle);
 }
 
+/// Whether a client that opens in EVE's Window mode gets our title bar: `by_profile` = its launch
+/// group's profile says so; `read` = its start-up line is known (which profile it runs).
+fn opens_with_ours(s: &BarSettings, name: &str, profile_key: Option<&str>, by_profile: bool, read: bool) -> bool {
+    // Without a bar of ours it would have none at all.
+    if !s.wants(name) || s.framed.contains(name) {
+        return false;
+    }
+    let picked = s.bare.contains(name) || profile_key.is_some_and(|k| s.bare.contains(k));
+    picked || (s.ours && (by_profile || (read && !profile_key.is_some_and(|k| s.framed.contains(k)))))
+}
+
+/// This program is closing: the follower keeps its hands off the frames given back.
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Clients given Windows' frame back as this program closed last time: ours again, with the
+/// picture exactly where it is (not moved by the difference between the two bars every restart).
+static GIVEN_BACK: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
+
+/// 29 Dec (Tsa: "the normal windows bar is just gone for clients"): Windows' frame back on every
+/// client we took it off, as this program closes or updates, so a client is never left without
+/// any bar. The picture stays where it is: the frame goes in the gap our bar leaves. The next
+/// start takes it off again.
+pub fn give_frames_back() {
+    CLOSING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let list: Vec<(isize, u32, u32)> = BARE.lock().unwrap().as_mut().map(|m| m.drain().map(|(h, (b, e))| (h, b, e)).collect()).unwrap_or_default();
+    let done = list.iter().filter(|(h, bits, ex_bits)| win::frame_back(*h, *bits, *ex_bits)).count();
+    if done > 0 {
+        log::info!("closing: Windows' frame back on {done} client(s)");
+    }
+}
+
+/// The same for a Peepshow that went away without closing properly (a crash, or an installer that
+/// ended it): the Devils app looks every few seconds, and after a while without Peepshow gives
+/// the clients it left without a frame theirs back.
+pub fn start_frame_guard() {
+    const GONE: Duration = Duration::from_secs(20);
+    std::thread::spawn(|| {
+        let mut gone_since: Option<Instant> = None;
+        let mut done = false;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if crate::clienttools::held(crate::clienttools::PEEPSHOW_LOCK) || !crate::clienttools::peepshow_owns() {
+                (gone_since, done) = (None, false);
+                continue;
+            }
+            if done || gone_since.get_or_insert_with(Instant::now).elapsed() < GONE {
+                continue;
+            }
+            done = true;
+            let Some(list) = crate::shared::peepshow_local("frameless-clients.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Vec<(isize, u32, u32)>>(&t).ok()) else { continue };
+            let open: HashSet<isize> = crate::clipboard::open_eve_windows().into_iter().map(|(_, h)| h).collect();
+            let back = list.iter().filter(|(h, bits, ex_bits)| open.contains(h) && !win::captioned(*h) && win::frame_back(*h, *bits, *ex_bits)).count();
+            if back > 0 {
+                log::info!("Peepshow is gone: Windows' frame back on {back} client(s)");
+            }
+        }
+    });
+}
+
 /// The display-mode follower's part (main thread, every look): Windows' frame put back by EVE
 /// itself (its own Display Mode menu): left alone, the bar says so; a remembered client that
 /// opens in Window mode loses Windows' frame once, 2.5 s after it appeared.
 fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
+    if CLOSING.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     load_bare(app, clients);
     save_bare(app);
     let wanted = settings(app);
@@ -3013,13 +3170,15 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
         }
         // 1 Dec (Tsa: "all login screens should get the full bar now"): a launch group's own
         // profile opens with our title bar unless it was switched back to Windows' frame.
-        let profile = crate::startline::known_profile_of_window(handle).flatten();
+        let known = crate::startline::known_profile_of_window(handle);
+        let read = known.is_some();
+        let profile = known.flatten();
         let profile_key = profile.as_ref().map(|p| format!("profile:{p}"));
         let by_profile = match (&profile, &profile_key) {
             (Some(p), Some(k)) => wanted.bare.contains(k) || (!wanted.framed.contains(k) && crate::groupsetup::is_group_profile(p)),
             _ => false,
         };
-        if !wanted.bare.contains(name) && !by_profile {
+        if !opens_with_ours(&wanted, name, profile_key.as_deref(), by_profile, read) {
             continue;
         }
         let first = {
@@ -3040,7 +3199,10 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
         let named_profile = profile.as_deref().is_some_and(|p| !p.is_empty() && !p.chars().all(|c| c.is_ascii_digit()));
         // 18 Dec (Tsa: settings_18 got DailyLogin's 1024×768 again): and only a spot remembered on
         // this same profile; a login screen keeps the size its profile opens it at.
-        let at = if named_profile || crate::launch::login_number(name).is_some() || !crate::clientwindows::size_fits_profile(app, name, profile.as_deref()) {
+        let given_back = GIVEN_BACK.lock().unwrap().as_mut().is_some_and(|s| s.remove(&handle));
+        let at = if given_back {
+            win::client_on_screen(handle)
+        } else if named_profile || crate::launch::login_number(name).is_some() || !crate::clientwindows::size_fits_profile(app, name, profile.as_deref()) {
             None
         } else {
             crate::clientwindows::remembered_fixed(app, name)

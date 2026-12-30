@@ -1442,22 +1442,14 @@ async fn asset_mode_on_seat(app: &AppHandle, scope: &str, mode: &Option<String>,
     Ok(said["message"].as_str().unwrap_or("Saved.").to_string())
 }
 
-/// 18 Dec (Tsa: Discord bot alerts added and removed per row on Assets): one system's alert on or
-/// off (SeAT asks the mapper, whose bot DMs you when an exit opens near there). This PC's saved
-/// copy gets the change too, so the bell stays as set.
-#[tauri::command]
-pub async fn seat_asset_watch(app: AppHandle, system: i64, on: bool, max_jumps: Option<u8>) -> Result<String, String> {
-    let body = serde_json::json!({ "system": system, "on": on, "max_jumps": max_jumps.unwrap_or(5) });
-    let said: serde_json::Value = if crate::seatapi::key(&app).is_some() {
-        let (status, said) = crate::seatapi::post_json(&app, "assets/watch", body).await?;
-        if status >= 300 {
-            return Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
-        }
-        said
+/// A change on the Assets page, sent to SeAT with the app's key, else with the SeAT sign-in.
+async fn seat_asset_post(app: &AppHandle, rest: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    let (status, said) = if crate::seatapi::key(app).is_some() {
+        crate::seatapi::post_json(app, rest, body).await?
     } else {
-        let (cookies, xsrf) = crate::launch::seat_write_session(&app).await?;
+        let (cookies, xsrf) = crate::launch::seat_write_session(app).await?;
         let response = crate::http_client()
-            .post(format!("{}/devilsrage/assets/watch", crate::SEAT_URL))
+            .post(format!("{}/devilsrage/{rest}", crate::SEAT_URL))
             .header("Accept", "application/json")
             .header("Cookie", cookies)
             .header("X-XSRF-TOKEN", xsrf)
@@ -1467,13 +1459,28 @@ pub async fn seat_asset_watch(app: AppHandle, system: i64, on: bool, max_jumps: 
             .send()
             .await
             .map_err(|e| e.to_string())?;
-        let status = response.status();
-        let said: serde_json::Value = response.json().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
-        }
-        said
+        (response.status().as_u16(), response.json().await.unwrap_or_default())
     };
+    if !(200..300).contains(&status) {
+        return Err(said["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("SeAT answered {status}")));
+    }
+    Ok(said)
+}
+
+/// 29 Dec (Tsa: a "set desto" on Assets): sets the in-game destination of your own characters that
+/// are online, through SeAT, the mapper and EVE's own API. No systems: who is online and may.
+#[tauri::command]
+pub async fn seat_asset_waypoint(app: AppHandle, pilots: Vec<i64>, systems: Vec<i64>, add: bool) -> Result<serde_json::Value, String> {
+    seat_asset_post(&app, "assets/waypoint", serde_json::json!({ "pilots": pilots, "systems": systems, "add": add })).await
+}
+
+/// 18 Dec (Tsa: Discord bot alerts added and removed per row on Assets): one system's alert on or
+/// off (SeAT asks the mapper, whose bot DMs you when an exit opens near there). This PC's saved
+/// copy gets the change too, so the bell stays as set.
+#[tauri::command]
+pub async fn seat_asset_watch(app: AppHandle, system: i64, on: bool, max_jumps: Option<u8>) -> Result<String, String> {
+    let body = serde_json::json!({ "system": system, "on": on, "max_jumps": max_jumps.unwrap_or(5) });
+    let said = seat_asset_post(&app, "assets/watch", body).await?;
     if let Some(path) = config_file(&app, "assets-snapshot.json") {
         if let Some(mut saved) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
             if let Some(places) = saved["places"].as_array_mut() {

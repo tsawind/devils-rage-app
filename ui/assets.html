@@ -122,6 +122,9 @@
   .bell.on { border-color: var(--warn); color: var(--warn); }
   .route { font-size: 12px; color: var(--muted); }
   .route b { color: var(--text); font-weight: 500; }
+  .desto { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 6px 0 6px 18px; }
+  .desto label { display: inline-flex; gap: 5px; align-items: center; }
+  .desto label.no { opacity: .5; }
   .near { color: var(--ok); }
   .planline { font-size: 12px; color: #f0c040; }
   /* 24 Dec: the inventory tree and its chips. */
@@ -1117,6 +1120,10 @@
   let coll = { by: store.get("collBy", "where"), sort: store.get("collSort", "distance"), flip: store.get("collFlip", false), pick: "", chips: new Set(store.get("collChips", ["all"])), q: "", open: new Set(), more: {} };
   const secTxt = (s) => s == null ? "" : ` <span class="sec" style="color:${s >= 0.45 ? "#7fd18b" : s > 0 ? "#e0c060" : "#f08080"}">${Number(s).toFixed(1)}</span>`;
   const m3t = (v) => v >= 1e6 ? (v / 1e6).toFixed(2) + " M" : v >= 1e3 ? Math.round(v / 1e3) + " k" : Math.round(v);
+  // 29 Dec (Tsa: "Channace" is B30): an exit by its name on the map, then the system's.
+  const exitName = (e) => `${e.alias ? `<b>${esc(e.alias)}</b> ` : ""}${esc(e.name)}`;
+  const exitList = () => { const m = data.mapper || {}; return m.exit_list && m.exit_list.length ? [...m.exit_list].sort((a, b) => (a.from_home ?? 99) - (b.from_home ?? 99)) : (m.exits || []).map(name => ({ name })); };
+  const holes = (n) => `${n} jump${n === 1 ? "" : "s"} from Daisy`;
   function routeTxt(p) {
     const r = p.route;
     if (p.home) return `<span class="route">home</span>`;
@@ -1124,11 +1131,60 @@
     if (!r) return `<span class="route">${data.mapper ? "no route" : "mapper not reached"}</span>`;
     const bits = [];
     if (r.hub && r.hub.jumps === 0) bits.push(`<b>trade hub</b>`);
-    if (r.exit) bits.push(r.exit.jumps === 0 ? `<span class="near">is an exit</span>` : `<span class="${r.exit.jumps <= 5 ? "near" : ""}">${r.exit.jumps} from exit ${esc(r.exit.name)}</span>`);
+    if (r.exit) bits.push(r.exit.jumps === 0 ? `<span class="near">is exit ${exitName(r.exit)}</span>` : `<span class="${r.exit.jumps <= 5 ? "near" : ""}">${r.exit.jumps} from ${exitName(r.exit)}</span>`);
     if (r.from_home != null && !r.exit) bits.push(`${r.from_home} from Daisy`);
     if (r.hub && r.hub.jumps > 0) bits.push(`${r.hub.jumps} to ${esc(r.hub.name)}`);
     if (!bits.length) bits.push(r.wormhole ? "wormhole, off the chain" : "no route now");
     return `<span class="route">${bits.join(" · ")}</span>`;
+  }
+  // 29 Dec (Tsa: a "set desto" for the one with the items and the clients online, and back to the
+  // entrance): your own characters only, also while viewing as someone else. One place at a time.
+  let desto = null;
+  async function openDesto(key, id, name) {
+    if (desto && desto.key === key) { desto = null; collection(); return; }
+    const mine = desto = { key, id, name, pilots: null, picked: null, back: "", say: "", busy: false };
+    collection();
+    try { mine.pilots = (await invoke("seat_asset_waypoint", { pilots: [], systems: [], add: false })).pilots || []; }
+    catch (e) { mine.pilots = []; mine.say = String(e); }
+    if (desto === mine) collection();
+  }
+  function destoHtml(holders = [], near) {
+    const d = desto;
+    if (!d.pilots) return `<div class="desto note">Asking the mapper who's online…</div>`;
+    const has = (p) => holders.includes(p.name), can = (p) => p.online && p.allowed;
+    const online = d.pilots.filter(p => p.online), list = [...d.pilots.filter(has), ...online.filter(p => !has(p))].slice(0, 40);
+    // Who has the things first; if they're not online, nobody is ticked for you.
+    if (!d.picked) d.picked = new Set(list.filter(p => can(p) && has(p)).map(p => p.id));
+    if (!d.picked.size && !d.touched && list.filter(can).length === 1) d.picked.add(list.find(can).id);
+    d.can = list.filter(can).map(p => p.id);
+    const why = (p) => !p.online ? "offline" : !p.allowed ? "no waypoint permission on the mapper" : p.system || "online";
+    const exits = exitList().filter(e => e.id && e.id !== d.id), at = near && near.id ? near.id : exits.length ? exits[0].id : 0;
+    if (d.backTo === undefined) d.backTo = at;
+    const strangers = holders.filter(n => !d.pilots.some(p => p.name === n) && !/^Division /.test(n));
+    return `<div class="desto"><b>🧭 ${esc(d.name)}</b>
+      ${list.map(p => `<label class="${can(p) ? "" : "no"}" title="${esc(why(p))}"><input type="checkbox" data-pilot="${p.id}"${d.picked.has(p.id) ? " checked" : ""}${can(p) ? "" : " disabled"}> ${esc(p.name)} <span class="note">${has(p) ? "has the things · " : ""}${esc(why(p))}</span></label>`).join("") || `<span class="note">None of your characters is online.</span>`}
+      ${d.can.length > 1 ? `<button type="button" class="btn small" id="destoAll">${d.can.every(id => d.picked.has(id)) ? "None" : "All online"}</button>` : ""}
+      ${exits.length ? `<label><input type="checkbox" id="destoBack"${d.back ? " checked" : ""}> then back to</label><select id="destoExit">${exits.map(e => `<option value="${e.id}"${e.id === d.backTo ? " selected" : ""}>${esc((e.alias ? e.alias + " " : "") + e.name)}</option>`).join("")}</select>` : ""}
+      <button type="button" class="btn small" id="destoSet"${d.busy || !d.picked.size ? " disabled" : ""}>Set destination</button>
+      <button type="button" class="btn small" id="destoAdd"${d.busy || !d.picked.size ? " disabled" : ""} title="Keep the route they have and add this at the end">Add as the last stop</button>
+      <button type="button" class="btn small" id="destoClose">Close</button>
+      ${strangers.length ? `<span class="note">${esc(strangers.slice(0, 3).join(", "))}${strangers.length > 3 ? ` +${strangers.length - 3}` : ""} ${strangers.length === 1 ? "has" : "have"} things here, but you can only set your own characters.</span>` : ""}
+      <span class="note" role="status">${esc(d.say)}</span></div>`;
+  }
+  function wireDesto() {
+    const d = desto;
+    if (!d || !$("destoSet")) return;
+    document.querySelectorAll("[data-pilot]").forEach(c => c.onchange = () => { const id = Number(c.dataset.pilot); d.touched = true; c.checked ? d.picked.add(id) : d.picked.delete(id); collection(); });
+    if ($("destoAll")) $("destoAll").onclick = () => { d.touched = true; d.picked = new Set(d.can.every(id => d.picked.has(id)) ? [] : d.can); collection(); };
+    if ($("destoBack")) { $("destoBack").onchange = (e) => { d.back = e.target.checked; }; $("destoExit").onchange = (e) => { d.backTo = Number(e.target.value); d.back = $("destoBack").checked = true; }; }
+    $("destoClose").onclick = () => { desto = null; collection(); };
+    const send = async (add) => {
+      d.busy = true; d.say = "Setting it in EVE…"; collection();
+      try { d.say = (await invoke("seat_asset_waypoint", { pilots: [...d.picked], systems: [d.id, ...(d.back && d.backTo ? [d.backTo] : [])], add })).message || "Set."; }
+      catch (e) { d.say = String(e); }
+      d.busy = false; if (desto === d) collection();
+    };
+    $("destoSet").onclick = () => send(false); $("destoAdd").onclick = () => send(true);
   }
   function collection() {
     const el = $("collection");
@@ -1155,7 +1211,7 @@
     const corpHangar = "Corp hangars", corpKnown = pilots().some(p => p.corp);
     if (coll.by === "corp" && !corpKnown) coll.by = "where";
     const kinds = {
-      corp: (o) => [pilotOf.has(o) ? pilotOf.get(o).corp || "Corporation not known" : data.corp || corpHangar],
+      corp: (o) => [pilotOf.has(o) ? pilotOf.get(o).corp_npc ? "NPC corporations" : pilotOf.get(o).corp || "Corporation not known" : data.corp || corpHangar],
       profile: (o) => [profileOf(pilotOf.get(o)) || corpHangar],
       group: (o) => pilotOf.has(o) ? groupsOf(pilotOf.get(o)) : [corpHangar],
       who: (o) => [o],
@@ -1179,8 +1235,9 @@
       <label>Whose <select id="collWho"><option value="">All characters · ${isk([...owners.values()].reduce((a, v) => a + v, 0))}</option>${[["corp", "Corporation"], ["profile", "Profile (account)"], ["group", "Launch group"], ["who", "Character"]].filter(([k]) => k !== "corp" || corpKnown).map(([k, t]) => `<optgroup label="${t}">${picks[k].map(([n, v]) => `<option value="${esc(k + ":" + n)}"${coll.pick === k + ":" + n ? " selected" : ""}>${esc(n)} · ${isk(v)}</option>`).join("")}</optgroup>`).join("")}</select></label>
       <span class="note">${isk(total)} ISK · ${m3t(vol)} m³ · ${shown.length.toLocaleString()} stacks${shown.length < items.length ? ` of ${items.length.toLocaleString()}` : ""}${data.count > (data.items || []).length ? ` · SeAT sent the ${(data.items || []).length.toLocaleString()} most valuable of ${data.count.toLocaleString()} stacks` : ""}</span></div>
       <div class="chips">${CHIPS.map(([k, t]) => `<button type="button" class="chip${coll.chips.has(k) ? " on" : ""}" data-chip="${k}">${t}</button>`).join("")}</div>`;
-    if (data.mapper && data.mapper.exits && data.mapper.exits.length) h += `<p class="note">Exits on ${esc((data.mapper.maps || []).join(", "))} now: ${data.mapper.exits.map(esc).join(", ")}${data.mapper.discord ? "" : " · link Discord on the mapper for 🔔 alerts"}</p>`;
-    else if (coll.by === "where") h += `<p class="note">${data.mapper ? "No known-space exit on the map right now, so “nearest” means jumps to a trade hub." : "The mapper didn't answer, so there are no routes."}</p>`;
+    if (data.mapper && data.mapper.exits && data.mapper.exits.length) h += `<p class="note">Exits on ${esc((data.mapper.maps || []).join(", "))} now: ${exitList().map(e => `${exitName(e)}${e.from_home ? ` (${holes(e.from_home)})` : ""}${e.id ? ` <button class="bell" data-desto="${e.id}" data-name="${esc((e.alias ? e.alias + " " : "") + e.name)}" data-key="exit${e.id}" title="Set destination to this exit">🧭</button>` : ""}`).join(" · ")}${data.mapper.discord ? "" : " · link Discord on the mapper for 🔔 alerts"}</p>`;
+    if (desto && desto.key.startsWith("exit")) h += destoHtml();
+    if (!(data.mapper && data.mapper.exits && data.mapper.exits.length) && coll.by === "where") h += `<p class="note">${data.mapper ? "No known-space exit on the map right now, so “nearest” means jumps to a trade hub." : "The mapper didn't answer, so there are no routes."}</p>`;
     if (coll.by === "group") h += `<p class="note">A character in several launch groups is counted in each of them.</p>`;
     if (coll.chips.has("sell")) h += `<p class="note"><button type="button" class="btn small" id="copySell">Copy as a list</button> name and amount per line, for an appraisal site or EVE's multi-sell. Market value: expect less after fees and undercutting. Things inside containers and ships are included.</p>`;
     // Groups: [key, label html, route html, owners, items, sortKeys]
@@ -1235,7 +1292,9 @@
       const k = g.key, isOpen = open(k);
       const p = g.place;
       const bell = p && !p.home && !p.unknown && !(p.route && p.route.wormhole) ? `<button class="bell${p.watch != null ? " on" : ""}" data-bell="${p.id}" title="${p.watch != null ? `On: a DM when an exit opens within ${p.watch} jumps. Click to stop.` : "Get a Discord DM when an exit opens within 5 jumps of here"}">🔔${p.watch != null ? " " + p.watch + "j" : ""}</button>` : "";
-      rows += `<tr class="sys"><td class="caretrow" data-open="${esc(k)}"><span class="caret">${isOpen ? "▾" : "▸"}</span> ${g.labelHtml}</td><td>${g.route}</td><td class="note">${whoTxt(g.who)}</td><td class="num note">${m3t(g.m3)}</td><td class="num"><b>${isk(g.value)}</b></td><td class="num">${bell}</td></tr>`;
+      const go = p && p.id && !p.home && !p.unknown && !(p.route && p.route.wormhole) ? `<button class="bell${desto && desto.key === k ? " on" : ""}" data-desto="${p.id}" data-name="${esc(p.name)}" data-key="${esc(k)}" title="Set destination in EVE: whoever has the things here, or your clients online">🧭</button> ` : "";
+      rows += `<tr class="sys"><td class="caretrow" data-open="${esc(k)}"><span class="caret">${isOpen ? "▾" : "▸"}</span> ${g.labelHtml}</td><td>${g.route}</td><td class="note">${whoTxt(g.who)}</td><td class="num note">${m3t(g.m3)}</td><td class="num"><b>${isk(g.value)}</b></td><td class="num" style="white-space:nowrap">${go}${bell}</td></tr>`;
+      if (desto && desto.key === k) rows += `<tr><td colspan="6">${destoHtml(g.who, p.route && p.route.exit)}</td></tr>`;
       if (!isOpen) continue;
       const subs = [...g.sub(g.items)].map(([name, ys]) => ({ name, ys, who: holders(ys), value: sum(ys, y => y.value), m3: sum(ys, y => y.m3) })).sort(inOrder(o => o.name, o => o.who[0]));
       for (const sb of subs) {
@@ -1261,7 +1320,7 @@
     const down = { distance: false, name: false, who: false, volume: true, value: true };
     const head = (k, t) => { const on = sortBy === k, desc = down[k] !== (on && coll.flip); return `<button type="button" data-sort="${k}" class="${on ? "on" : ""}" title="${on ? "Click to turn it round" : "Sort by this"}">${t} <span>${on ? desc ? "▼" : "▲" : "↕"}</span></button>`; };
     const aria = (k) => sortBy === k ? ` aria-sort="${down[k] !== coll.flip ? "descending" : "ascending"}"` : "";
-    h += `<div style="overflow-x:auto"><table class="t tree"><thead><tr><th style="width:38%"${aria("name")}>${head("name", coll.by === "where" ? "Where / what" : coll.by === "what" ? "What / where" : `${GROUPS.find(([k]) => k === coll.by)[1]} / where / what`)}</th><th style="width:24%"${aria("distance")}>${coll.by === "where" ? head("distance", "Route") : "Route"}</th><th style="width:14%"${aria("who")}>${head("who", "Whose")}</th><th class="num" style="width:8%"${aria("volume")}>${head("volume", "m³")}</th><th class="num" style="width:10%"${aria("value")}>${head("value", "ISK")}</th><th class="num" style="width:6%">Alert</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="note">Nothing matches.</td></tr>`}</tbody></table></div>`;
+    h += `<div style="overflow-x:auto"><table class="t tree"><thead><tr><th style="width:38%"${aria("name")}>${head("name", coll.by === "where" ? "Where / what" : coll.by === "what" ? "What / where" : `${GROUPS.find(([k]) => k === coll.by)[1]} / where / what`)}</th><th style="width:24%"${aria("distance")}>${coll.by === "where" ? head("distance", "Route") : "Route"}</th><th style="width:14%"${aria("who")}>${head("who", "Whose")}</th><th class="num" style="width:8%"${aria("volume")}>${head("volume", "m³")}</th><th class="num" style="width:10%"${aria("value")}>${head("value", "ISK")}</th><th class="num" style="width:6%">Go / alert</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="note">Nothing matches.</td></tr>`}</tbody></table></div>`;
     h += `<p class="note" id="collSay"></p>`;
     el.innerHTML = h;
     const redraw = () => collection();
@@ -1288,6 +1347,8 @@
     el.querySelectorAll("[data-more]").forEach(a => a.onclick = () => { const k = a.dataset.more; coll.more[k] = (coll.more[k] || 100) + 500; redraw(); });
     const qi = $("collQ");
     qi.oninput = () => { coll.q = qi.value; clearTimeout(qi._t); qi._t = setTimeout(() => { redraw(); const n = $("collQ"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
+    el.querySelectorAll("[data-desto]").forEach(b => b.onclick = () => openDesto(b.dataset.key, Number(b.dataset.desto), b.dataset.name));
+    wireDesto();
     el.querySelectorAll("[data-bell]").forEach(b => b.onclick = async () => {
       if (data.viewing_as) { $("collSay").textContent = "Read only while viewing as someone."; return; }
       const id = Number(b.dataset.bell), p = places.find(x => x.id === id), on = p.watch == null;

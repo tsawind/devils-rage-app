@@ -172,6 +172,7 @@ pub fn close_old_client_tools() {
 /// The Devils app is starting: start Peepshow (unless it's running already) and leave it the
 /// previews, bars, spots and hotkeys. False: Peepshow isn't installed, the app does them itself.
 pub fn start_peepshow() -> bool {
+    crate::clientbar::start_frame_guard();
     if held(PEEPSHOW_LOCK) {
         OWNED.store(true, std::sync::atomic::Ordering::SeqCst);
         log::info!("Devil's Peepshow is running: it shows the previews, bars and hotkeys");

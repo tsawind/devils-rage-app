@@ -213,12 +213,13 @@ mod grab {
     }
 
     pub fn focus(handle: isize) -> bool {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindowAsync, SW_RESTORE};
         let hwnd = handle as _;
+        // Async: a client that is busy (loading, undocking) isn't waited for.
         // SAFETY: plain window calls on a handle EnumWindows gave us; a stale one just fails.
         unsafe {
             if IsIconic(hwnd) != 0 {
-                ShowWindow(hwnd, SW_RESTORE);
+                ShowWindowAsync(hwnd, SW_RESTORE);
             }
             SetForegroundWindow(hwnd) != 0
         }
