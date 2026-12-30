@@ -140,6 +140,29 @@ jobs:
           }}}
           JSON
 
+      # 29 Dec: dev.447 locked up on Tsa's PC within minutes, tests green. The real program runs
+      # here first: one that stops answering (or stops) never becomes a release.
+      - name: Peepshow runs for a minute without freezing
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem src-tauri/target/release -Filter *peepshow*.exe | Select-Object -First 1
+          if (-not $exe) { Write-Error "no Peepshow program found"; exit 1 }
+          $p = Start-Process $exe.FullName -PassThru
+          $window = $false; $stuck = 0
+          foreach ($i in 1..15) {
+            Start-Sleep 5
+            $p.Refresh()
+            if ($p.HasExited) { Write-Error "Peepshow stopped by itself (exit $($p.ExitCode))"; exit 1 }
+            if ($p.MainWindowHandle -ne 0) { $window = $true }
+            $stuck = $p.Responding ? 0 : $stuck + 1
+            Write-Host "$($i * 5) s: window $($p.MainWindowHandle), answering $($p.Responding), CPU $([math]::Round($p.CPU, 1)) s"
+          }
+          Get-ChildItem "$env:LOCALAPPDATA/com.tsawind.peepshow/logs" -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Tail 15 }
+          Stop-Process $p -Force
+          if ($stuck -ge 2) { Write-Error "Peepshow stopped answering"; exit 1 }
+          if (-not $window) { Write-Host "::warning::Peepshow never showed a window here: freezing not tested" }
+
       - name: Build and upload to release ${{ needs.version.outputs.tag }}
         uses: tauri-apps/tauri-action@v0
         env:

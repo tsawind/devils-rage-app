@@ -372,8 +372,9 @@ fn visible_titled_windows() -> Vec<(String, isize)> {
 
     // 29 Dec: the bars, previews, spots and client power each ask many times a second, often
     // several times in one look: one answer serves them all for a moment.
-    let mut latest = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, windows)) = latest.as_ref() {
+    // Never held while asking: Windows gets the title of one of our own windows from its thread,
+    // and that thread may be waiting here (dev.447 froze Peepshow within minutes).
+    if let Some((at, windows)) = WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if at.elapsed() < WINDOWS_FOR {
             return windows.clone();
         }
@@ -383,7 +384,7 @@ fn visible_titled_windows() -> Vec<(String, isize)> {
     unsafe {
         EnumWindows(Some(each), &mut windows as *mut Vec<(String, isize)> as LPARAM);
     }
-    *latest = Some((std::time::Instant::now(), windows.clone()));
+    *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), windows.clone()));
     windows
 }
 
@@ -768,6 +769,48 @@ pub fn open_eve_windows() -> Vec<(String, isize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One thread owns a window and asks for the list in between its messages (Peepshow's main
+    /// thread), another asks all the time (the pedal's plan, client power): neither may stop.
+    #[cfg(windows)]
+    #[test]
+    fn asking_for_the_windows_never_locks_up() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+        let counts = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+        let until = Instant::now() + Duration::from_secs(4);
+        let owner = counts.clone();
+        std::thread::spawn(move || {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            // SAFETY: a plain window of a class Windows has, pumped on the thread that made it.
+            unsafe {
+                CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 20, 20, 200, 100, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                let mut msg: MSG = std::mem::zeroed();
+                while Instant::now() < until {
+                    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&msg);
+                    }
+                    visible_titled_windows();
+                    owner.0.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            }
+        });
+        let asker = counts.clone();
+        std::thread::spawn(move || {
+            while Instant::now() < until {
+                visible_titled_windows();
+                asker.1.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        let before = (counts.0.load(Ordering::Relaxed), counts.1.load(Ordering::Relaxed));
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(counts.0.load(Ordering::Relaxed) > before.0 && counts.1.load(Ordering::Relaxed) > before.1, "stuck at {before:?}");
+    }
 
     #[test]
     fn dscans_and_structure_links() {
