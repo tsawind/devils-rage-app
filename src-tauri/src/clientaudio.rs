@@ -116,7 +116,7 @@ mod listen {
     /// The process id of "EVE - <character>"'s window.
     pub(crate) fn eve_pid(character: &str) -> Option<u32> {
         use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, InternalGetWindowText, GetWindowThreadProcessId, IsWindowVisible};
 
         struct Search {
             title: String,
@@ -131,7 +131,7 @@ mod listen {
                 if IsWindowVisible(hwnd) == 0 {
                     return 1;
                 }
-                GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32)
+                InternalGetWindowText(hwnd, buf.as_mut_ptr(), buf.len() as i32)
             };
             if len > 0 && String::from_utf16_lossy(&buf[..len as usize]) == search.title {
                 let mut pid = 0u32;

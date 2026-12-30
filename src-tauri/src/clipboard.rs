@@ -351,7 +351,7 @@ pub fn open_eve_characters() -> Vec<String> {
 #[cfg(windows)]
 fn visible_titled_windows() -> Vec<(String, isize)> {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, InternalGetWindowText, IsWindowVisible};
 
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
         // SAFETY: `found` is the &mut Vec passed to EnumWindows below, alive for the call.
@@ -362,7 +362,8 @@ fn visible_titled_windows() -> Vec<(String, isize)> {
             if IsWindowVisible(hwnd) == 0 {
                 return 1;
             }
-            GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32)
+            // Not GetWindowTextW: that one asks our own windows' threads and waits for them.
+            InternalGetWindowText(hwnd, buf.as_mut_ptr(), buf.len() as i32)
         };
         if len > 0 {
             windows.push((String::from_utf16_lossy(&buf[..len as usize]), hwnd as isize));
@@ -372,8 +373,8 @@ fn visible_titled_windows() -> Vec<(String, isize)> {
 
     // 29 Dec: the bars, previews, spots and client power each ask many times a second, often
     // several times in one look: one answer serves them all for a moment.
-    // Never held while asking: Windows gets the title of one of our own windows from its thread,
-    // and that thread may be waiting here (dev.447 froze Peepshow within minutes).
+    // Never held while asking: with GetWindowTextW, dev.447 waited here for our main thread while
+    // that thread waited for this lock, and Peepshow froze within minutes.
     if let Some((at, windows)) = WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if at.elapsed() < WINDOWS_FOR {
             return windows.clone();
