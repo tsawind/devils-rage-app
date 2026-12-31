@@ -89,6 +89,10 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
 
     pub fn spot(handle: isize) -> Option<Spot> {
+        // 31 Dec: Windows' title bar kept under ours: its spot is its picture's, as without one.
+        if crate::clientbar::has_kept_bar(handle) {
+            return crate::clientbar::picture_on_screen(handle);
+        }
         let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         // SAFETY: plain Win32 calls on a window handle we were given by EnumWindows.
         unsafe {
@@ -103,7 +107,7 @@ mod win {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_STYLE, WS_CAPTION};
         // SAFETY: reads the window's style bits.
         let style = unsafe { GetWindowLongPtrW(handle as HWND, GWL_STYLE) } as u32;
-        style & WS_CAPTION == WS_CAPTION
+        style & WS_CAPTION == WS_CAPTION && !crate::clientbar::has_kept_bar(handle)
     }
 
     pub fn place(handle: isize, to: Spot) -> bool {
@@ -116,6 +120,7 @@ mod win {
         if !keep_size && !captioned(handle) {
             return false;
         }
+        let to = crate::clientbar::window_for_picture(handle, to);
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | if keep_size { SWP_NOSIZE } else { 0 };
         // SAFETY: as above; no activation and no z-order change, so focus stays where it is.
         unsafe { SetWindowPos(handle as HWND, std::ptr::null_mut(), to.x, to.y, to.w, to.h, flags) != 0 }

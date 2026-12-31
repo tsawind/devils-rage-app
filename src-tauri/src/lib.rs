@@ -967,6 +967,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             clientbar::clientbar_open_page,
             clientbar::clientbar_every,
             clientbar::clientbar_title_bar,
+            clientbar::clientbar_keep_windows,
             clientbar::clientbar_mini,
             clientbar::clientbar_camera,
             clientbar::clientbar_buttons,

@@ -64,6 +64,11 @@ pub struct BarSettings {
     /// `framed`. Off: they all keep Windows'.
     #[serde(default = "yes")]
     pub ours: bool,
+    /// 31 Dec (Tsa: "don't delete the regular windows bar in that mode, but ours is just over top,
+    /// for when our app breaks people can still move their windows"): Windows' title bar stays on
+    /// the client under ours, without its resizing edges and ☐. Floating clients have neither.
+    #[serde(default = "yes")]
+    pub keep_windows: bool,
     /// "right" (default), "center" or "left" (past EVE's Neocom).
     #[serde(default = "default_corner")]
     pub corner: String,
@@ -101,7 +106,7 @@ pub fn bar_width(buttons: &[String]) -> f64 {
 
 impl Default for BarSettings {
     fn default() -> Self {
-        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), framed: BTreeSet::new(), ours: true, corner: default_corner(), buttons: default_buttons(), version: 1, native: true }
+        Self { every: true, off: BTreeSet::new(), clients: BTreeSet::new(), floating: BTreeSet::new(), offsets: Default::default(), mini: BTreeSet::new(), bare: BTreeSet::new(), locked: BTreeSet::new(), framed: BTreeSet::new(), ours: true, keep_windows: true, corner: default_corner(), buttons: default_buttons(), version: 1, native: true }
     }
 }
 
@@ -274,6 +279,31 @@ pub fn chrome(scale: f64) -> (i32, i32) {
     ((TITLE * scale).round() as i32, 1)
 }
 
+/// 31 Dec: style bits of a client with Windows' title bar kept under ours: a title bar without
+/// the resizing edges (EVE's own Window mode always has those).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn kept_style(style: u32) -> bool {
+    const CAPTION: u32 = 0x00C0_0000;
+    const THICKFRAME: u32 = 0x0004_0000;
+    style & CAPTION == CAPTION && style & THICKFRAME == 0
+}
+
+/// The window round a picture put at `picture`, from the window (`outer`) and picture it has now.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn grown(picture: Spot, outer: Spot, now: Spot) -> Spot {
+    Spot { x: picture.x - (now.x - outer.x), y: picture.y - (now.y - outer.y), w: picture.w + (outer.w - now.w), h: picture.h + (outer.h - now.h) }
+}
+
+/// A client's Windows title bar is kept under ours (for the window spots in clientwindows.rs).
+pub(crate) fn has_kept_bar(handle: isize) -> bool {
+    win::kept(handle)
+}
+
+/// Where such a client's window goes for its picture at `picture`.
+pub(crate) fn window_for_picture(handle: isize, picture: Spot) -> Spot {
+    win::outer_for(handle, picture)
+}
+
 /// Where the bar window goes and how big it is (physical pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
@@ -413,8 +443,48 @@ mod win {
         (unsafe { GetWindowRect(handle as HWND, &mut r) } != 0).then(|| Spot { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top })
     }
 
+    /// Our mark on a client whose Windows title bar is kept under ours (a named note on the
+    /// window itself: both programs see it, and it's gone with the window).
+    const KEPT: [u16; 15] = [68, 101, 118, 105, 108, 115, 75, 101, 112, 116, 66, 97, 114, 49, 0];
+
+    /// Windows' title bar is still on this client, under ours: to everything else here it's a
+    /// client without a frame, and its window is its picture.
+    pub fn kept(handle: isize) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetPropW;
+        // SAFETY: reads a note and the style bits of a window handle.
+        unsafe { super::kept_style(GetWindowLongPtrW(handle as HWND, windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE) as u32) && !GetPropW(handle as HWND, KEPT.as_ptr()).is_null() }
+    }
+
+    fn mark_kept(handle: isize, on: bool) {
+        use windows::Win32::Foundation::HWND as WHWND;
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{RemovePropW, SetPropW};
+        // Windows 11 rounds a window with a title bar: square again, the picture reaches its corners.
+        let corners: i32 = if on { 1 } else { 0 };
+        // SAFETY: a note and a DWM setting on a window handle; either just fails on a stale one.
+        unsafe {
+            if on {
+                SetPropW(handle as HWND, KEPT.as_ptr(), 1 as _);
+            } else {
+                RemovePropW(handle as HWND, KEPT.as_ptr());
+            }
+            let _ = DwmSetWindowAttribute(WHWND(handle as *mut core::ffi::c_void), DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const i32 as *const core::ffi::c_void, 4);
+        }
+    }
+
+    /// The window's rectangle for its picture at `picture` (Windows' kept title bar goes round it).
+    pub fn outer_for(handle: isize, picture: Spot) -> Spot {
+        match (rect_of(handle), client_on_screen(handle)) {
+            (Some(outer), Some(now)) if kept(handle) => super::grown(picture, outer, now),
+            _ => picture,
+        }
+    }
+
     /// The part of the window you see (without Windows' invisible resize borders).
     pub fn frame(handle: isize) -> Option<Spot> {
+        if kept(handle) {
+            return client_on_screen(handle);
+        }
         use windows::Win32::Foundation::{HWND as WHWND, RECT as WRECT};
         use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
         // SAFETY: as above.
@@ -432,6 +502,11 @@ mod win {
     }
 
     pub fn window_rect(handle: isize) -> Option<Spot> {
+        if kept(handle) {
+            if let Some(picture) = client_on_screen(handle) {
+                return Some(picture);
+            }
+        }
         rect_of(handle)
     }
 
@@ -518,6 +593,7 @@ mod win {
 
     /// Move and resize a window as asked (no focus change).
     pub fn resize(handle: isize, to: Spot) {
+        let to = outer_for(handle, to);
         use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
         // SAFETY: SetWindowPos on a client window handle.
         unsafe { SetWindowPos(handle as HWND, std::ptr::null_mut(), to.x, to.y, to.w, to.h, SWP_NOZORDER | SWP_NOACTIVATE) };
@@ -671,7 +747,7 @@ mod win {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, WS_CAPTION};
         // SAFETY: reads the window's style bits.
         let style = unsafe { GetWindowLongPtrW(handle as HWND, GWL_STYLE) } as u32;
-        style & WS_CAPTION == WS_CAPTION
+        style & WS_CAPTION == WS_CAPTION && !kept(handle)
     }
 
     /// Shapes our bar window: the title bar and edge only, with the client showing (and clickable)
@@ -760,27 +836,71 @@ mod win {
         unsafe { ShowWindow(handle as HWND, SW_SHOWNOACTIVATE) };
     }
 
+    /// The style of a client with our title bar: Windows' own kept under it (without the resizing
+    /// edges and ☐), or nothing of Windows'.
+    pub fn ours_style(style: u32, keep: bool) -> u32 {
+        if keep {
+            (style & !(WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_CAPTION
+        } else {
+            style & !FRAME_BITS
+        }
+    }
+
+    /// Windows' frame round a picture, for the client's own scaling.
+    fn adjusted(handle: isize, client: Spot, style: u32, ex: u32) -> RECT {
+        use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::AdjustWindowRectEx;
+        let mut r = RECT { left: client.x, top: client.y, right: client.x + client.w, bottom: client.y + client.h };
+        // SAFETY: a calculation on our own RECT.
+        unsafe {
+            let dpi = GetDpiForWindow(handle as HWND);
+            if dpi == 0 || AdjustWindowRectExForDpi(&mut r, style, 0, ex, dpi) == 0 {
+                AdjustWindowRectEx(&mut r, style, 0, ex);
+            }
+        }
+        r
+    }
+
     /// Give the window these style bits, then size and place it so the picture is exactly
     /// `client` (Windows' frame, if any, goes round it). The way borderless-window tools do it;
     /// nothing inside the game is touched.
     pub fn restyle(handle: isize, style: u32, ex: u32, client: Spot) -> bool {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{AdjustWindowRectEx, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
         let hwnd = handle as HWND;
-        let mut r = RECT { left: client.x, top: client.y, right: client.x + client.w, bottom: client.y + client.h };
+        let r = adjusted(handle, client, style, ex);
+        let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // Marked first: a look from another thread halfway sees a client of ours, not a switch.
+        let keeps = super::kept_style(style);
+        if keeps {
+            mark_kept(handle, true);
+        }
         // SAFETY: style changes and a move on a client window handle; a stale handle just fails.
-        unsafe {
+        let done = unsafe {
             SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
-            AdjustWindowRectEx(&mut r, style, 0, ex);
-            SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != 0
+            SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, flags) != 0
+        };
+        if !keeps {
+            mark_kept(handle, false);
         }
+        // Windows' frame came out a little different: once more, by what it really is.
+        if done && keeps {
+            if let (Some(outer), Some(now)) = (rect_of(handle), client_on_screen(handle)) {
+                if now != client {
+                    let to = super::grown(client, outer, now);
+                    // SAFETY: as above.
+                    unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), to.x, to.y, to.w, to.h, flags) };
+                }
+            }
+        }
+        done
     }
 
     /// Windows' frame back round the picture, without waiting for the client (this runs as we
     /// close). One that isn't answering is left alone; a minimised one gets only the style.
     pub fn frame_back(handle: isize, bits: u32, ex_bits: u32) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            AdjustWindowRectEx, IsHungAppWindow, IsWindow, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+            IsHungAppWindow, IsWindow, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
         };
         let hwnd = handle as HWND;
         let picture = client_on_screen(handle);
@@ -791,14 +911,14 @@ mod win {
             }
             let (style, ex) = styles(handle);
             let (style, ex) = (style | bits, ex | ex_bits);
+            mark_kept(handle, false);
             SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
             let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
             let Some(c) = picture else {
                 return SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE) != 0;
             };
-            let mut r = RECT { left: c.x, top: c.y, right: c.x + c.w, bottom: c.y + c.h };
-            AdjustWindowRectEx(&mut r, style, 0, ex);
+            let r = adjusted(handle, c, style, ex);
             SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, flags) != 0
         }
     }
@@ -807,6 +927,15 @@ mod win {
 #[cfg(not(windows))]
 mod win {
     use super::Spot;
+    pub fn kept(_h: isize) -> bool {
+        false
+    }
+    pub fn outer_for(_h: isize, picture: Spot) -> Spot {
+        picture
+    }
+    pub fn ours_style(style: u32, _keep: bool) -> u32 {
+        style & !FRAME_BITS
+    }
     pub fn frame(_h: isize) -> Option<Spot> {
         None
     }
@@ -1649,7 +1778,7 @@ pub fn clientbar_state(app: AppHandle) -> serde_json::Value {
     let s = settings(&app);
     let mut open: Vec<String> = crate::clipboard::open_clients().into_iter().map(|(n, _)| n).filter(|n| crate::clientwindows::keeps_a_spot(n)).collect();
     open.sort();
-    serde_json::json!({ "every": s.every, "off": s.off, "clients": s.clients, "mini": s.mini, "corner": s.corner, "buttons": s.buttons, "ours": s.ours, "open": open, "native": s.native })
+    serde_json::json!({ "every": s.every, "off": s.off, "clients": s.clients, "mini": s.mini, "corner": s.corner, "buttons": s.buttons, "ours": s.ours, "keep_windows": s.keep_windows, "open": open, "native": s.native })
 }
 
 /// Give a client a bar, or take it away.
@@ -1714,6 +1843,14 @@ pub fn clientbar_title_bar(app: AppHandle, ours: bool) -> String {
     }
     log::info!("title bars: {} ({done} client(s) open)", if ours { "ours" } else { "Windows'" });
     if ours { "Every client gets our title bar.".into() } else { format!("Windows' own title bar is back{}.", if done > 0 { format!(" on {done} client{}", if done == 1 { "" } else { "s" }) } else { String::new() }) }
+}
+
+/// 31 Dec: Windows' own title bar kept under ours (the follower dresses the open clients).
+#[tauri::command]
+pub fn clientbar_keep_windows(app: AppHandle, on: bool) -> String {
+    change(&app, |s| s.keep_windows = on);
+    log::info!("Windows' title bar under ours: {on}");
+    if on { "Windows' title bar stays under ours: if Peepshow ever stops, it's there to move the client with.".into() } else { "Only our title bar: Windows' comes back when Peepshow closes.".into() }
 }
 
 /// Shrink a bar to just ⚙ and ✕, or show it whole again.
@@ -2611,6 +2748,84 @@ mod tests {
         assert_eq!(place.top, 0);
     }
 
+    /// 31 Dec: on a real window: Windows' title bar kept under ours, moved, taken off, put back:
+    /// the picture never moves or changes size by itself.
+    #[cfg(windows)]
+    #[test]
+    fn a_kept_title_bar_on_a_real_window() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+        let (tx, rx) = std::sync::mpsc::channel::<isize>();
+        std::thread::spawn(move || {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            // SAFETY: a plain window of a class Windows has, pumped on the thread that made it.
+            unsafe {
+                let h = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 640, 420, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                let _ = tx.send(h as isize);
+                let until = Instant::now() + Duration::from_secs(20);
+                while Instant::now() < until {
+                    let mut msg: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        });
+        let h = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(h != 0);
+        let say = |text: String| {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{text}");
+        };
+        let picture = win::client_on_screen(h).unwrap();
+        let (style, ex) = win::styles(h);
+        assert!(win::captioned(h) && !win::kept(h));
+
+        assert!(win::restyle(h, win::ours_style(style, true), ex & !win::EX_FRAME_BITS, picture));
+        assert!(win::kept(h) && !win::captioned(h));
+        assert_eq!(win::client_on_screen(h), Some(picture));
+        assert_eq!((win::window_rect(h), win::frame(h)), (Some(picture), Some(picture)));
+        let outer = win::outer_for(h, picture);
+        say(format!("kept title bar: picture {picture:?}, window {outer:?}"));
+        // Its title bar is there above the picture, and no higher than ours.
+        assert!(picture.y - outer.y >= 15 && picture.y - outer.y <= TITLE as i32, "{outer:?} round {picture:?}");
+
+        // Moved by its spot, as Peepshow does: the picture lands exactly there, at its own size.
+        let to = Spot { x: 210, y: 180, ..picture };
+        assert!(crate::clientwindows::place_window(h, to));
+        assert_eq!(win::client_on_screen(h), Some(to));
+        assert_eq!(crate::clientwindows::window_spot(h), Some(to));
+
+        // Nothing of Windows' (Floating), and the title bar back under ours.
+        assert!(win::restyle(h, win::ours_style(win::styles(h).0, false), ex & !win::EX_FRAME_BITS, to));
+        assert!(!win::kept(h) && !win::captioned(h));
+        assert_eq!(win::client_on_screen(h), Some(to));
+        assert!(win::restyle(h, win::ours_style(win::styles(h).0, true), ex & !win::EX_FRAME_BITS, to));
+        assert!(win::kept(h));
+        assert_eq!(win::client_on_screen(h), Some(to));
+
+        // Peepshow closes: the whole frame again, resizing edges and all.
+        assert!(win::frame_back(h, style & win::FRAME_BITS, ex & win::EX_FRAME_BITS));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(win::captioned(h) && !win::kept(h));
+        assert_eq!(win::styles(h).0 & win::FRAME_BITS, style & win::FRAME_BITS);
+        assert_eq!(win::client_on_screen(h), Some(to));
+    }
+
+    #[test]
+    fn a_kept_windows_title_bar_goes_round_the_picture() {
+        // EVE's Window mode: title bar and resizing edges. Ours: the title bar alone, or nothing.
+        assert!(!kept_style(0x14CF_0000));
+        assert!(kept_style(0x14CF_0000 & !(0x0004_0000 | 0x0001_0000)));
+        assert!(!kept_style(0x1400_0000));
+        let (outer, now) = (Spot { x: -2, y: 5, w: 1924, h: 1053 }, Spot { x: 1, y: 31, w: 1918, h: 1024 });
+        assert_eq!(grown(now, outer, now), outer);
+        let to = grown(Spot { x: 1921, y: 1087, w: 1918, h: 1024 }, outer, now);
+        assert_eq!(to, Spot { x: 1918, y: 1061, w: 1924, h: 1053 });
+        // On by default, also for settings saved before there was a switch.
+        assert!(serde_json::from_str::<BarSettings>(r#"{"every":true}"#).unwrap().keep_windows);
+    }
+
     #[test]
     fn a_full_height_client_at_200_percent_gets_our_title_bar() {
         // Dagwar, 31 Dec: 1916×2004 on a 4K TV at 200 % with a 96 px taskbar, put 31 px down.
@@ -2876,7 +3091,7 @@ fn size_ok(w: i32, h: i32) -> Result<(), String> {
 /// Take Windows' frame off a Window-mode client, live. The whole box stays where it was: our
 /// title bar where Windows' was (floating: the picture goes to the box's top-left). `at` = an
 /// exact spot for the picture instead (a remembered one).
-fn make_bare(handle: isize, floating: bool, size: Option<(i32, i32)>, at: Option<Spot>) -> Result<Spot, String> {
+fn make_bare(handle: isize, floating: bool, keep: bool, size: Option<(i32, i32)>, at: Option<Spot>) -> Result<Spot, String> {
     if win::zoomed(handle) {
         win::unzoom(handle);
         std::thread::sleep(Duration::from_millis(150));
@@ -2894,7 +3109,7 @@ fn make_bare(handle: isize, floating: bool, size: Option<(i32, i32)>, at: Option
     let (style, ex) = win::styles(handle);
     mark_restyled(handle);
     BARE.lock().unwrap().get_or_insert_with(HashMap::new).insert(handle, (style & win::FRAME_BITS, ex & win::EX_FRAME_BITS));
-    if !win::restyle(handle, style & !win::FRAME_BITS, ex & !win::EX_FRAME_BITS, to) {
+    if !win::restyle(handle, win::ours_style(style, keep && !floating), ex & !win::EX_FRAME_BITS, to) {
         if let Some(m) = BARE.lock().unwrap().as_mut() {
             m.remove(&handle);
         }
@@ -3008,7 +3223,7 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
             });
             let what = if floating { "Floating: no frame, just the small bar" } else { "Fixed: our title bar, no Windows frame" };
             if now == "windows" {
-                let to = make_bare(handle, floating, size, None).inspect_err(|e| log::warn!("{name}: couldn't take Windows' frame off: {e}"))?;
+                let to = make_bare(handle, floating, settings(&app).keep_windows, size, None).inspect_err(|e| log::warn!("{name}: couldn't take Windows' frame off: {e}"))?;
                 log::info!("{name}: Windows' frame off ({style}), {}×{}", to.w, to.h);
                 format!("{what}, {}×{}. No restart: EVE stays in Window mode underneath.{}", to.w, to.h, if remembers { format!(" {name} opens this way next time too.") } else { String::new() })
             } else {
@@ -3154,6 +3369,40 @@ fn eve_switch_while_bare(app: &AppHandle, name: &str, handle: isize) {
     remember_soon(name, handle);
 }
 
+/// 31 Dec: Windows' title bar under ours, or not, as the switch and the client's own style (Fixed /
+/// Floating) want it now; the picture stays where it is. Once for a client that won't have it.
+fn dress(wanted: &BarSettings, name: &str, handle: isize) {
+    static TRIED: Mutex<Option<HashMap<isize, (bool, u8)>>> = Mutex::new(None);
+    const POPUP: u32 = 0x8000_0000;
+    if !is_bare(handle) || just_restyled(handle) || DRAGGING.lock().unwrap().is_some() || win::zoomed(handle) {
+        return;
+    }
+    let (style, ex) = win::styles(handle);
+    let profile = crate::startline::known_profile_of_window(handle).flatten();
+    let floating = wanted.floating.contains(name) || profile.filter(|p| crate::groupsetup::is_group_profile(p)).is_some_and(|p| wanted.floating.contains(&format!("profile:{p}")));
+    let want = wanted.keep_windows && !floating;
+    // EVE's own Fixed Window is EVE's.
+    if want == win::kept(handle) || style & POPUP != 0 {
+        return;
+    }
+    {
+        let mut guard = TRIED.lock().unwrap();
+        let tried = guard.get_or_insert_with(HashMap::new);
+        let entry = tried.entry(handle).or_insert((want, 0));
+        if entry.0 != want {
+            *entry = (want, 0);
+        }
+        if entry.1 >= 3 {
+            return;
+        }
+        entry.1 += 1;
+    }
+    let Some(picture) = win::client_on_screen(handle) else { return };
+    mark_restyled(handle);
+    let done = win::restyle(handle, win::ours_style(style, want), ex & !win::EX_FRAME_BITS, picture);
+    log::info!("{name}: Windows' title bar {} ours{}", if want { "kept under" } else { "taken off from under" }, if done { "" } else { " (Windows said no)" });
+}
+
 /// Whether a client that opens in EVE's Window mode gets our title bar: `by_profile` = its launch
 /// group's profile says so; `read` = its start-up line is known (which profile it runs).
 fn opens_with_ours(s: &BarSettings, name: &str, profile_key: Option<&str>, by_profile: bool, read: bool) -> bool {
@@ -3245,6 +3494,7 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
         }
         if !win::captioned(handle) && is_bare(handle) {
             eve_switch_while_bare(app, name, handle);
+            dress(&wanted, name, handle);
             continue;
         }
         if !win::captioned(handle) || just_restyled(handle) || win::frame(handle).is_none() {
@@ -3311,7 +3561,7 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
             crate::clientwindows::remembered_fixed(app, name)
         };
         let floating = wanted.floating.contains(name) || (by_profile && profile_key.as_ref().is_some_and(|k| wanted.floating.contains(k)));
-        match make_bare(handle, floating, at.map(|s| (s.w, s.h)), at) {
+        match make_bare(handle, floating, wanted.keep_windows, at.map(|s| (s.w, s.h)), at) {
             Ok(to) => log::info!("{name}: opened in Window mode, Windows' frame off as remembered ({}×{})", to.w, to.h),
             Err(err) => log::warn!("{name}: couldn't take Windows' frame off: {err}"),
         }
