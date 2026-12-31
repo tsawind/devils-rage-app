@@ -433,6 +433,18 @@ impl SightWatch {
         self.turn(if self.blind { like >= SAME_HOLE } else { like >= NO_HOLE }, seconds, playing)
     }
 
+    /// 31 Dec: the watcher jumped away: said at once, also while you play that client (its windows
+    /// come and go, so otherwise it waits until you've left it).
+    fn leave(&mut self) -> bool {
+        if self.blind || self.learned < SIGHT_LEARN {
+            return false;
+        }
+        self.turning = 0;
+        self.blind = true;
+        self.lost = true;
+        true
+    }
+
     fn learn(&mut self, grey: &[u8], rate: f64) {
         for (usual, v) in self.usual.iter_mut().zip(grey) {
             *usual += (*v as f64 - *usual) * rate;
@@ -733,6 +745,21 @@ pub fn own_jump(from: &str, to: &str) {
     let mut jumps = OWN_JUMPS.lock().unwrap();
     jumps.retain(|jump| jump.at.elapsed() < OWN_JUMP);
     jumps.push(OwnJump { at: Instant::now(), from: from.into(), to: to.into(), seen_by: Vec::new() });
+}
+
+/// Watching characters that just changed system themselves.
+static LEFT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+/// From the chat logs (location.rs): this character is in another system now.
+pub fn left_system(character: &str) {
+    let mut left = LEFT.lock().unwrap();
+    left.retain(|(name, at)| name != character && at.elapsed() < OWN_JUMP);
+    left.push((character.into(), Instant::now()));
+}
+
+fn just_left(left: &mut Vec<(String, Instant)>, client: &str) -> bool {
+    let Some(i) = left.iter().position(|(name, _)| name.eq_ignore_ascii_case(client)) else { return false };
+    left.swap_remove(i).1.elapsed() < OWN_JUMP
 }
 
 /// Whether the flare `client` just saw in `system` was one of your own jumping: each jump
@@ -1239,6 +1266,14 @@ mod run {
                     }
                 }
             }
+            if just_left(&mut LEFT.lock().unwrap(), name) {
+                for e in eyes.iter_mut().filter(|e| e.trigger.detect == Detect::Flash) {
+                    if e.sight.leave() {
+                        log::info!("watch: {name}: jumped away");
+                        tell("watch-hit", serde_json::json!({ "client": name, "key": e.trigger.key, "kind": "blind", "strength": 100, "playing": false }));
+                    }
+                }
+            }
             if gone.first().is_some_and(|(at, _)| at.elapsed() >= GONE_WAIT) {
                 let (_, hit) = gone.remove(0);
                 let why = if handle_of(name) == Some(handle) { did_not_leave(&eyes, hit["key"].as_str().unwrap_or_default()) } else { Some("logged out") };
@@ -1525,6 +1560,19 @@ mod tests {
         };
         assert_eq!(empties(false), vec!["vanished"]);
         assert_eq!(empties(true), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_watcher_that_jumps_away_says_so_at_once_and_only_once() {
+        let mut sight = SightWatch::default();
+        assert!(!sight.leave(), "nothing learned yet");
+        sights(&mut sight, 0, (0..20).map(|_| hole(1.0)));
+        assert!(sight.leave());
+        assert!(!sight.leave());
+        let mut left = vec![("LuigiSquirrel".to_string(), Instant::now())];
+        assert!(!just_left(&mut left, "Marsella Scepter"));
+        assert!(just_left(&mut left, "LuigiSquirrel"));
+        assert!(!just_left(&mut left, "LuigiSquirrel"));
     }
 
     #[test]
