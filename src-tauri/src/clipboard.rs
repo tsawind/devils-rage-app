@@ -12,7 +12,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::settings;
 
@@ -114,6 +114,14 @@ pub fn start(app: AppHandle) {
                     // Patch 58: a short copy from EVE (a structure's name from Show Info or a chat
                     // link) goes to the mapper too; only an open intel window uses it (asks the type).
                     // 28 Dec: and a structure's chat link, which is longer (it carries the structure's number).
+                    // 31 Dec: a Local member list (the copying pilot is always on it), without the
+                    // characters hidden on this PC.
+                    if let Some(name) = foreground_eve_character().filter(|name| is_local_list(&text, name)) {
+                        log::info!("a Local list of {} copied by {name}, handed to the mapper", local_names(&text).map_or(0, |n| n.len()));
+                        let id = crate::location::character_id(&name);
+                        deliver_event(&app, "devils-rage-app:local", id, &name, &without_hidden(&app, &text));
+                        continue;
+                    }
                     if is_short_copy(&text) || is_linked_structure(&text) {
                         if let Some(name) = foreground_eve_character() {
                             let id = crate::location::character_id(&name);
@@ -274,6 +282,54 @@ pub fn is_short_copy(text: &str) -> bool {
     let trimmed = text.trim();
     let lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
     !trimmed.is_empty() && trimmed.chars().count() <= 200 && lines <= 2 && !trimmed.contains('\t')
+}
+
+/// 31 Dec: the names in a Local member list (one a line), or None when a line isn't one.
+pub fn local_names(text: &str) -> Option<Vec<&str>> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let is_name = |line: &&str| {
+        let length = line.chars().count();
+        (3..=37).contains(&length) && line.starts_with(char::is_alphanumeric) && line.chars().all(|c| c.is_alphanumeric() || " '-.".contains(c))
+    };
+    (!lines.is_empty() && lines.len() <= 500 && lines.iter().all(is_name)).then_some(lines)
+}
+
+/// Copied from Local: two names or more, and the pilot whose window it was among them (Local
+/// always lists yourself; a skill list or a shopping list doesn't).
+pub fn is_local_list(text: &str, pilot: &str) -> bool {
+    local_names(text).is_some_and(|names| names.len() >= 2 && names.iter().any(|n| n.eq_ignore_ascii_case(pilot)))
+}
+
+/// The list without this PC's characters that the mapper and SeAT don't know: spies in the same
+/// Local must not go up with everyone else.
+pub fn without_hidden(app: &AppHandle, text: &str) -> String {
+    let mut here: Vec<String> = crate::location::characters_with_logs();
+    here.extend(crate::launcherintel::characters_by_login(app).into_iter().map(|(_, name, _)| name));
+    #[cfg(windows)]
+    here.extend(visible_titled_windows().into_iter().filter_map(|(title, _)| eve_character_from_title(&title)));
+    strip_hidden(text, &here, crate::incognito::is_public_name, crate::incognito::held_back)
+}
+
+/// `here`: names seen on this PC (the launcher runs two together sometimes, so a part counts too).
+fn strip_hidden(text: &str, here: &[String], public: impl Fn(&str) -> bool, held_back: impl Fn(&str) -> bool) -> String {
+    let here: Vec<String> = here.iter().map(|n| n.trim().to_lowercase()).collect();
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter(|line| {
+            let name = line.to_lowercase();
+            !held_back(line) && (public(line) || !here.iter().any(|h| h == &name || h.contains(&name)))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 31 Dec: a list pasted into the mapper (Ctrl+V): handed back without the hidden characters.
+pub fn clean_local_list(app: &AppHandle, me: &str, text: &str) {
+    let detail = serde_json::json!({ "character_id": null, "character_name": "", "pasted": true, "text": without_hidden(app, text) });
+    if let Some(view) = app.get_webview(me) {
+        let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('devils-rage-app:local', {{ detail: {detail} }}));"));
+    }
 }
 
 /// The character name from an EVE client window title ("EVE - Tsawind").
@@ -889,6 +945,25 @@ mod tests {
         assert!(!is_short_copy(""));
         assert!(!is_short_copy("a\tb\tc"));
         assert!(!is_short_copy("one\ntwo\nthree"));
+    }
+
+    #[test]
+    fn a_local_list_has_the_copying_pilot_on_it() {
+        let list = "Ada Vex\r\nTsawind\r\nO'Neil Mc-Fly 2\r\n";
+        assert!(is_local_list(list, "Tsawind"));
+        assert!(!is_local_list(list, "Somebody Else"));
+        assert!(!is_local_list("Tsawind", "Tsawind"));
+        assert!(!is_local_list("[Vargur, HD]\nTsawind", "Tsawind"));
+        assert!(!is_local_list("Tsawind\n645\tDominix\t2 km", "Tsawind"));
+    }
+
+    #[test]
+    fn hidden_characters_leave_the_list_before_it_goes_up() {
+        let here = ["Tsawind", "Secret Spy", "Unknown AltOther Alt"].map(String::from);
+        let public = |name: &str| name == "Tsawind";
+        let held = |name: &str| name == "Marked Spy";
+        let list = "Ada Vex\r\nTsawind\r\nsecret spy\r\nOther Alt\r\nMarked Spy\r\nBron Tarrow";
+        assert_eq!(strip_hidden(list, &here, public, held), "Ada Vex\nTsawind\nBron Tarrow");
     }
 
     #[test]
