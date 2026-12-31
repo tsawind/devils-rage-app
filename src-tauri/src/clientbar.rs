@@ -294,6 +294,46 @@ fn grown(picture: Spot, outer: Spot, now: Spot) -> Spot {
     Spot { x: picture.x - (now.x - outer.x), y: picture.y - (now.y - outer.y), w: picture.w + (outer.w - now.w), h: picture.h + (outer.h - now.h) }
 }
 
+/// Where a client is for something stuck to it (the scanner pop-outs, 31 Dec).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Seen {
+    /// Not open.
+    Closed,
+    /// Minimised, or another client lies over it there.
+    Covered,
+    /// Its picture's top-left.
+    At((i32, i32)),
+}
+
+/// Whether you'd see this character's client under `at` (moved inside the client when beside it):
+/// clients only, in the order they lie on top of each other.
+pub(crate) fn client_seen(name: &str, at: (i32, i32)) -> Seen {
+    let clients = crate::clipboard::open_eve_windows();
+    let Some(handle) = clients.iter().find(|(n, _)| n == name).map(|(_, h)| *h) else { return Seen::Closed };
+    let Some(picture) = win::client_on_screen(handle) else { return Seen::Covered };
+    let at = (at.0.clamp(picture.x, picture.x + picture.w - 1), at.1.clamp(picture.y, picture.y + picture.h - 1));
+    let logins = crate::clipboard::open_login_windows();
+    let all: HashSet<isize> = clients.iter().map(|(_, h)| *h).chain(logins).collect();
+    if win::top_of(&all, at).is_some_and(|top| top != handle) {
+        return Seen::Covered;
+    }
+    Seen::At((picture.x, picture.y))
+}
+
+pub(crate) fn mouse_down() -> bool {
+    win::button_down()
+}
+
+/// Show one of our windows without giving it the keyboard.
+pub(crate) fn show_no_focus(window: &tauri::WebviewWindow) {
+    match our_hwnd(window) {
+        Some(handle) => win::show_quiet(handle),
+        None => {
+            let _ = window.show();
+        }
+    }
+}
+
 /// A client's Windows title bar is kept under ours (for the window spots in clientwindows.rs).
 pub(crate) fn has_kept_bar(handle: isize) -> bool {
     win::kept(handle)
@@ -573,6 +613,14 @@ mod win {
             let m = info.rcMonitor;
             Some(Spot { x: m.left, y: m.top, w: m.right - m.left, h: m.bottom - m.top })
         }
+    }
+
+    /// Which of these windows is on top at a point.
+    pub fn top_of(among: &std::collections::HashSet<isize>, at: (i32, i32)) -> Option<isize> {
+        let mut all: Vec<isize> = Vec::new();
+        // SAFETY: EnumWindows calls `collect` with our Vec for every top-level window, top first.
+        unsafe { EnumWindows(Some(collect), &mut all as *mut Vec<isize> as LPARAM) };
+        all.into_iter().filter(|h| among.contains(h)).find(|h| client_on_screen(*h).is_some_and(|r| at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h))
     }
 
     /// The work area (screen minus taskbar) of the monitor a rectangle is mostly on.
@@ -957,6 +1005,9 @@ mod win {
         None
     }
     pub fn work_area(_of: Spot) -> Option<Spot> {
+        None
+    }
+    pub fn top_of(_among: &std::collections::HashSet<isize>, _at: (i32, i32)) -> Option<isize> {
         None
     }
     pub fn screen_of(_of: Spot) -> Option<Spot> {
@@ -2786,7 +2837,10 @@ mod tests {
         assert_eq!(win::client_on_screen(h), Some(picture));
         assert_eq!((win::window_rect(h), win::frame(h)), (Some(picture), Some(picture)));
         let outer = win::outer_for(h, picture);
-        say(format!("kept title bar: picture {picture:?}, window {outer:?}"));
+        let mut seen = windows::Win32::Foundation::RECT::default();
+        // SAFETY: DWM fills a RECT for our own window.
+        let _ = unsafe { windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(windows::Win32::Foundation::HWND(h as *mut core::ffi::c_void), windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut core::ffi::c_void, 16) };
+        say(format!("kept title bar: picture {picture:?}, window {outer:?}, seen {},{} to {},{}", seen.left, seen.top, seen.right, seen.bottom));
         // Its title bar is there above the picture, and no higher than ours.
         assert!(picture.y - outer.y >= 15 && picture.y - outer.y <= TITLE as i32, "{outer:?} round {picture:?}");
 

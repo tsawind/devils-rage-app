@@ -43,6 +43,11 @@
             // Links to other websites in the pop-out open in the normal browser too.
             if (typeof window.__DR_LINKS__ === 'function') window.__DR_LINKS__(doc, win);
 
+            // 31 Dec: what this app can do with the pop-out (roll up, lock, click-through, stick to
+            // its client): the mapper shows the buttons for it.
+            win.__DR_POPOUT__ = { signal };
+            let last = { at: -1000, x: 0, y: 0 };
+
             // Drag the window by the pop-out's top bar (anywhere that isn't a button).
             doc.addEventListener(
                 'mousedown',
@@ -54,6 +59,14 @@
                     const bar = doc.querySelector('body > .h-screen > :first-child');
                     if (!bar || !bar.contains(target)) return;
                     event.preventDefault();
+                    // 31 Dec: twice on the bar folds the pop-out up into it (the mapper does it).
+                    // Counted here: dragging takes the mouse away, so the page never sees a double click.
+                    const again = event.timeStamp - last.at < 450 && Math.abs(event.screenX - last.x) < 5 && Math.abs(event.screenY - last.y) < 5;
+                    last = again ? { at: -1000, x: 0, y: 0 } : { at: event.timeStamp, x: event.screenX, y: event.screenY };
+                    if (again) {
+                        doc.dispatchEvent(new CustomEvent('dr-popout:fold'));
+                        return;
+                    }
                     signal('drag');
                 },
                 true,
