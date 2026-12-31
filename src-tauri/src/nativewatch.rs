@@ -37,6 +37,14 @@ const FLARE_LOOKS: usize = 4;
 /// A flare is orange: green rises over blue by at least this share of what red gains. From Tsa's
 /// recordings of 28 and 29 Dec: 0.28 to 0.8 for six jumps, about 0.2 when a window closes.
 const FLARE_ORANGE: f64 = 0.24;
+/// 30 Dec: the Alpha V911 flickers by itself (a third darker for half a second, then back): two false
+/// jumps. A flare puts orange over whatever colour the hole is, so also what is only far above the
+/// usual must get warmer by this share of what a flare needs. Ten jumps: 10 to 36 in two looks
+/// of half a second; that hole by itself: under 5.
+const SOME_ORANGE: f64 = 0.5;
+/// And a second later it must still be the same picture (as `alike` counts): orbiting with the
+/// camera turning (30 Dec 11:26) brought the sun through the box.
+const SAME_PICTURE: f64 = 0.6;
 /// A flare glows for about two seconds: this many looks after it came up it must still hold this
 /// share of it. A flicker (29 Dec 8:57, too short to be on the recording) doesn't.
 const FLARE_HOLDS: u32 = 3;
@@ -168,6 +176,17 @@ fn tint_of(bgra: &[u8], w: usize, h: usize) -> Tint {
     sums.map(|(red, warm, n)| (red as f64 / n.max(1) as f64, warm as f64 / n.max(1) as f64))
 }
 
+/// Something came up that may be a jump.
+struct Rising {
+    looks: u32,
+    /// How light it was before, and got.
+    before: f64,
+    top: f64,
+    /// The picture before.
+    picture: Vec<f64>,
+    strength: u32,
+}
+
 /// 29 Dec: a jump, not just a big change. From Tsa's recordings: a hole that activates flares up
 /// (everything brighter, nothing darker) and fades over two seconds; "Join Fleet?" opening over
 /// the hole makes the box dark and plain, and closing it makes it bright again. So only a
@@ -176,13 +195,13 @@ fn tint_of(bgra: &[u8], w: usize, h: usize) -> Tint {
 /// Archon's ripples don't hide the next jump. Other brightenings still count when they're far
 /// above the usual (the page, detector.ts, has only that part).
 struct JumpWatch {
-    /// What came up and has yet to hold: looks since, how light it was before and got, how strong.
-    rising: Option<(u32, f64, f64, u32)>,
+    /// What came up and has yet to hold.
+    rising: Option<Rising>,
     spike: SpikeWatch,
     before: Option<Vec<u8>>,
     behind: Option<Behind>,
-    /// The last half second: colours, and how light.
-    tints: std::collections::VecDeque<(Tint, f64)>,
+    /// The last half second: colours, how light, and the picture.
+    tints: std::collections::VecDeque<(Tint, f64, Vec<u8>)>,
     /// How much warmer a flare makes the hole, at least.
     warmer: f64,
     quiet_until: u64,
@@ -196,9 +215,10 @@ impl JumpWatch {
     /// How strong the jump is (1–100), or 0 for none.
     fn push(&mut self, grey: Vec<u8>, tint: Tint, now: u64) -> u32 {
         let light = grey.iter().map(|v| *v as f64).sum::<f64>() / grey.len().max(1) as f64;
-        let was = self.tints.iter().map(|(_, light)| *light).fold(light, f64::min);
-        let changed = self.brightened(grey, now);
-        let flared = if self.behind.is_some() || self.spike.seen <= WARMUP { 0 } else { self.flared(tint) };
+        let was = self.tints.iter().map(|(_, light, _)| *light).fold(light, f64::min);
+        let changed = self.brightened(grey.clone(), now);
+        let (flared, warm) = if self.behind.is_some() || self.spike.seen <= WARMUP { (0, 0.0) } else { self.flared(tint) };
+        let changed = if warm >= self.warmer * SOME_ORANGE { changed } else { 0 };
         if self.behind.is_some() {
             // What a window's edge or fade does to the colours isn't a flare either.
             self.tints.clear();
@@ -208,42 +228,54 @@ impl JumpWatch {
         if self.tints.len() == FLARE_LOOKS {
             self.tints.pop_front();
         }
-        self.tints.push_back((tint, light));
+        let picture = self.tints.front().map_or(&grey, |(_, _, picture)| picture).iter().map(|v| *v as f64).collect();
+        self.tints.push_back((tint, light, grey.clone()));
         if light < BLACK {
             self.quiet_until = now + BLACK_MS;
             self.rising = None;
             return 0;
         }
-        if let Some((looks, before, top, strength)) = self.rising.take() {
-            let (looks, top) = (looks + 1, top.max(light));
-            if (looks == FLARE_HOLDS && light - before < (top - before) * FLARE_HELD) || light < before * 0.5 {
+        if let Some(mut up) = self.rising.take() {
+            up.looks += 1;
+            up.top = up.top.max(light);
+            if (up.looks == FLARE_HOLDS && light - up.before < (up.top - up.before) * FLARE_HELD) || light < up.before * 0.5 {
                 return 0;
             }
-            if looks < FLARE_STAYS {
-                self.rising = Some((looks, before, top, strength));
+            if up.looks < FLARE_STAYS {
+                self.rising = Some(up);
+                return 0;
+            }
+            if alike(&up.picture, &grey) < SAME_PICTURE {
                 return 0;
             }
             self.quiet_until = now + FLARE_QUIET_MS.saturating_sub(FLARE_STAYS as u64 * 125);
             self.tints.clear();
-            return strength;
+            return up.strength;
         }
         let strength = changed.max(flared);
         if strength > 0 && now >= self.quiet_until {
-            self.rising = Some((0, was, light, strength));
+            self.rising = Some(Rising { looks: 0, before: was, top: light, picture, strength });
         }
         0
     }
 
-    /// The orange of a flare, come up within half a second.
-    fn flared(&self, tint: Tint) -> u32 {
-        let up = self.tints.iter().map(|(was, _)| {
+    /// The orange of a flare, come up within half a second: how strong it is (0: it's none), and
+    /// how much warmer it got at all.
+    fn flared(&self, tint: Tint) -> (u32, f64) {
+        let up = self.tints.iter().map(|(was, _, _)| {
             let mut parts: Vec<(f64, f64)> = tint.iter().zip(was).map(|(now, was)| (now.1 - was.1, now.0 - was.0)).collect();
             parts.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
             let sum = parts[..TINT_PARTS].iter().fold((0.0, 0.0), |sum, part| (sum.0 + part.0, sum.1 + part.1));
             (sum.0 / TINT_PARTS as f64, sum.1 / TINT_PARTS as f64)
         });
-        let flares = up.filter(|(warm, red)| *warm >= self.warmer && *warm >= FLARE_ORANGE * red);
-        flares.map(|(warm, _)| (50.0 + 50.0 * (warm - self.warmer) / self.warmer).min(100.0) as u32).max().unwrap_or(0)
+        let (mut strength, mut most) = (0, 0.0f64);
+        for (warm, red) in up {
+            most = most.max(warm);
+            if warm >= self.warmer && warm >= FLARE_ORANGE * red {
+                strength = strength.max((50.0 + 50.0 * (warm - self.warmer) / self.warmer).min(100.0) as u32);
+            }
+        }
+        (strength, most)
     }
 
     /// A brightening far above the usual.
@@ -342,6 +374,8 @@ struct SightWatch {
     covered: bool,
     /// What it learned glows, as a hole does.
     glowing: bool,
+    /// The last look showed something else than the hole.
+    lost: bool,
 }
 
 impl SightWatch {
@@ -386,6 +420,7 @@ impl SightWatch {
             return self.turn(true, 0, playing);
         }
         let like = grey.map_or(0.0, |grey| alike(&self.usual, grey));
+        self.lost = like < NO_HOLE;
         // It learned a window that was over it, and there's the hole.
         if like < NO_HOLE && !self.glowing && grey.is_some_and(glows) {
             self.learned = 0;
@@ -769,13 +804,15 @@ struct Eye {
     sight: SightWatch,
     rows: RowWatch,
     last_rows: Option<i32>,
+    /// How many rows there were before the last change.
+    rows_before: i32,
     quiet_until: u64,
 }
 
 impl Eye {
     fn new(trigger: Trigger) -> Eye {
         let s = trigger.strictness;
-        Eye { trigger, jump: JumpWatch::new(spreads_for(s, false)), size: SizeWatch::default(), sight: SightWatch::default(), rows: RowWatch::new(steady_for(s, false)), last_rows: None, quiet_until: 0 }
+        Eye { trigger, jump: JumpWatch::new(spreads_for(s, false)), size: SizeWatch::default(), sight: SightWatch::default(), rows: RowWatch::new(steady_for(s, false)), last_rows: None, rows_before: 0, quiet_until: 0 }
     }
 
     /// Look at the box's new picture (None: nothing in the window changed): kind and strength of a hit.
@@ -815,6 +852,7 @@ impl Eye {
             return None;
         }
         self.quiet_until = now + ROWS_QUIET_MS;
+        self.rows_before = count - change;
         Some((self.trigger.detect.kind(change), (change.unsigned_abs() * 25).min(100)))
     }
 }
@@ -946,6 +984,18 @@ pub fn deliver(event: &str, detail: &Value) {
             let _ = view.eval(script);
         }
     });
+}
+
+/// 30 Dec: something left a list. It didn't when the watcher itself did (the hole isn't in its box
+/// any more), or when the list was only away for a moment (EVE draws its windows anew after a
+/// jump): why not, or None when it really left.
+fn did_not_leave(eyes: &[Eye], key: &str) -> Option<&'static str> {
+    let list = eyes.iter().find(|e| e.trigger.key == key)?;
+    // The overview is about where the watcher is; signatures and Local are the whole system's.
+    if list.trigger.detect == Detect::Rows && eyes.iter().any(|e| e.trigger.detect == Detect::Flash && e.sight.glowing && e.sight.lost) {
+        return Some("the watcher left the hole");
+    }
+    (list.last_rows.unwrap_or(0) >= list.rows_before).then_some("the list was back")
 }
 
 #[cfg(windows)]
@@ -1148,10 +1198,10 @@ mod run {
             }
             if gone.first().is_some_and(|(at, _)| at.elapsed() >= GONE_WAIT) {
                 let (_, hit) = gone.remove(0);
-                if handle_of(name) == Some(handle) {
-                    tell("watch-hit", hit);
-                } else {
-                    log::info!("watch: {name}: logged out: that wasn't something leaving");
+                let why = if handle_of(name) == Some(handle) { did_not_leave(&eyes, hit["key"].as_str().unwrap_or_default()) } else { Some("logged out") };
+                match why {
+                    None => tell("watch-hit", hit),
+                    Some(why) => log::info!("watch: {name}: {why}: that wasn't something leaving"),
                 }
             }
             if let Some((w, h, mut bgra)) = seen.and_then(|s| s.small) {
@@ -1215,11 +1265,20 @@ mod tests {
         hole(light).iter().map(|v| (*v as f64 * (1.0 - there) + 14.0 * there) as u8).collect()
     }
 
-    /// Hits over a run of pictures, 8 a second, after a while of just the hole.
+    fn light(grey: &[u8]) -> f64 {
+        grey.iter().map(|v| *v as f64).sum::<f64>() / grey.len() as f64
+    }
+
+    /// Hits over a run of pictures, 8 a second, after a while of just the hole. What is lighter is
+    /// warmer too, less than a flare on its own needs.
     fn jumps(pictures: impl IntoIterator<Item = Vec<u8>>) -> Vec<usize> {
+        jumps_tinted(0.2, pictures)
+    }
+
+    fn jumps_tinted(warmth: f64, pictures: impl IntoIterator<Item = Vec<u8>>) -> Vec<usize> {
         let mut watch = JumpWatch::new(14.0);
         let breathing = (0..80).map(|i| hole(1.0 + (i as f64 / 5.0).sin() * 0.04));
-        breathing.chain(pictures).enumerate().filter(|(i, p)| watch.push(p.clone(), [(0.0, 0.0); TINT_W * TINT_H], *i as u64 * 125) > 0).map(|(i, _)| i - 80).collect()
+        breathing.chain(pictures).enumerate().filter(|(i, p)| watch.push(p.clone(), [(light(p), light(p) * warmth); TINT_W * TINT_H], *i as u64 * 125) > 0).map(|(i, _)| i - 80).collect()
     }
 
     /// What the sight watch says over a run of pictures, one a second: the second and the word.
@@ -1287,6 +1346,20 @@ mod tests {
         assert_eq!(jumps([1.9, 1.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0].map(hole)), Vec::<usize>::new());
         // Logging out: brighter without EVE's windows, black, then the character screen.
         assert_eq!(jumps([1.9; 6].into_iter().chain([0.0; 8]).chain([2.0; 20]).map(hole)), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_hole_that_flickers_white_by_itself_is_not_a_jump() {
+        // Darker for half a second and back, brighter than before.
+        let flicker = [0.6, 0.6, 0.6, 0.6, 1.9, 1.75, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.05, 1.0, 1.0, 1.0, 1.0, 1.0];
+        assert_eq!(jumps_tinted(0.02, flicker.map(hole)), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn something_bright_coming_by_as_the_camera_turns_is_not_a_jump() {
+        // The sun, and then other sky than there was.
+        let turned = (0..30).map(|_| ship().iter().map(|v| v.saturating_add(30)).collect::<Vec<u8>>());
+        assert_eq!(jumps([1.4, 1.9, 1.9, 1.7].map(hole).into_iter().chain(turned)), Vec::<usize>::new());
     }
 
     #[test]
@@ -1381,6 +1454,26 @@ mod tests {
     fn what_leaves_waits_to_see_whether_the_client_did() {
         assert!(["vanished", "scan_gone", "local_out"].into_iter().all(is_gone));
         assert!(!["appeared", "activation", "scan_new", "local_in"].into_iter().any(is_gone));
+    }
+
+    #[test]
+    fn nothing_left_when_the_watcher_did_or_the_list_came_back() {
+        let trigger = |key: &str, detect| Trigger { key: key.into(), detect, rect: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, strictness: 10.0 };
+        let mut eyes = vec![Eye::new(trigger("hole", Detect::Flash)), Eye::new(trigger("list", Detect::Rows))];
+        sights(&mut eyes[0].sight, 0, (0..20).map(|_| hole(1.0)));
+        (eyes[1].rows_before, eyes[1].last_rows) = (2, Some(1));
+        assert_eq!(did_not_leave(&eyes, "list"), None);
+        eyes[1].last_rows = Some(2);
+        assert_eq!(did_not_leave(&eyes, "list"), Some("the list was back"));
+        eyes[1].last_rows = Some(1);
+        sights(&mut eyes[0].sight, 20, [ship()]);
+        assert_eq!(did_not_leave(&eyes, "list"), Some("the watcher left the hole"));
+        // Signatures are the whole system's.
+        eyes[1].trigger.detect = Detect::Scan;
+        assert_eq!(did_not_leave(&eyes, "list"), None);
+        eyes[1].trigger.detect = Detect::Rows;
+        // A list on its own, without a hole beside it.
+        assert_eq!(did_not_leave(&eyes[1..], "list"), None);
     }
 
     // The page's own tests (detector.spec.ts), so both see the same.
