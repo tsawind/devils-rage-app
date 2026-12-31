@@ -50,6 +50,9 @@ pub struct Settings {
     /// Each pop-out's spot, by the window it pops out of ("main", "pophost-<character>").
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub scanner_bounds_by: std::collections::BTreeMap<String, [i32; 4]>,
+    /// 31 Dec: where a pop-out that's stuck to its client sits, from the client's top-left.
+    #[serde(default)]
+    pub scanner_stuck_by: std::collections::BTreeMap<String, [i32; 2]>,
     /// Scanner pop-out stays on top of other windows (EVE). Missing = yes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pop_out_on_top: Option<bool>,

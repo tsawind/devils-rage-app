@@ -569,6 +569,7 @@ mod spot {
 /// Start Devil's Peepshow: previews, bars, spots, hotkeys, its tray icon and window.
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     log::info!("Devil's Peepshow {} starting", app.package_info().version);
+    wait_for_old_copy();
     if !claim(PEEPSHOW_LOCK) {
         // Already running: bring its window up instead. 19 Dec (Maggie: Peepshow started twice at
         // sign-in, its own "Start with Windows" and the Devils app's): a quiet start (from the
@@ -592,6 +593,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     crate::previews::start_watch(app.clone());
     crate::lastlogin::start();
     crate::clientbar::start(app.clone());
+    watch_for_freeze();
     tray(app)?;
     crate::mailbox::start(crate::mailbox::To::Peepshow, peepshow_message);
     follow_app_files();
@@ -606,6 +608,79 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(desktop)]
     crate::updates::start(app.clone());
     Ok(())
+}
+
+/// 31 Dec (29 Dec's freeze: bars, previews and pedal all stopped, the bars still lying over the
+/// clients' tops): a Peepshow whose windows haven't answered for about 20 s closes itself, which
+/// frees everything under its bars at once, and starts again.
+const FREEZE_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+const FREEZE_LOOKS: u32 = 8;
+
+/// How many looks in a row it hasn't answered, and whether that's a freeze. `answers`: only asked
+/// once the looks are used up.
+fn freeze_step(count: u32, hung: bool, answers: impl FnOnce() -> bool) -> (u32, bool) {
+    if !hung {
+        return (0, false);
+    }
+    if count + 1 < FREEZE_LOOKS {
+        return (count + 1, false);
+    }
+    if answers() {
+        (0, false)
+    } else {
+        (count + 1, true)
+    }
+}
+
+#[cfg(windows)]
+fn watch_for_freeze() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
+    let _ = std::thread::Builder::new().name("freeze-watch".into()).spawn(|| {
+        let started = std::time::Instant::now();
+        let mut count = 0;
+        loop {
+            std::thread::sleep(FREEZE_LOOK);
+            // SAFETY: a plain question about our own window. A menu or dialog of ours that's open
+            // still answers; only a main thread that's really stuck doesn't.
+            let hung = crate::nativebar::any_window().is_some_and(|h| unsafe { IsHungAppWindow(h as _) } != 0);
+            let (next, frozen) = freeze_step(count, hung, || crate::mainthread::run(|_| ()).is_some());
+            count = next;
+            if !frozen {
+                continue;
+            }
+            // On its own thread: the log may be stuck too.
+            let again = started.elapsed() > std::time::Duration::from_secs(120);
+            std::thread::spawn(move || {
+                log::error!("Peepshow stopped answering: closing it{}", if again { " and starting it again" } else { "" });
+                log::logger().flush();
+            });
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if again {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = spawn_detached(&exe, &["--hidden", "--after", &std::process::id().to_string()]);
+                }
+            }
+            // SAFETY: ends this program; its own way of closing needs the thread that's stuck.
+            unsafe { TerminateProcess(GetCurrentProcess(), 3) };
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn watch_for_freeze() {}
+
+/// Started by a Peepshow that froze ("--after <its process number>"): wait until that one is gone.
+fn wait_for_old_copy() {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(pid) = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) else { return };
+    log::info!("started again after a freeze: waiting for the old copy ({pid})");
+    for _ in 0..60 {
+        if !held(PEEPSHOW_LOCK) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 /// 29 Dec (Tsa: "pedal feels a little squishy, I know I am out of ram and CPU"): this program's
@@ -749,6 +824,21 @@ fn open_full_app(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_long_silence_counts_as_a_freeze() {
+        let mut count = 0;
+        for _ in 0..FREEZE_LOOKS - 1 {
+            let (next, frozen) = freeze_step(count, true, || panic!("not asked yet"));
+            assert!(!frozen);
+            count = next;
+        }
+        // It answers after all: from the start again.
+        assert_eq!(freeze_step(count, true, || true), (0, false));
+        assert!(freeze_step(count, true, || false).1);
+        // One look that's fine clears it.
+        assert_eq!(freeze_step(count, false, || false), (0, false));
+    }
 
     #[test]
     fn tasklist_shows_another_copy_but_not_this_one() {

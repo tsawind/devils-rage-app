@@ -223,6 +223,17 @@ pub fn hwnd_of(name: &str) -> Option<isize> {
     with_bars(|b| b.get(name).map(|bar| bar.hwnd).filter(|h| *h != 0))
 }
 
+/// One of our bars' windows, without waiting when the list is busy (freeze-watch: a main thread
+/// that's stuck may be holding it): the last one seen then.
+pub fn any_window() -> Option<isize> {
+    static LAST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    if let Ok(guard) = BARS.try_lock() {
+        let now = guard.as_ref().and_then(|b| b.values().map(|bar| bar.hwnd).find(|h| *h != 0)).unwrap_or(0);
+        LAST.store(now, std::sync::atomic::Ordering::SeqCst);
+    }
+    Some(LAST.load(std::sync::atomic::Ordering::SeqCst)).filter(|h| *h != 0)
+}
+
 /// The clients with a native bar (made or on its way).
 pub fn names() -> Vec<String> {
     with_bars(|b| b.keys().cloned().collect())

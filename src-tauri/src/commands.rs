@@ -191,6 +191,7 @@ pub fn reset_pop_out_position(app: AppHandle) -> Result<(), String> {
     let mut s = settings::load(&app);
     s.scanner_bounds = None;
     s.scanner_bounds_by.clear();
+    s.scanner_stuck_by.clear();
     settings::save(&app, &s)
 }
 
