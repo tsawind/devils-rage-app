@@ -338,6 +338,13 @@ pub fn folded(mut place: Place, scale: f64) -> Place {
     place
 }
 
+/// The same on a given screen: the title bar as high as it gets there (`title_height`).
+fn outer_on(frame: Spot, work: Spot, scale: f64) -> Spot {
+    let (_, side) = chrome(scale);
+    let top = title_height(frame.h, work, scale);
+    Spot { x: frame.x - side, y: frame.y - top, w: frame.w + 2 * side, h: frame.h + top + side }
+}
+
 /// The client with our title bar and edge round it (what snaps when it's dragged).
 pub fn outer_of(frame: Spot, scale: f64) -> Spot {
     let (top, side) = chrome(scale);
@@ -591,9 +598,24 @@ mod win {
         unsafe { IsWindowVisible(handle as HWND) != 0 }
     }
 
+    /// The scale of the screen a rectangle is mostly on (1.0 = 100 %).
+    pub fn scale_at(of: Spot) -> Option<f64> {
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        let r = RECT { left: of.x, top: of.y, right: of.x + of.w, bottom: of.y + of.h };
+        let (mut x, mut y) = (0u32, 0u32);
+        // SAFETY: as in `work_area`; GetDpiForMonitor fills the two numbers.
+        let ok = unsafe { GetDpiForMonitor(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut x, &mut y) } == 0;
+        (ok && x > 0).then(|| x as f64 / 96.0)
+    }
+
     /// 7 Dec (native bars): a window's screen's scale (1.0 = 100 %).
     pub fn dpi_scale(handle: isize) -> f64 {
         use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+        // 31 Dec (Dagwar: one TV at 200 %, one at 100 %): the screen it's on, not what the
+        // client's own process was told.
+        if let Some(scale) = rect_of(handle).and_then(scale_at) {
+            return scale;
+        }
         // SAFETY: a plain query on a window handle; 0 for a stale one.
         let dpi = unsafe { GetDpiForWindow(handle as HWND) };
         if dpi == 0 {
@@ -789,6 +811,9 @@ mod win {
         None
     }
     pub fn set_pairs(_pairs: Vec<(isize, isize)>) {}
+    pub fn scale_at(_of: Spot) -> Option<f64> {
+        None
+    }
     pub fn dpi_scale(_h: isize) -> f64 {
         1.0
     }
@@ -1916,7 +1941,7 @@ pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String
     let (Some(rect), Some(frame)) = (win::window_rect(handle), win::frame(handle)) else { return false };
     for character in like.iter().take(10) {
         let Some(spot) = crate::clientwindows::remembered(&app, character) else { continue };
-        let scale = win::dpi_scale(handle);
+        let scale = win::scale_at(Spot { x: spot.x, y: spot.y, w: frame.w, h: frame.h }).unwrap_or_else(|| win::dpi_scale(handle));
         let to = like_spot(rect, frame, spot, win::captioned(handle), scale, win::work_area(Spot { x: spot.x, y: spot.y, w: frame.w, h: frame.h }));
         log::info!("{name}: near {character}'s spot");
         return crate::clientwindows::place_window(handle, to);
@@ -1928,7 +1953,7 @@ pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String
 /// its own size kept (see `like_spot`).
 pub fn near_spot(handle: isize, spot: Spot) -> Option<Spot> {
     let (rect, frame) = (win::window_rect(handle)?, win::frame(handle)?);
-    let scale = win::dpi_scale(handle);
+    let scale = win::scale_at(Spot { x: spot.x, y: spot.y, w: frame.w, h: frame.h }).unwrap_or_else(|| win::dpi_scale(handle));
     Some(like_spot(rect, frame, spot, win::captioned(handle), scale, win::work_area(Spot { x: spot.x, y: spot.y, w: frame.w, h: frame.h })))
 }
 
@@ -1939,9 +1964,9 @@ pub fn like_spot(rect: Spot, frame: Spot, spot: Spot, captioned: bool, scale: f6
     let (fx, fy) = match work {
         Some(work) if captioned => snap(at, work),
         Some(work) => {
-            let (top, side) = chrome(scale);
-            let (ox, oy) = snap(outer_of(at, scale), work);
-            (ox + side, oy + top)
+            let outer = outer_on(at, work, scale);
+            let (ox, oy) = snap(outer, work);
+            (ox + at.x - outer.x, oy + at.y - outer.y)
         }
         None => (at.x, at.y),
     };
@@ -2195,7 +2220,13 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
     // A Fixed Window client snaps with our title bar and edge round it (1918×1024 → 1920×1056).
     let scale = win::dpi_scale(handle);
     let framed = !win::captioned(handle) && !settings(&app).floating.contains(&name);
-    let outer0 = if framed { outer_of(frame0, scale) } else { frame0 };
+    // On a screen with another scaling our title bar has another height: looked up where it is now.
+    let outer_at = move |frame: Spot| match win::work_area(frame) {
+        Some(work) if framed => outer_on(frame, work, win::scale_at(frame).unwrap_or(scale)),
+        _ if framed => outer_of(frame, scale),
+        _ => frame,
+    };
+    let outer0 = outer_at(frame0);
     *DRAGGING.lock().unwrap() = Some(name.clone());
     std::thread::Builder::new()
         .name("client-drag".into())
@@ -2203,6 +2234,8 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
             let outline = ghost(&app);
             let mut last = mouse0;
             let mut target = outer0;
+            // The picture inside it: how far in from the outline's top-left.
+            let mut inside = (frame0.x - outer0.x, frame0.y - outer0.y);
             let mut moved = false;
             let mut snapping: Option<bool> = None;
             let mut placed: Option<Spot> = None;
@@ -2217,9 +2250,11 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
                         let (dx, dy) = (now.0 - mouse0.0, now.1 - mouse0.1);
                         moved |= dx.abs() > 3 || dy.abs() > 3;
                         if moved {
-                            let raw = Spot { x: outer0.x + dx, y: outer0.y + dy, ..outer0 };
+                            let here = Spot { x: frame0.x + dx, y: frame0.y + dy, ..frame0 };
+                            let raw = outer_at(here);
+                            inside = (here.x - raw.x, here.y - raw.y);
                             let (sx, sy) = win::work_area(raw).map_or((raw.x, raw.y), |work| snap(raw, work));
-                            target = Spot { x: sx, y: sy, ..outer0 };
+                            target = Spot { x: sx, y: sy, ..raw };
                             if let Some(window) = &outline {
                                 let snaps = (sx, sy) != (raw.x, raw.y);
                                 if snapping != Some(snaps) {
@@ -2246,7 +2281,7 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
                 let _ = window.hide();
             }
             if moved {
-                let to = Spot { x: rect0.x + (target.x - outer0.x), y: rect0.y + (target.y - outer0.y), w: rect0.w, h: rect0.h };
+                let to = Spot { x: rect0.x + (target.x + inside.0 - frame0.x), y: rect0.y + (target.y + inside.1 - frame0.y), w: rect0.w, h: rect0.h };
                 crate::clientwindows::place_window(handle, to);
                 crate::clientwindows::remember_one(&app, &name, to);
             }
@@ -2591,6 +2626,22 @@ mod tests {
         assert!(place_for(Spot { x: 2, y: 58, ..stuck }, false, false, Some(work), "right", 2.0, 300.0, BAR_H).frame);
         // With room to spare: the full height.
         assert_eq!(place_for(Spot { y: 300, h: 900, ..stuck }, false, false, Some(work), "right", 2.0, 300.0, BAR_H).top, 62);
+    }
+
+    #[test]
+    fn each_screen_gets_the_title_bar_of_its_own_scaling() {
+        // Dagwar: the main TV at 200 %, the second at 100 % to its right.
+        let main = Spot { x: 0, y: 0, w: 3840, h: 2064 };
+        let second = Spot { x: 3840, y: 0, w: 3840, h: 2112 };
+        let picture = Spot { x: 1, y: 59, w: 1916, h: 2004 };
+        assert_eq!(outer_on(picture, main, 2.0), Spot { x: 0, y: 0, w: 1918, h: 2064 });
+        let to = like_spot(picture, picture, Spot { x: 3850, y: 40, ..picture }, false, 1.0, Some(second));
+        assert_eq!((to.x, to.y), (3841, 31));
+        let place = place_for(to, false, false, Some(second), "right", 1.0, 300.0, BAR_H);
+        assert_eq!((place.frame, place.y, place.top), (true, 0, 31));
+        let back = like_spot(to, to, Spot { x: 5, y: 40, ..to }, false, 2.0, Some(main));
+        assert_eq!((back.x, back.y), (1, 59));
+        assert!(place_for(back, false, false, Some(main), "right", 2.0, 300.0, BAR_H).frame);
     }
 
     #[test]
