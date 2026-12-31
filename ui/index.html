@@ -155,7 +155,7 @@
     <div class="lb-top"><b>EVE launcher</b><span class="muted" id="lbLine">…</span></div>
     <div class="lb-soon" id="lbSoon" hidden></div>
     <div class="lb-acts">
-      <button id="lbRead" title="Clicks through every account in the launcher and its tabs (Omega, PLEX, clone state, profiles, launch groups) and saves what they say. Nothing is changed. About 2 minutes for 33 accounts; leave the launcher alone meanwhile.">↻ Read the launcher</button>
+      <button id="lbRead" title="Clicks through every account in the launcher and its tabs (Omega, PLEX, clone state, profiles, launch groups) and saves what they say. Nothing is changed. About 4 seconds an account; leave the launcher alone meanwhile.">↻ Read the launcher</button>
       <button id="lbUpdates" title="Look for a new Devil's Rage now">Check for app updates</button>
       <button id="lbSpies" title="Characters on this PC with signs they're spies or not ours: from the launcher and EVE's chat logs. Kept on this PC only.">🕵 Spy check</button>
       <button id="lbLocal" title="This PC's copy of Your accounts: suggestions from the launcher, save files, the SeAT key">This PC's copy &amp; save files</button>
@@ -385,7 +385,7 @@
     const r = await invoke("launcher_summary").catch(() => null);
     if (!r) return;
     document.getElementById("lbLine").textContent = r.accounts
-      ? "Read " + ago(r.read_secs_ago) + " · " + r.accounts + " accounts · " + r.omega + " Omega, " + r.alpha + " Alpha · " + r.plex.toLocaleString() + " PLEX"
+      ? "Read " + ago(r.read_secs_ago) + " · " + r.accounts + " accounts · " + r.omega + " Omega, " + r.alpha + " Alpha · " + (r.unread ? r.unread + " not read · " : "") + r.plex.toLocaleString() + " PLEX"
       : "Not read yet: press Read the launcher.";
     const soon = document.getElementById("lbSoon");
     soon.hidden = !r.soon.length;
@@ -394,7 +394,7 @@
   loadLauncher();
   document.getElementById("lbRead").addEventListener("click", async (e) => {
     const b = e.currentTarget, say = document.getElementById("lbSay");
-    b.disabled = true; say.textContent = "Reading the launcher… leave it alone for about 2 minutes.";
+    b.disabled = true; say.textContent = "Reading the launcher… leave it alone until this says Done (a few seconds an account).";
     try { say.textContent = await invoke("launcher_survey"); } catch (err) { say.textContent = String(err); }
     b.disabled = false; loadLauncher();
   });

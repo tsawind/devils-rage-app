@@ -45,6 +45,8 @@ pub fn last_played(account: &serde_json::Value) -> Option<(String, String, Strin
 pub struct LauncherAccount {
     pub login: String,
     pub omega: bool,
+    /// Whether its Clone State was read at all (31 Dec: not read isn't Alpha).
+    pub known: bool,
     pub omega_until: Option<String>,
     pub days_left: Option<i64>,
     pub plex: Option<u64>,
@@ -54,7 +56,7 @@ pub struct LauncherAccount {
 impl LauncherAccount {
     /// Alpha at the last launcher read, or its Omega's end date has passed since.
     pub fn is_alpha_now(&self) -> bool {
-        !self.omega || self.days_left.is_some_and(|d| d < 0)
+        self.known && (!self.omega || self.days_left.is_some_and(|d| d < 0))
     }
 }
 
@@ -97,11 +99,12 @@ pub fn accounts(survey: &serde_json::Value) -> Vec<LauncherAccount> {
             let login = a["account"].as_str()?.to_string();
             let clone = a["tabs"]["Clone State"]["tab"].as_str().unwrap_or_default().to_lowercase();
             let omega = clone.contains("omega");
+            let known = omega || clone.contains("alpha");
             let omega_until = if omega { after(&a["tabs"]["Clone State"]["panel"], "EXPIRES ON").and_then(|d| date_of(&d)) } else { None };
             let plex = after(&a["tabs"]["PLEX"]["panel"], "PLEX BALANCE")
                 .and_then(|p| p.replace([',', '.', ' '], "").parse::<u64>().ok())
                 .or_else(|| a["tabs"]["PLEX"]["tab"].as_str().and_then(|t| t.trim_start_matches("PLEX").trim().replace(',', "").parse().ok()));
-            Some(LauncherAccount { days_left: omega_until.as_deref().and_then(|d| days_until(d, now)), login, omega, omega_until, plex, last: last_played(a) })
+            Some(LauncherAccount { days_left: omega_until.as_deref().and_then(|d| days_until(d, now)), login, omega, known, omega_until, plex, last: last_played(a) })
         })
         .collect()
 }
@@ -117,9 +120,10 @@ pub fn launcher_summary(app: AppHandle) -> serde_json::Value {
     let mut list = accounts(&survey);
     list.sort_by_key(|a| (a.omega, a.days_left.unwrap_or(i64::MAX)));
     let omega = list.iter().filter(|a| a.omega).count();
+    let unread = list.iter().filter(|a| !a.known).count();
     let soon: Vec<&LauncherAccount> = list.iter().filter(|a| a.days_left.is_some_and(|d| d <= 14)).collect();
     let plex: u64 = list.iter().filter_map(|a| a.plex).sum();
-    serde_json::json!({ "read_secs_ago": read_at, "accounts": list.len(), "omega": omega, "alpha": list.len() - omega, "plex": plex, "soon": soon, "list": list })
+    serde_json::json!({ "read_secs_ago": read_at, "accounts": list.len(), "omega": omega, "alpha": list.len() - omega - unread, "unread": unread, "plex": plex, "soon": soon, "list": list })
 }
 
 /// Characters whose Local chat logs are on this PC from the last `days` days (log header
@@ -170,7 +174,10 @@ fn listener(path: &Path) -> Option<String> {
 /// last). Known names are cut out first, longest first; what's left between them is a name this PC
 /// didn't know. A leftover of several words could be two characters (the bool says so).
 pub fn row_characters(row: &str, account: &str, known: &[String]) -> Vec<(String, bool)> {
+    // Empty slots aren't characters.
     let words: Vec<&str> = row.split_whitespace().collect();
+    let empty = |at: usize| words.get(at..at + 3).is_some_and(|w| w.join(" ").eq_ignore_ascii_case(crate::launchergroup::EMPTY_SLOT));
+    let words: Vec<&str> = (0..words.len()).filter(|&i| !(0..3).any(|back| i >= back && empty(i - back))).map(|i| words[i]).collect();
     let Some((last, words)) = words.split_last() else { return Vec::new() };
     if !last.eq_ignore_ascii_case(account.trim()) {
         return Vec::new();
@@ -461,6 +468,9 @@ mod tests {
         assert!(list[0].omega && list[0].omega_until.as_deref() == Some("2027-03-25") && list[0].plex == Some(1025));
         assert_eq!(list[0].last, Some(("Tsawind".into(), "-0.60".into(), "The Devil's Rage".into())));
         assert!(!list[1].omega && list[1].plex == Some(25) && list[1].last.is_none());
+        // Clone State not read (31 Dec: Dagwar's Omega accounts): not Alpha, just not known.
+        let part = accounts(&serde_json::json!({ "accounts": [{ "account": "obs1", "tabs": { "EVE Online": { "panel": [] } } }] }));
+        assert!(!part[0].known && !part[0].is_alpha_now() && list[1].is_alpha_now());
     }
 
     #[test]
@@ -471,6 +481,8 @@ mod tests {
         assert_eq!(names("MyThai Someone tsawind11", "tsawind11"), vec![("MyThai".to_string(), false), ("Someone".into(), false)]);
         assert_eq!(names("Some One tsawind12", "tsawind12"), vec![("Some One".to_string(), true)]);
         assert!(names("tsawind13", "tsawind13").is_empty());
+        assert_eq!(names("Observer89 Create a Capsuleer obs5", "obs5"), vec![("Observer89".to_string(), false)]);
+        assert!(names("Create a Capsuleer obs6", "obs6").is_empty());
         assert!(names("Some One", "tsawind14").is_empty());
     }
 
@@ -516,7 +528,7 @@ mod tests {
 
     #[test]
     fn omega_that_ran_out_since_the_read_counts_as_alpha() {
-        let account = |omega, days_left| LauncherAccount { login: "x".into(), omega, omega_until: None, days_left, plex: None, last: None };
+        let account = |omega, days_left| LauncherAccount { login: "x".into(), omega, known: true, omega_until: None, days_left, plex: None, last: None };
         assert!(account(false, None).is_alpha_now());
         assert!(account(true, Some(-1)).is_alpha_now());
         assert!(!account(true, Some(0)).is_alpha_now());
