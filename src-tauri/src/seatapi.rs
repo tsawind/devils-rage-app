@@ -96,11 +96,12 @@ pub async fn post_json(app: &AppHandle, rest: &str, body: serde_json::Value) -> 
     Ok((status, response.json().await.unwrap_or_default()))
 }
 
-/// Omega (until when) and PLEX of the accounts this PC saw, by EVE account number: the allowlist.
+/// Omega (until when) and PLEX of the accounts in Your accounts, by EVE account number: the
+/// allowlist. The launcher's other accounts are never mentioned.
 pub async fn send_accounts_info(app: &AppHandle) -> Result<u64, String> {
-    let rows: Vec<serde_json::Value> = crate::youraccounts::load()
-        .pc
-        .iter()
+    let store = crate::youraccounts::load();
+    let rows: Vec<serde_json::Value> = crate::youraccounts::shared_pc(&store)
+        .into_iter()
         .filter(|p| p.omega_until.is_some() || p.plex.is_some())
         .map(|p| serde_json::json!({ "launcher_user_id": p.user_id, "omega_until": p.omega_until.as_deref().filter(|d| d.len() == 10), "plex": p.plex }))
         .collect();

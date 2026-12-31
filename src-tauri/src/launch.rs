@@ -891,6 +891,18 @@ fn launcher_group_rows(survey: &serde_json::Value, info: &serde_json::Value) -> 
         .collect()
 }
 
+/// 30 Dec: only the accounts that are in Your accounts (SeAT matches by account number, else by
+/// their own profile number). The launcher's other accounts stay on this PC.
+fn only_your_accounts(rows: Vec<serde_json::Value>, seat: &SeatData) -> Vec<serde_json::Value> {
+    rows.into_iter()
+        .filter(|row| {
+            let user = row["launcher_user_id"].as_u64();
+            let number = row["number"].as_u64().map(|n| n.to_string());
+            seat.accounts.iter().any(|a| (user.is_some() && a.launcher_user_id == user) || (number.is_some() && a.profile == number))
+        })
+        .collect()
+}
+
 /// 30 Nov: Omega end date and PLEX of each account from the launcher survey, as SeAT takes them.
 fn launcher_status_rows(survey: &serde_json::Value, info: &serde_json::Value) -> Vec<serde_json::Value> {
     let after = |panel: &serde_json::Value, label: &str| -> Option<String> {
@@ -941,7 +953,12 @@ pub fn follow_launcher_survey(app: AppHandle) {
             }
             let survey: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-            let rows = launcher_status_rows(&survey, &info);
+            let seat = load_seat(&app);
+            if seat.accounts.is_empty() {
+                // Your accounts not read yet: look again in a while.
+                continue;
+            }
+            let rows = only_your_accounts(launcher_status_rows(&survey, &info), &seat);
             sent = Some(stamp);
             if rows.is_empty() {
                 continue;
@@ -2898,6 +2915,20 @@ mod survey_tests {
         assert_eq!(logins, ["tsawind", "Tsawind2", "tsawind9", "tsawind11"]);
         let none = super::compare_rows(&wanted, None);
         assert_eq!(none["missing"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn accounts_not_in_your_accounts_are_never_sent() {
+        let seat = super::SeatData {
+            accounts: vec![
+                super::SeatAccount { id: 1, nickname: "01".into(), launcher_user_id: Some(7001), ..Default::default() },
+                super::SeatAccount { id: 2, nickname: "13".into(), profile: Some("13".into()), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let row = |user: Option<u64>, number: Option<u32>| serde_json::json!({ "launcher_user_id": user, "number": number, "alpha": false, "plex": 5 });
+        let kept = super::only_your_accounts(vec![row(Some(7001), None), row(Some(7999), Some(40)), row(None, Some(13)), row(None, None)], &seat);
+        assert_eq!(kept, vec![row(Some(7001), None), row(None, Some(13))]);
     }
 
     #[test]
