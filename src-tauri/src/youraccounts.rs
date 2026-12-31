@@ -271,6 +271,12 @@ fn account_for<'a>(store: &'a Store, pc: &PcAccount) -> Option<&'a SeatAccount> 
         .or_else(|| pc.profile.as_ref().and_then(|p| store.accounts.iter().find(|a| a.launcher_user_id.is_none() && a.profile.as_deref() == Some(p.as_str()))))
 }
 
+/// The EVE accounts of this PC that are in Your accounts: what SeAT may hear about. The rest of the
+/// launcher's accounts (not added, or a spy's) stay on this PC, numbers and all.
+pub fn shared_pc(store: &Store) -> Vec<&PcAccount> {
+    store.pc.iter().filter(|pc| store.accounts.iter().any(|a| a.launcher_user_id == Some(pc.user_id))).collect()
+}
+
 /// What to suggest from what this PC saw. Characters marked as spies or hidden by hand on this PC
 /// never: they stay off Your accounts (`allowed` says which may be suggested).
 pub fn suggestions(store: &Store, allowed: &dyn Fn(u64, &str) -> bool) -> Vec<Suggestion> {
@@ -743,6 +749,14 @@ mod tests {
         merge_from_seat(&mut s, &seat());
         assert!(s.accounts.iter().any(|a| a.characters.iter().any(|c| c.id == 23)));
         assert!(s.accounts.iter().any(|a| a.nickname == "03"));
+    }
+
+    #[test]
+    fn only_accounts_in_your_accounts_are_told_to_seat() {
+        let mut s = Store::from_seat(&seat(), "test");
+        s.accounts[1].launcher_user_id = Some(7002);
+        s.pc = vec![PcAccount { user_id: 7002, plex: Some(500), ..Default::default() }, PcAccount { user_id: 7034, plex: Some(9), profile: Some("34".into()), ..Default::default() }];
+        assert_eq!(shared_pc(&s).iter().map(|p| p.user_id).collect::<Vec<_>>(), vec![7002]);
     }
 
     #[test]
