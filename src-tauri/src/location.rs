@@ -108,6 +108,7 @@ pub fn start(app: AppHandle) {
                 if let ChatEvent::Jumped { character, from, to } = event {
                     log::info!("{character} jumped to {to}");
                     crate::nativewatch::own_jump(from, to);
+                    crate::nativewatch::left_system(character);
                 }
             }
 

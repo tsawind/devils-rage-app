@@ -287,11 +287,29 @@ pub struct Place {
     pub top: i32,
 }
 
-pub fn place_for(frame: Spot, captioned: bool, floating: bool, work: Option<Spot>, corner: &str, scale: f64, width: f64, height: f64) -> Place {
+/// 31 Dec (Dagwar: Fixed, and only the small bar): the least room above a client our title bar
+/// still fits in, as a part of its full height.
+const TITLE_LEAST: f64 = 0.7;
+
+/// How high our title bar is on a client: full, or a little lower on a client that, with the
+/// full one, would be just too tall for its screen. (At 200 % Windows' own bar takes 58 px and
+/// ours 62: a client snapped to the full height by Windows had 3 px too few.)
+fn title_height(client_h: i32, work: Spot, scale: f64) -> i32 {
     let (top, side) = chrome(scale);
+    let room = work.h - client_h - side;
+    if client_h > work.h / 2 && room < top && room >= (top as f64 * TITLE_LEAST).round() as i32 {
+        room
+    } else {
+        top
+    }
+}
+
+pub fn place_for(frame: Spot, captioned: bool, floating: bool, work: Option<Spot>, corner: &str, scale: f64, width: f64, height: f64) -> Place {
+    let (full, side) = chrome(scale);
     if !captioned && !floating {
         if let Some(work) = work {
-            if frame.y - top >= work.y {
+            let top = title_height(frame.h, work, scale).min(frame.y - work.y);
+            if top >= (full as f64 * TITLE_LEAST).round() as i32 {
                 return Place { frame: true, x: frame.x - side, y: frame.y - top, w: frame.w + 2 * side, h: frame.h + top + side, top };
             }
         }
@@ -320,6 +338,13 @@ pub fn folded(mut place: Place, scale: f64) -> Place {
     place
 }
 
+/// The same on a given screen: the title bar as high as it gets there (`title_height`).
+fn outer_on(frame: Spot, work: Spot, scale: f64) -> Spot {
+    let (_, side) = chrome(scale);
+    let top = title_height(frame.h, work, scale);
+    Spot { x: frame.x - side, y: frame.y - top, w: frame.w + 2 * side, h: frame.h + top + side }
+}
+
 /// The client with our title bar and edge round it (what snaps when it's dragged).
 pub fn outer_of(frame: Spot, scale: f64) -> Spot {
     let (top, side) = chrome(scale);
@@ -343,10 +368,11 @@ fn first_sight(handle: isize) -> bool {
 /// title bar and edge, snapped on its monitor. Only when that still fits a quarter / half (a
 /// 1918×1024 client) or the full height (a tall one); a 1920×1056 client is left alone.
 pub fn nudge_for_title_bar(frame: Spot, work: Spot, scale: f64) -> Option<Spot> {
-    let (top, side) = chrome(scale);
+    let (full, side) = chrome(scale);
+    let top = title_height(frame.h, work, scale);
     let outer_h = frame.h + top + side;
     let fits = outer_h <= work.h / 2 + 1 || (frame.h > work.h / 2 && outer_h <= work.h);
-    if !fits || frame.y - top >= work.y {
+    if !fits || frame.y - work.y >= (full as f64 * TITLE_LEAST).round() as i32 {
         return None;
     }
     let outer = Spot { x: frame.x - side, y: frame.y, w: frame.w + 2 * side, h: outer_h };
@@ -572,9 +598,24 @@ mod win {
         unsafe { IsWindowVisible(handle as HWND) != 0 }
     }
 
+    /// The scale of the screen a rectangle is mostly on (1.0 = 100 %).
+    pub fn scale_at(of: Spot) -> Option<f64> {
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        let r = RECT { left: of.x, top: of.y, right: of.x + of.w, bottom: of.y + of.h };
+        let (mut x, mut y) = (0u32, 0u32);
+        // SAFETY: as in `work_area`; GetDpiForMonitor fills the two numbers.
+        let ok = unsafe { GetDpiForMonitor(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut x, &mut y) } == 0;
+        (ok && x > 0).then(|| x as f64 / 96.0)
+    }
+
     /// 7 Dec (native bars): a window's screen's scale (1.0 = 100 %).
     pub fn dpi_scale(handle: isize) -> f64 {
         use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+        // 31 Dec (Dagwar: one TV at 200 %, one at 100 %): the screen it's on, not what the
+        // client's own process was told.
+        if let Some(scale) = rect_of(handle).and_then(scale_at) {
+            return scale;
+        }
         // SAFETY: a plain query on a window handle; 0 for a stale one.
         let dpi = unsafe { GetDpiForWindow(handle as HWND) };
         if dpi == 0 {
@@ -770,6 +811,9 @@ mod win {
         None
     }
     pub fn set_pairs(_pairs: Vec<(isize, isize)>) {}
+    pub fn scale_at(_of: Spot) -> Option<f64> {
+        None
+    }
     pub fn dpi_scale(_h: isize) -> f64 {
         1.0
     }
@@ -1004,7 +1048,7 @@ fn follow_switches(app: &AppHandle, seen: &mut HashMap<String, (bool, Spot, Opti
         if was_captioned == captioned || DRAGGING.lock().unwrap().is_some() {
             continue;
         }
-        let scale = app.get_webview_window(crate::MAIN_WINDOW).and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
+        let scale = win::dpi_scale(handle);
         // The spot it ends up at is the one to remember for the next switch.
         seen.remove(&name);
         log::info!("{name} switched to {}", if captioned { "Window mode" } else { "Fixed Window" });
@@ -1146,6 +1190,9 @@ fn native_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool,
             if let Some(work) = win::work_area(frame) {
                 if let Some(to) = nudge_for_title_bar(frame, work, scale) {
                     crate::clientwindows::place_window(*handle, to);
+                    if crate::clientwindows::remembered_fixed(app, name).is_some_and(|s| (s.x, s.y) == (frame.x, frame.y)) {
+                        crate::clientwindows::remember_one(app, name, to);
+                    }
                     continue;
                 }
             }
@@ -1519,6 +1566,9 @@ fn bars_tick(app: &AppHandle, shown: &mut HashMap<String, (bool, Place, (bool, i
             if let Some(work) = win::work_area(frame) {
                 if let Some(to) = nudge_for_title_bar(frame, work, scale) {
                     crate::clientwindows::place_window(*handle, to);
+                    if crate::clientwindows::remembered_fixed(app, name).is_some_and(|s| (s.x, s.y) == (frame.x, frame.y)) {
+                        crate::clientwindows::remember_one(app, name, to);
+                    }
                     continue;
                 }
             }
@@ -1858,7 +1908,7 @@ pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String
         // title bar and edge: the same footprint (1920×1056 from -7,1056 → client at 1,1087).
         if !win::captioned(handle) {
             if let (Some((left, top)), Some(frame)) = (windowed_spot(&profile), win::frame(handle)) {
-                let scale = app.get_webview_window(crate::MAIN_WINDOW).and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
+                let scale = win::dpi_scale(handle);
                 let (title, side) = chrome(scale);
                 let to = Spot { x: left + (7.0 * scale).round() as i32 + side, y: top + title, w: frame.w, h: frame.h };
                 log::info!("{name}: Fixed Window in {profile}: to its profile's spot ({}, {})", to.x, to.y);
@@ -1879,7 +1929,7 @@ pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String
                 log::info!("{name}: to its own spot");
                 return crate::clientwindows::place_in_spot(&app, &name, handle, spot);
             }
-            if let Some(to) = near_spot(&app, handle, spot) {
+            if let Some(to) = near_spot(handle, spot) {
                 log::info!("{name}: to its own spot, its own size kept ({}x{} remembered)", spot.w, spot.h);
                 return crate::clientwindows::place_window(handle, to);
             }
@@ -1891,7 +1941,7 @@ pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String
     let (Some(rect), Some(frame)) = (win::window_rect(handle), win::frame(handle)) else { return false };
     for character in like.iter().take(10) {
         let Some(spot) = crate::clientwindows::remembered(&app, character) else { continue };
-        let scale = app.get_webview_window(crate::MAIN_WINDOW).and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
+        let scale = win::scale_at(Spot { x: spot.x, y: spot.y, w: frame.w, h: frame.h }).unwrap_or_else(|| win::dpi_scale(handle));
         let to = like_spot(rect, frame, spot, win::captioned(handle), scale, win::work_area(Spot { x: spot.x, y: spot.y, w: frame.w, h: frame.h }));
         log::info!("{name}: near {character}'s spot");
         return crate::clientwindows::place_window(handle, to);
@@ -1901,9 +1951,9 @@ pub async fn clientbar_place_like(app: AppHandle, name: String, like: Vec<String
 
 /// Where a client goes for a spot remembered in the other display mode: moved there and snapped,
 /// its own size kept (see `like_spot`).
-pub fn near_spot(app: &AppHandle, handle: isize, spot: Spot) -> Option<Spot> {
+pub fn near_spot(handle: isize, spot: Spot) -> Option<Spot> {
     let (rect, frame) = (win::window_rect(handle)?, win::frame(handle)?);
-    let scale = app.get_webview_window(crate::MAIN_WINDOW).and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
+    let scale = win::scale_at(Spot { x: spot.x, y: spot.y, w: frame.w, h: frame.h }).unwrap_or_else(|| win::dpi_scale(handle));
     Some(like_spot(rect, frame, spot, win::captioned(handle), scale, win::work_area(Spot { x: spot.x, y: spot.y, w: frame.w, h: frame.h })))
 }
 
@@ -1914,9 +1964,9 @@ pub fn like_spot(rect: Spot, frame: Spot, spot: Spot, captioned: bool, scale: f6
     let (fx, fy) = match work {
         Some(work) if captioned => snap(at, work),
         Some(work) => {
-            let (top, side) = chrome(scale);
-            let (ox, oy) = snap(outer_of(at, scale), work);
-            (ox + side, oy + top)
+            let outer = outer_on(at, work, scale);
+            let (ox, oy) = snap(outer, work);
+            (ox + at.x - outer.x, oy + at.y - outer.y)
         }
         None => (at.x, at.y),
     };
@@ -2168,9 +2218,15 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
     let frame0 = win::frame(handle).ok_or("that client is minimised")?;
     let mouse0 = win::cursor().ok_or("no mouse position")?;
     // A Fixed Window client snaps with our title bar and edge round it (1918×1024 → 1920×1056).
-    let scale = app.get_webview_window(&label_for(&name)).and_then(|w| w.scale_factor().ok()).unwrap_or_else(|| win::dpi_scale(handle));
+    let scale = win::dpi_scale(handle);
     let framed = !win::captioned(handle) && !settings(&app).floating.contains(&name);
-    let outer0 = if framed { outer_of(frame0, scale) } else { frame0 };
+    // On a screen with another scaling our title bar has another height: looked up where it is now.
+    let outer_at = move |frame: Spot| match win::work_area(frame) {
+        Some(work) if framed => outer_on(frame, work, win::scale_at(frame).unwrap_or(scale)),
+        _ if framed => outer_of(frame, scale),
+        _ => frame,
+    };
+    let outer0 = outer_at(frame0);
     *DRAGGING.lock().unwrap() = Some(name.clone());
     std::thread::Builder::new()
         .name("client-drag".into())
@@ -2178,6 +2234,8 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
             let outline = ghost(&app);
             let mut last = mouse0;
             let mut target = outer0;
+            // The picture inside it: how far in from the outline's top-left.
+            let mut inside = (frame0.x - outer0.x, frame0.y - outer0.y);
             let mut moved = false;
             let mut snapping: Option<bool> = None;
             let mut placed: Option<Spot> = None;
@@ -2192,9 +2250,11 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
                         let (dx, dy) = (now.0 - mouse0.0, now.1 - mouse0.1);
                         moved |= dx.abs() > 3 || dy.abs() > 3;
                         if moved {
-                            let raw = Spot { x: outer0.x + dx, y: outer0.y + dy, ..outer0 };
+                            let here = Spot { x: frame0.x + dx, y: frame0.y + dy, ..frame0 };
+                            let raw = outer_at(here);
+                            inside = (here.x - raw.x, here.y - raw.y);
                             let (sx, sy) = win::work_area(raw).map_or((raw.x, raw.y), |work| snap(raw, work));
-                            target = Spot { x: sx, y: sy, ..outer0 };
+                            target = Spot { x: sx, y: sy, ..raw };
                             if let Some(window) = &outline {
                                 let snaps = (sx, sy) != (raw.x, raw.y);
                                 if snapping != Some(snaps) {
@@ -2221,7 +2281,7 @@ pub fn clientbar_drag(app: AppHandle, name: String) -> Result<(), String> {
                 let _ = window.hide();
             }
             if moved {
-                let to = Spot { x: rect0.x + (target.x - outer0.x), y: rect0.y + (target.y - outer0.y), w: rect0.w, h: rect0.h };
+                let to = Spot { x: rect0.x + (target.x + inside.0 - frame0.x), y: rect0.y + (target.y + inside.1 - frame0.y), w: rect0.w, h: rect0.h };
                 crate::clientwindows::place_window(handle, to);
                 crate::clientwindows::remember_one(&app, &name, to);
             }
@@ -2552,6 +2612,39 @@ mod tests {
     }
 
     #[test]
+    fn a_full_height_client_at_200_percent_gets_our_title_bar() {
+        // Dagwar, 31 Dec: 1916×2004 on a 4K TV at 200 % with a 96 px taskbar, put 31 px down.
+        let work = Spot { x: 0, y: 0, w: 3840, h: 2064 };
+        let stuck = Spot { x: 1, y: 31, w: 1916, h: 2004 };
+        assert!(!place_for(stuck, false, false, Some(work), "right", 2.0, 300.0, BAR_H).frame);
+        let to = nudge_for_title_bar(stuck, work, 2.0).unwrap();
+        assert_eq!(to, Spot { x: 1, y: 59, w: 1916, h: 2004 });
+        let place = place_for(to, false, false, Some(work), "right", 2.0, 300.0, BAR_H);
+        assert_eq!(place, Place { frame: true, x: 0, y: 0, w: 1918, h: 2064, top: 59 });
+        assert_eq!(nudge_for_title_bar(to, work, 2.0), None);
+        // Left where Windows' own bar had it (58 px): the same.
+        assert!(place_for(Spot { x: 2, y: 58, ..stuck }, false, false, Some(work), "right", 2.0, 300.0, BAR_H).frame);
+        // With room to spare: the full height.
+        assert_eq!(place_for(Spot { y: 300, h: 900, ..stuck }, false, false, Some(work), "right", 2.0, 300.0, BAR_H).top, 62);
+    }
+
+    #[test]
+    fn each_screen_gets_the_title_bar_of_its_own_scaling() {
+        // Dagwar: the main TV at 200 %, the second at 100 % to its right.
+        let main = Spot { x: 0, y: 0, w: 3840, h: 2064 };
+        let second = Spot { x: 3840, y: 0, w: 3840, h: 2112 };
+        let picture = Spot { x: 1, y: 59, w: 1916, h: 2004 };
+        assert_eq!(outer_on(picture, main, 2.0), Spot { x: 0, y: 0, w: 1918, h: 2064 });
+        let to = like_spot(picture, picture, Spot { x: 3850, y: 40, ..picture }, false, 1.0, Some(second));
+        assert_eq!((to.x, to.y), (3841, 31));
+        let place = place_for(to, false, false, Some(second), "right", 1.0, 300.0, BAR_H);
+        assert_eq!((place.frame, place.y, place.top), (true, 0, 31));
+        let back = like_spot(to, to, Spot { x: 5, y: 40, ..to }, false, 2.0, Some(main));
+        assert_eq!((back.x, back.y), (1, 59));
+        assert!(place_for(back, false, false, Some(main), "right", 2.0, 300.0, BAR_H).frame);
+    }
+
+    #[test]
     fn floating_is_the_small_bar_over_the_top_edge() {
         let picture = Spot { x: 1, y: 31, w: 1918, h: 1024 };
         let width = bar_width(&default_buttons());
@@ -2783,7 +2876,7 @@ fn size_ok(w: i32, h: i32) -> Result<(), String> {
 /// Take Windows' frame off a Window-mode client, live. The whole box stays where it was: our
 /// title bar where Windows' was (floating: the picture goes to the box's top-left). `at` = an
 /// exact spot for the picture instead (a remembered one).
-fn make_bare(app: &AppHandle, handle: isize, floating: bool, size: Option<(i32, i32)>, at: Option<Spot>) -> Result<Spot, String> {
+fn make_bare(handle: isize, floating: bool, size: Option<(i32, i32)>, at: Option<Spot>) -> Result<Spot, String> {
     if win::zoomed(handle) {
         win::unzoom(handle);
         std::thread::sleep(Duration::from_millis(150));
@@ -2792,9 +2885,12 @@ fn make_bare(app: &AppHandle, handle: isize, floating: bool, size: Option<(i32, 
     let client = win::client_on_screen(handle).ok_or("Restore the client first (it's minimised).")?;
     let (w, h) = size.unwrap_or((client.w, client.h));
     size_ok(w, h)?;
-    let scale = app.get_webview_window(crate::MAIN_WINDOW).and_then(|x| x.scale_factor().ok()).unwrap_or(1.0);
+    let scale = win::dpi_scale(handle);
     let (top, side) = chrome(scale);
-    let to = at.unwrap_or(if floating { Spot { x: frame.x, y: frame.y, w, h } } else { Spot { x: frame.x + side, y: frame.y + top, w, h } });
+    // 31 Dec: the picture stays where Windows' frame had it (its own bar's height differs with the
+    // screen's scaling, and by version), unless that leaves no room for ours.
+    let (x, y) = if (client.y - frame.y) as f64 >= top as f64 * TITLE_LEAST { (client.x, client.y) } else { (frame.x + side, frame.y + top) };
+    let to = at.unwrap_or(if floating { Spot { x: frame.x, y: frame.y, w, h } } else { Spot { x, y, w, h } });
     let (style, ex) = win::styles(handle);
     mark_restyled(handle);
     BARE.lock().unwrap().get_or_insert_with(HashMap::new).insert(handle, (style & win::FRAME_BITS, ex & win::EX_FRAME_BITS));
@@ -2812,8 +2908,15 @@ fn make_bare(app: &AppHandle, handle: isize, floating: bool, size: Option<(i32, 
 fn make_framed(app: &AppHandle, name: &str, handle: isize) -> Result<(), String> {
     let client = win::client_on_screen(handle).ok_or("Restore the client first (it's minimised).")?;
     let (bits, ex_bits) = BARE.lock().unwrap().as_mut().and_then(|m| m.remove(&handle)).unwrap_or((win::FRAME_BITS, 0));
-    let scale = app.get_webview_window(crate::MAIN_WINDOW).and_then(|x| x.scale_factor().ok()).unwrap_or(1.0);
-    let outer = if settings(app).floating.contains(name) { client } else { outer_of(client, scale) };
+    let scale = win::dpi_scale(handle);
+    let place = place_for(client, false, false, win::work_area(client), "right", scale, 1.0, 1.0);
+    let outer = if settings(app).floating.contains(name) {
+        client
+    } else if place.frame {
+        Spot { x: place.x, y: place.y, w: place.w, h: place.h }
+    } else {
+        outer_of(client, scale)
+    };
     let (style, ex) = win::styles(handle);
     mark_restyled(handle);
     if !win::restyle(handle, style | bits, ex | ex_bits, client) {
@@ -2905,7 +3008,7 @@ pub fn clientbar_style(app: AppHandle, name: String, style: String, width: Optio
             });
             let what = if floating { "Floating: no frame, just the small bar" } else { "Fixed: our title bar, no Windows frame" };
             if now == "windows" {
-                let to = make_bare(&app, handle, floating, size, None).inspect_err(|e| log::warn!("{name}: couldn't take Windows' frame off: {e}"))?;
+                let to = make_bare(handle, floating, size, None).inspect_err(|e| log::warn!("{name}: couldn't take Windows' frame off: {e}"))?;
                 log::info!("{name}: Windows' frame off ({style}), {}×{}", to.w, to.h);
                 format!("{what}, {}×{}. No restart: EVE stays in Window mode underneath.{}", to.w, to.h, if remembers { format!(" {name} opens this way next time too.") } else { String::new() })
             } else {
@@ -3208,7 +3311,7 @@ fn keep_styles(app: &AppHandle, clients: &[(String, isize)]) {
             crate::clientwindows::remembered_fixed(app, name)
         };
         let floating = wanted.floating.contains(name) || (by_profile && profile_key.as_ref().is_some_and(|k| wanted.floating.contains(k)));
-        match make_bare(app, handle, floating, at.map(|s| (s.w, s.h)), at) {
+        match make_bare(handle, floating, at.map(|s| (s.w, s.h)), at) {
             Ok(to) => log::info!("{name}: opened in Window mode, Windows' frame off as remembered ({}×{})", to.w, to.h),
             Err(err) => log::warn!("{name}: couldn't take Windows' frame off: {err}"),
         }

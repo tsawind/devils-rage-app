@@ -37,12 +37,7 @@ const FLARE_LOOKS: usize = 4;
 /// A flare is orange: green rises over blue by at least this share of what red gains. From Tsa's
 /// recordings of 28 and 29 Dec: 0.28 to 0.8 for six jumps, about 0.2 when a window closes.
 const FLARE_ORANGE: f64 = 0.24;
-/// 30 Dec: the Alpha V911 flickers by itself (a third darker for half a second, then back): two false
-/// jumps. A flare puts orange over whatever colour the hole is, so also what is only far above the
-/// usual must get warmer by this share of what a flare needs. Ten jumps: 10 to 36 in two looks
-/// of half a second; that hole by itself: under 5.
-const SOME_ORANGE: f64 = 0.5;
-/// And a second later it must still be the same picture (as `alike` counts): orbiting with the
+/// A second later it must still be the same picture (as `alike` counts): orbiting with the
 /// camera turning (30 Dec 11:26) brought the sun through the box.
 const SAME_PICTURE: f64 = 0.6;
 /// A flare glows for about two seconds: this many looks after it came up it must still hold this
@@ -216,9 +211,8 @@ impl JumpWatch {
     fn push(&mut self, grey: Vec<u8>, tint: Tint, now: u64) -> u32 {
         let light = grey.iter().map(|v| *v as f64).sum::<f64>() / grey.len().max(1) as f64;
         let was = self.tints.iter().map(|(_, light, _)| *light).fold(light, f64::min);
-        let changed = self.brightened(grey.clone(), now);
-        let (flared, warm) = if self.behind.is_some() || self.spike.seen <= WARMUP { (0, 0.0) } else { self.flared(tint) };
-        let changed = if warm >= self.warmer * SOME_ORANGE { changed } else { 0 };
+        self.follow_windows(grey.clone(), now);
+        let flared = if self.behind.is_some() || self.spike.seen <= WARMUP { 0 } else { self.flared(tint) };
         if self.behind.is_some() {
             // What a window's edge or fade does to the colours isn't a flare either.
             self.tints.clear();
@@ -252,55 +246,48 @@ impl JumpWatch {
             self.tints.clear();
             return up.strength;
         }
-        let strength = changed.max(flared);
-        if strength > 0 && now >= self.quiet_until {
-            self.rising = Some(Rising { looks: 0, before: was, top: light, picture, strength });
+        if flared > 0 && now >= self.quiet_until {
+            self.rising = Some(Rising { looks: 0, before: was, top: light, picture, strength: flared });
         }
         0
     }
 
-    /// The orange of a flare, come up within half a second: how strong it is (0: it's none), and
-    /// how much warmer it got at all.
-    fn flared(&self, tint: Tint) -> (u32, f64) {
+    /// The orange of a flare, come up within half a second: how strong it is (0: it's none).
+    fn flared(&self, tint: Tint) -> u32 {
         let up = self.tints.iter().map(|(was, _, _)| {
             let mut parts: Vec<(f64, f64)> = tint.iter().zip(was).map(|(now, was)| (now.1 - was.1, now.0 - was.0)).collect();
             parts.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
             let sum = parts[..TINT_PARTS].iter().fold((0.0, 0.0), |sum, part| (sum.0 + part.0, sum.1 + part.1));
             (sum.0 / TINT_PARTS as f64, sum.1 / TINT_PARTS as f64)
         });
-        let (mut strength, mut most) = (0, 0.0f64);
-        for (warm, red) in up {
-            most = most.max(warm);
-            if warm >= self.warmer && warm >= FLARE_ORANGE * red {
-                strength = strength.max((50.0 + 50.0 * (warm - self.warmer) / self.warmer).min(100.0) as u32);
-            }
-        }
-        (strength, most)
+        let flares = up.filter(|(warm, red)| *warm >= self.warmer && *warm >= FLARE_ORANGE * red);
+        flares.map(|(warm, _)| (50.0 + 50.0 * (warm - self.warmer) / self.warmer).min(100.0) as u32).max().unwrap_or(0)
     }
 
-    /// A brightening far above the usual.
-    fn brightened(&mut self, grey: Vec<u8>, now: u64) -> u32 {
-        let Some(before) = self.before.replace(grey.clone()) else { return 0 };
+    /// A window coming over the hole or going away. 31 Dec: only that; a brightening that isn't
+    /// orange is no jump (the hole's own beams, 30 Dec twice and 31 Dec 8:30). All 11 jumps on
+    /// Tsa's recordings have the orange, on red, orange and pinkish holes.
+    fn follow_windows(&mut self, grey: Vec<u8>, now: u64) {
+        let Some(before) = self.before.replace(grey.clone()) else { return };
         let strength = self.spike.push(frame_change(&grey, &before), now);
         let uncovering = self.look(&grey, &before);
         if strength == 0 {
-            return 0;
+            return;
         }
         if uncovering {
             self.spike.quiet_until = now + WINDOW_MS;
-            return 0;
+            return;
         }
         let rise: u64 = grey.iter().zip(&before).map(|(a, b)| a.saturating_sub(*b) as u64).sum();
         let drop: u64 = grey.iter().zip(&before).map(|(a, b)| b.saturating_sub(*a) as u64).sum();
         if rise >= 3 * drop {
-            return strength;
+            return;
         }
         if self.behind.is_none() && drop >= 3 * rise {
             let flat = flat_share(&before, LOOK_W);
             self.behind = Some(Behind { grey: before, flat, looks: 8, sure: false });
         }
         self.spike.quiet_until = now + WINDOW_MS;
-        0
     }
 
     /// Follows a window over the hole; true while it's going away.
@@ -431,6 +418,18 @@ impl SightWatch {
         }
         // In between is neither: it stays what it was.
         self.turn(if self.blind { like >= SAME_HOLE } else { like >= NO_HOLE }, seconds, playing)
+    }
+
+    /// 31 Dec: the watcher jumped away: said at once, also while you play that client (its windows
+    /// come and go, so otherwise it waits until you've left it).
+    fn leave(&mut self) -> bool {
+        if self.blind || self.learned < SIGHT_LEARN {
+            return false;
+        }
+        self.turning = 0;
+        self.blind = true;
+        self.lost = true;
+        true
     }
 
     fn learn(&mut self, grey: &[u8], rate: f64) {
@@ -735,6 +734,21 @@ pub fn own_jump(from: &str, to: &str) {
     jumps.push(OwnJump { at: Instant::now(), from: from.into(), to: to.into(), seen_by: Vec::new() });
 }
 
+/// Watching characters that just changed system themselves.
+static LEFT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+/// From the chat logs (location.rs): this character is in another system now.
+pub fn left_system(character: &str) {
+    let mut left = LEFT.lock().unwrap();
+    left.retain(|(name, at)| name != character && at.elapsed() < OWN_JUMP);
+    left.push((character.into(), Instant::now()));
+}
+
+fn just_left(left: &mut Vec<(String, Instant)>, client: &str) -> bool {
+    let Some(i) = left.iter().position(|(name, _)| name.eq_ignore_ascii_case(client)) else { return false };
+    left.swap_remove(i).1.elapsed() < OWN_JUMP
+}
+
 /// Whether the flare `client` just saw in `system` was one of your own jumping: each jump
 /// explains one flare, so someone coming right behind you still counts.
 fn was_own(jumps: &mut [OwnJump], client: &str, system: &str) -> bool {
@@ -863,7 +877,8 @@ impl Eye {
             let sight = self.sight.push((!dark).then_some(&grey), playing, now);
             let shrunk = self.size.push(&grey, self.jump.behind.is_some(), now);
             let strength = self.jump.push(grey, tint_of(bgra, w, h), now);
-            if strength > 0 {
+            // 31 Dec: what's in the box isn't the hole now (Luigi was three systems away).
+            if strength > 0 && !self.sight.blind {
                 self.size.jumped(now);
                 return Some(("activation", strength));
             }
@@ -1239,6 +1254,14 @@ mod run {
                     }
                 }
             }
+            if just_left(&mut LEFT.lock().unwrap(), name) {
+                for e in eyes.iter_mut().filter(|e| e.trigger.detect == Detect::Flash) {
+                    if e.sight.leave() {
+                        log::info!("watch: {name}: jumped away");
+                        tell("watch-hit", serde_json::json!({ "client": name, "key": e.trigger.key, "kind": "blind", "strength": 100, "playing": false }));
+                    }
+                }
+            }
             if gone.first().is_some_and(|(at, _)| at.elapsed() >= GONE_WAIT) {
                 let (_, hit) = gone.remove(0);
                 let why = if handle_of(name) == Some(handle) { did_not_leave(&eyes, hit["key"].as_str().unwrap_or_default()) } else { Some("logged out") };
@@ -1313,9 +1336,9 @@ mod tests {
     }
 
     /// Hits over a run of pictures, 8 a second, after a while of just the hole. What is lighter is
-    /// warmer too, less than a flare on its own needs.
+    /// orange too, as a flare is.
     fn jumps(pictures: impl IntoIterator<Item = Vec<u8>>) -> Vec<usize> {
-        jumps_tinted(0.2, pictures)
+        jumps_tinted(0.6, pictures)
     }
 
     fn jumps_tinted(warmth: f64, pictures: impl IntoIterator<Item = Vec<u8>>) -> Vec<usize> {
@@ -1396,6 +1419,8 @@ mod tests {
         // Darker for half a second and back, brighter than before.
         let flicker = [0.6, 0.6, 0.6, 0.6, 1.9, 1.75, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.05, 1.0, 1.0, 1.0, 1.0, 1.0];
         assert_eq!(jumps_tinted(0.02, flicker.map(hole)), Vec::<usize>::new());
+        // And a red hole's own beams: red, with little orange in it.
+        assert_eq!(jumps_tinted(0.2, flicker.map(hole)), Vec::<usize>::new());
     }
 
     #[test]
@@ -1525,6 +1550,19 @@ mod tests {
         };
         assert_eq!(empties(false), vec!["vanished"]);
         assert_eq!(empties(true), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_watcher_that_jumps_away_says_so_at_once_and_only_once() {
+        let mut sight = SightWatch::default();
+        assert!(!sight.leave(), "nothing learned yet");
+        sights(&mut sight, 0, (0..20).map(|_| hole(1.0)));
+        assert!(sight.leave());
+        assert!(!sight.leave());
+        let mut left = vec![("LuigiSquirrel".to_string(), Instant::now())];
+        assert!(!just_left(&mut left, "Marsella Scepter"));
+        assert!(just_left(&mut left, "LuigiSquirrel"));
+        assert!(!just_left(&mut left, "LuigiSquirrel"));
     }
 
     #[test]

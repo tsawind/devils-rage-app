@@ -192,7 +192,7 @@ fn place_named(app: &AppHandle, name: &str, handle: isize, spot: Spot) -> bool {
     if !size_fits_profile(app, name, profile_now.as_deref()) {
         let same_size = window_spot(handle).is_some_and(|now| now.w == spot.w && now.h == spot.h);
         if !same_size {
-            return match crate::clientbar::near_spot(app, handle, spot) {
+            return match crate::clientbar::near_spot(handle, spot) {
                 Some(to) => {
                     log::info!("{name}: on profile {} (its spot is from {}): moved there, its own size kept", profile_now.as_deref().unwrap_or("not known yet"), spot_profile(app, name).unwrap_or_else(|| "before profiles were noted".into()));
                     crate::clientbar::note_ours(handle);
@@ -206,7 +206,7 @@ fn place_named(app: &AppHandle, name: &str, handle: isize, spot: Spot) -> bool {
         crate::clientbar::note_ours(handle);
         return win::place(handle, spot);
     }
-    match crate::clientbar::near_spot(app, handle, spot) {
+    match crate::clientbar::near_spot(handle, spot) {
         Some(to) => {
             log::info!("{name}: spot is from the other display mode; moved there, size kept");
             crate::clientbar::note_ours(handle);
