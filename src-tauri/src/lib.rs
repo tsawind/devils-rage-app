@@ -1368,6 +1368,14 @@ fn new_window_handler(
                     }
                 }
                 "/clipboard" | "/attention" if from_mapper(&app, &me) => page_signal(&app, &me, &url),
+                // 31 Dec: a Local list pasted into the mapper: back without the hidden characters.
+                "/local-list" if from_mapper(&app, &me) => {
+                    let text = url.query_pairs().find(|(k, _)| k == "text").map(|(_, v)| v.into_owned()).unwrap_or_default();
+                    if text.len() <= 30_000 && clipboard::local_names(&text).is_some() {
+                        let (app, me) = (app.clone(), me.clone());
+                        tauri::async_runtime::spawn_blocking(move || clipboard::clean_local_list(&app, &me, &text));
+                    }
+                }
                 // Patch 74: the mapper says which characters are linked to your login (incognito.rs).
                 "/known-characters" if from_mapper(&app, &me) => {
                     let characters: Vec<(u64, String)> = url

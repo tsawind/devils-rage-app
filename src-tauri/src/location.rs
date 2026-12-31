@@ -45,6 +45,11 @@ pub fn system_of(name: &str) -> Option<String> {
     LATEST.lock().unwrap().as_ref()?.get(&id).cloned()
 }
 
+/// 31 Dec: every character whose chat logs are on this PC.
+pub fn characters_with_logs() -> Vec<String> {
+    IDS.lock().unwrap().as_ref().map(|ids| ids.keys().cloned().collect()).unwrap_or_default()
+}
+
 pub fn status() -> (Option<String>, usize) {
     STATUS.lock().unwrap().clone().unwrap_or((None, 0))
 }
