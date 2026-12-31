@@ -14,14 +14,14 @@ use crate::settings;
 /// its side screen): a maximised window goes back to the screen it was maximised on, and when
 /// Windows hasn't listed every screen yet (started with Windows), it tries again for 20 s.
 pub fn restore(app: &AppHandle, window: &Window) {
-    if place(app, window) {
+    if place(app, window, true) {
         RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
         return;
     }
     std::thread::spawn(|| {
         for _ in 0..20 {
             std::thread::sleep(Duration::from_secs(1));
-            let placed = crate::mainthread::run(|app| app.get_window(crate::MAIN_WINDOW).map(|w| place(app, &w)).unwrap_or(true)).unwrap_or(false);
+            let placed = crate::mainthread::run(|app| app.get_window(crate::MAIN_WINDOW).map(|w| place(app, &w, false)).unwrap_or(true)).unwrap_or(false);
             if placed {
                 log::info!("main window: back on its screen once Windows listed it");
                 break;
@@ -35,31 +35,46 @@ pub fn restore(app: &AppHandle, window: &Window) {
 /// start-up spot never overwrites the remembered one.
 static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What to do with the window now.
+#[derive(Debug, PartialEq)]
+struct Spot {
+    /// Put it back at its size and place from before it was maximised.
+    bounds: bool,
+    maximize: bool,
+    /// Onto the screen it was maximised on first.
+    onto_screen: bool,
+    /// It's where it was (or nothing better will come).
+    done: bool,
+}
+
+/// `bounds` and `max_at`: whether that spot is on a screen now, None when nothing is remembered.
+///
+/// 31 Dec (Dagwar: the window un-maximised and maximised once a second for 20 seconds): the spot
+/// from before it was maximised was on a screen he no longer has. For a maximised window only the
+/// screen it was maximised on counts, and a try that can't do better leaves the window alone.
+fn spot(bounds: Option<bool>, maximized: bool, max_at: Option<bool>, first: bool) -> Spot {
+    let here = if maximized { max_at.unwrap_or(true) } else { bounds.unwrap_or(true) };
+    let act = here || first;
+    Spot { bounds: act && bounds == Some(true), maximize: act && maximized, onto_screen: act && maximized && max_at == Some(true), done: here }
+}
+
 /// True when the window is where it was (or there's nothing remembered).
-fn place(app: &AppHandle, window: &Window) -> bool {
+fn place(app: &AppHandle, window: &Window, first: bool) -> bool {
     let s = settings::load(app);
-    let mut placed = true;
-    if let Some([x, y, w, h]) = s.main_bounds {
-        if on_a_screen(window, x, y) {
-            let _ = window.set_size(PhysicalSize::new(w.max(800) as u32, h.max(500) as u32));
-            let _ = window.set_position(PhysicalPosition::new(x, y));
-        } else {
-            placed = false;
-        }
+    let to = spot(s.main_bounds.map(|[x, y, ..]| on_a_screen(window, x, y)), s.main_maximized, s.main_max_at.map(|[x, y]| on_a_screen(window, x, y)), first);
+    if let (true, Some([x, y, w, h])) = (to.bounds, s.main_bounds) {
+        let _ = window.set_size(PhysicalSize::new(w.max(800) as u32, h.max(500) as u32));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
     }
-    if s.main_maximized {
-        if let Some([x, y]) = s.main_max_at {
-            if on_a_screen(window, x, y) {
-                // Onto that screen first: Windows maximises on the screen the window is on.
-                let _ = window.unmaximize();
-                let _ = window.set_position(PhysicalPosition::new(x + 40, y + 40));
-            } else {
-                placed = false;
-            }
-        }
+    if let (true, Some([x, y])) = (to.onto_screen, s.main_max_at) {
+        // Onto that screen first: Windows maximises on the screen the window is on.
+        let _ = window.unmaximize();
+        let _ = window.set_position(PhysicalPosition::new(x + 40, y + 40));
+    }
+    if to.maximize {
         let _ = window.maximize();
     }
-    placed
+    to.done
 }
 
 fn on_a_screen(window: &Window, x: i32, y: i32) -> bool {
@@ -301,6 +316,20 @@ fn note_page(app: &AppHandle, url: &Url) {
 #[cfg(test)]
 mod remember_tests {
     use super::*;
+
+    #[test]
+    fn a_maximised_window_is_put_back_once() {
+        // Its spot from before is on a screen that's gone: only the maximised one counts.
+        assert_eq!(spot(Some(false), true, Some(true), true), Spot { bounds: false, maximize: true, onto_screen: true, done: true });
+        // Its screen isn't listed yet: maximised where it is, then left alone until it is.
+        assert_eq!(spot(Some(true), true, Some(false), true), Spot { bounds: true, maximize: true, onto_screen: false, done: false });
+        assert_eq!(spot(Some(true), true, Some(false), false), Spot { bounds: false, maximize: false, onto_screen: false, done: false });
+        assert_eq!(spot(Some(true), true, Some(true), false), Spot { bounds: true, maximize: true, onto_screen: true, done: true });
+        // Not maximised, or nothing remembered.
+        assert_eq!(spot(Some(false), false, None, true), Spot { bounds: false, maximize: false, onto_screen: false, done: false });
+        assert!(spot(None, false, None, true).done);
+        assert!(spot(None, true, None, true).done);
+    }
 
     fn seat(path: &str) -> bool {
         worth_remembering(&Url::parse(&format!("{}{path}", crate::SEAT_URL)).unwrap())

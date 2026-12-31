@@ -163,7 +163,7 @@ async fn check(app: &AppHandle, manual: bool) -> Result<(), String> {
         }
         Ok(Err(e)) => {
             log::warn!("update install failed: {e}");
-            tell(app, "Update didn't install", format!("{e}\n\nTry again, or get the installer from the releases page."), MessageDialogKind::Warning);
+            by_hand(app, &update.version, format!("Windows didn't let the installer start: {e}\n\nUsually that's the antivirus. You can download it and run it yourself: close this app first (EVE can stay open)."));
             return Err(e.to_string());
         }
         Ok(Ok(())) => {}
@@ -185,6 +185,25 @@ async fn ask(app: &AppHandle, question: String) -> bool {
             let _ = tx.send(yes);
         });
     rx.await.unwrap_or(false)
+}
+
+/// 31 Dec (Dagwar: "Access is denied"): the installer is there but may not start: its page, to do it by hand.
+fn by_hand(app: &AppHandle, version: &str, text: String) {
+    use tauri_plugin_opener::OpenerExt;
+    let page = format!("https://github.com/tsawind/devils-rage-app/releases/tag/v{version}");
+    let handle = app.clone();
+    app.dialog()
+        .message(text)
+        .title("Update didn't install")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Open the download page".into(), "Later".into()))
+        .show(move |yes| {
+            if yes {
+                if let Err(e) = handle.opener().open_url(page, None::<&str>) {
+                    log::warn!("couldn't open the download page: {e}");
+                }
+            }
+        });
 }
 
 fn tell(app: &AppHandle, title: &str, text: String, kind: MessageDialogKind) {
