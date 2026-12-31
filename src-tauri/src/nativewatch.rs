@@ -795,6 +795,41 @@ pub fn blacken(bgra: &mut [u8], w: usize, h: usize, masks: &[Rect]) {
     }
 }
 
+// ---- Is EVE itself there ----------------------------------------------------------------------
+
+/// 31 Dec: how light the client's lightest parts (its windows' text) are. "Connection Lost" dims
+/// everything under it to a sixth, and during a jump EVE's windows are gone for some seconds:
+/// 16 and 28, against 80 to 111 all day long.
+const UI_DARK: u32 = 40;
+/// A client whose picture was never this light has hardly any windows: nothing to go by.
+const UI_LIGHT: u32 = 70;
+
+#[derive(Default)]
+struct Windows {
+    lightest: u32,
+    dark: bool,
+}
+
+impl Windows {
+    fn push(&mut self, bgra: &[u8]) {
+        let mut counts = [0u32; 256];
+        for px in bgra.chunks_exact(4).step_by(5) {
+            counts[((px[2] as u32 * 77 + px[1] as u32 * 150 + px[0] as u32 * 29) >> 8) as usize] += 1;
+        }
+        // The lightest fiftieth of the picture starts here.
+        let (mut left, mut now) = (counts.iter().sum::<u32>() / 50, 0);
+        for (value, count) in counts.iter().enumerate().rev() {
+            now = value as u32;
+            if *count > left {
+                break;
+            }
+            left -= count;
+        }
+        self.lightest = self.lightest.max(now);
+        self.dark = now < UI_DARK && self.lightest >= UI_LIGHT;
+    }
+}
+
 // ---- One trigger's memory ---------------------------------------------------------------------
 
 struct Eye {
@@ -816,7 +851,8 @@ impl Eye {
     }
 
     /// Look at the box's new picture (None: nothing in the window changed): kind and strength of a hit.
-    fn look(&mut self, picture: Option<(usize, usize, &[u8])>, playing: bool, now: u64) -> Option<(&'static str, u32)> {
+    /// `dark`: EVE's windows are gone or dimmed: a list then says nothing, and the hole isn't seen.
+    fn look(&mut self, picture: Option<(usize, usize, &[u8])>, dark: bool, playing: bool, now: u64) -> Option<(&'static str, u32)> {
         if self.trigger.detect == Detect::Flash {
             let Some((w, h, bgra)) = picture else {
                 return self.sight.push(None, playing, now).map(|kind| (kind, 100));
@@ -824,7 +860,7 @@ impl Eye {
             self.jump.spike.spreads = spreads_for(self.trigger.strictness, playing);
             self.jump.warmer = warmer_for(self.trigger.strictness, playing);
             let grey = shrink_grey(bgra, w, h, LOOK_W, LOOK_H);
-            let sight = self.sight.push(Some(&grey), playing, now);
+            let sight = self.sight.push((!dark).then_some(&grey), playing, now);
             let shrunk = self.size.push(&grey, self.jump.behind.is_some(), now);
             let strength = self.jump.push(grey, tint_of(bgra, w, h), now);
             if strength > 0 {
@@ -835,6 +871,9 @@ impl Eye {
                 return Some((kind, 100));
             }
             return shrunk.then_some(("shrunk", 80));
+        }
+        if dark {
+            return None;
         }
         // A list that stands still still counts as held.
         let count = match picture {
@@ -1119,6 +1158,7 @@ mod run {
         let mut failures = 0;
         let mut last_picture = Instant::now();
         let mut last_small: Option<(usize, usize, Vec<u8>)> = None;
+        let mut windows = Windows::default();
         let mut clip_due = Instant::now();
         let mut gone: Vec<(Instant, Value)> = Vec::new();
         while !stop.load(Ordering::SeqCst) {
@@ -1182,9 +1222,12 @@ mod run {
             }
             let now = begun.elapsed().as_millis() as u64;
             let playing = crate::clipboard::foreground_handle() == handle && crate::clientaudio::idle_ms() < PLAYING_MS;
+            if let Some((_, _, bgra)) = seen.as_ref().and_then(|s| s.small.as_ref()) {
+                windows.push(bgra);
+            }
             for (i, e) in eyes.iter_mut().enumerate() {
                 let picture = seen.as_ref().and_then(|s| s.boxes.get(i)).map(|(w, h, bgra)| (*w, *h, bgra.as_slice()));
-                if let Some((kind, strength)) = e.look(picture, playing, now) {
+                if let Some((kind, strength)) = e.look(picture, windows.dark, playing, now) {
                     log::info!("watch: {name}: {kind} ({strength})");
                     let hit = serde_json::json!({ "client": name, "key": e.trigger.key, "kind": kind, "strength": strength, "playing": playing });
                     if handle_of(name) != Some(handle) && kind != "blind" {
@@ -1456,6 +1499,34 @@ mod tests {
         assert!(!["appeared", "activation", "scan_new", "local_in"].into_iter().any(is_gone));
     }
 
+    /// A client's picture: dark, with `text` as light as this over a twentieth of it.
+    fn client(text: u8) -> Vec<u8> {
+        (0..4000).flat_map(|i| if i % 20 == 0 { [text; 4] } else { [10; 4] }).collect()
+    }
+
+    #[test]
+    fn a_client_that_lost_its_connection_has_no_list_and_sees_no_hole() {
+        let mut windows = Windows::default();
+        windows.push(&client(16));
+        assert!(!windows.dark, "never was light");
+        windows.push(&client(100));
+        assert!(!windows.dark);
+        windows.push(&client(16));
+        assert!(windows.dark);
+        windows.push(&client(80));
+        assert!(!windows.dark);
+
+        let trigger = |key: &str, detect| Trigger { key: key.into(), detect, rect: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, strictness: 10.0 };
+        let list = |rows: usize| (0..64 * 64).flat_map(|i| if (i / 64) % 16 < 6 && i / 64 / 16 < rows && i % 2 == 0 { [220u8; 4] } else { [20; 4] }).collect::<Vec<u8>>();
+        let empties = |dark: bool| {
+            let mut eye = Eye::new(trigger("list", Detect::Rows));
+            let looks = (0..400u64).filter_map(|i| eye.look(Some((64, 64, &list(if i < 100 { 2 } else { 0 }))), dark && i >= 100, false, i * 125));
+            looks.map(|(kind, _)| kind).collect::<Vec<_>>()
+        };
+        assert_eq!(empties(false), vec!["vanished"]);
+        assert_eq!(empties(true), Vec::<&str>::new());
+    }
+
     #[test]
     fn nothing_left_when_the_watcher_did_or_the_list_came_back() {
         let trigger = |key: &str, detect| Trigger { key: key.into(), detect, rect: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, strictness: 10.0 };
@@ -1568,12 +1639,12 @@ mod tests {
         let mut eye = Eye::new(Trigger { key: "a".into(), detect: Detect::Rows, rect: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, strictness: 5.0 });
         let one = tall(1);
         for i in 0..20 {
-            assert_eq!(eye.look(Some((one.0, one.1, &one.2)), false, i * 125), None);
+            assert_eq!(eye.look(Some((one.0, one.1, &one.2)), false, false, i * 125), None);
         }
         let three = tall(3);
-        let mut hits = vec![eye.look(Some((three.0, three.1, &three.2)), false, 3000)];
+        let mut hits = vec![eye.look(Some((three.0, three.1, &three.2)), false, false, 3000)];
         for i in 0..20 {
-            hits.push(eye.look(None, false, 3125 + i * 125));
+            hits.push(eye.look(None, false, false, 3125 + i * 125));
         }
         assert_eq!(hits.into_iter().flatten().collect::<Vec<_>>(), vec![("appeared", 50)]);
     }
