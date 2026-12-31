@@ -220,7 +220,44 @@ pub async fn launcher_learn_dropdown() -> Result<String, String> {
 /// The account name of a launcher row: the row's last word ("Girl Shady … Tsawind tsawind" → "tsawind").
 #[cfg_attr(not(windows), allow(dead_code))]
 fn account_of_row(row: &str) -> Option<String> {
+    if row.trim().to_lowercase().ends_with(EMPTY_SLOT) {
+        return None;
+    }
     row.split_whitespace().last().map(str::to_string)
+}
+
+/// What an empty character slot says.
+pub const EMPTY_SLOT: &str = "create a capsuleer";
+
+/// Whether a row still has to be clicked to open it: an open one is named with its characters
+/// first. One without any characters says "Create a Capsuleer" closed too: clicked to be sure.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn row_closed(row: &str, account: &str) -> bool {
+    row.trim().len() <= account.trim().len() || row.trim().to_lowercase().starts_with(EMPTY_SLOT)
+}
+
+/// Where the launcher's right-hand panel starts: after the launch group's LAUNCH button.
+/// 31 Dec (Dagwar): the launcher only shows that button once there's a launch group; without one,
+/// it's after ADD ACCOUNT. `buttons`: the buttons' names with their places, in order.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn panel_start(buttons: &[(usize, String)]) -> Option<usize> {
+    let after = |name: &str| {
+        let (at, _) = buttons.iter().find(|(_, n)| n.trim().eq_ignore_ascii_case(name))?;
+        buttons.iter().any(|(i, n)| i > at && n.trim().to_lowercase().starts_with("clone state")).then_some(at + 1)
+    };
+    after("launch").or_else(|| after("add account")).or_else(|| {
+        // Neither: from its first tab with a name of its own.
+        let plex = buttons.iter().position(|(_, n)| n.trim().to_lowercase().starts_with("plex"))?;
+        Some(buttons[plex.saturating_sub(1)].0)
+    })
+}
+
+/// Whether a button is this tab of the panel ("Clone State Omega"; a narrow launcher says
+/// "Settings" for Account Settings).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_tab(name: &str, tab: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    name.starts_with(&tab.to_lowercase()) || (tab == "Account Settings" && name == "settings")
 }
 
 /// Whether an account row's name is this account's: the row is named after the account, and an
@@ -639,10 +676,14 @@ mod imp {
         buttons[start..end].iter().filter_map(|n| super::account_of_row(&n.name)).collect()
     }
 
+    fn panel_at(nodes: &[Node]) -> Option<usize> {
+        super::panel_start(&nodes.iter().enumerate().filter(|(_, n)| n.kind == UIA_ButtonControlTypeId.0).map(|(i, n)| (i, n.name.clone())).collect::<Vec<_>>())
+    }
+
     /// The right-hand panel: every control after the LAUNCH button, up to the server status line.
     fn panel(nodes: &[Node]) -> Vec<String> {
-        let Some(at) = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch")) else { return Vec::new() };
-        nodes[at + 1..]
+        let Some(at) = panel_at(nodes) else { return Vec::new() };
+        nodes[at..]
             .iter()
             .take_while(|n| !n.name.trim().starts_with("Tranquility"))
             .filter(|n| !n.name.trim().is_empty() || !value(&n.el).is_empty())
@@ -786,7 +827,7 @@ mod imp {
         let has_create = |ua: &IUIAutomation, root: &IUIAutomationElement| scan(ua, root).iter().any(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim() == "CREATE");
         if !has_create(&ua, &root) {
             let nodes = scan(&ua, &root);
-            let launch = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch")).unwrap_or(0);
+            let launch = panel_at(&nodes).unwrap_or(0);
             if let Some(tab) = nodes[launch..].iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("account settings")) {
                 let _ = press(&tab.el);
                 std::thread::sleep(Duration::from_millis(800));
@@ -844,7 +885,15 @@ mod imp {
 
     pub fn survey() -> Result<String, String> {
         let (hwnd, ua, root) = connect()?;
-        let accounts = account_rows(&scan(&ua, &root));
+        // The launcher builds its tree when it's first asked: the first look can be empty.
+        let mut accounts = Vec::new();
+        for _ in 0..8 {
+            accounts = account_rows(&scan(&ua, &root));
+            if !accounts.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
         if accounts.is_empty() {
             return Err("Couldn't see the launcher's account list (open its EVE Online page).".into());
         }
@@ -856,7 +905,7 @@ mod imp {
         for account in &accounts {
             let nodes = scan(&ua, &root);
             let Some(row) = nodes.iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && super::row_of_account(&n.name, account)) else { continue };
-            if row.name.trim().len() <= account.len() {
+            if super::row_closed(&row.name, account) {
                 let _ = press(&row.el);
                 std::thread::sleep(Duration::from_millis(700));
             }
@@ -869,13 +918,13 @@ mod imp {
                     continue;
                 }
                 let nodes = scan(&ua, &root);
-                let launch = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch")).unwrap_or(0);
-                let Some(button) = nodes[launch..].iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().to_lowercase().starts_with(&tab.to_lowercase())) else { continue };
+                let launch = panel_at(&nodes).unwrap_or(0);
+                let Some(button) = nodes[launch..].iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && super::is_tab(&n.name, tab)) else { continue };
                 let title = button.name.trim().to_string();
                 let _ = press(&button.el);
                 std::thread::sleep(Duration::from_millis(700));
                 let now = panel(&scan(&ua, &root));
-                if now == before && tab != "EVE Online" {
+                if now == before && !now.is_empty() && tab != "EVE Online" {
                     log::info!("launcher survey: the {tab} tab didn't change the panel; not reading it on the other accounts");
                     skip.push(tab);
                 }
@@ -905,7 +954,13 @@ mod imp {
             let _ = std::fs::write(path, text);
         }
         log::info!("launcher survey: {} accounts in {} s: {}", out.len(), started.elapsed().as_secs(), report);
-        Ok(format!("Read {} accounts in the launcher ({} s). Saved for Claude to look at.", out.len(), started.elapsed().as_secs()))
+        // Say so when the tabs didn't come along, instead of leaving it looking done.
+        let states = out.iter().filter(|a| a["tabs"]["Clone State"]["panel"].as_array().is_some_and(|p| !p.is_empty())).count();
+        if states < out.len() {
+            log::warn!("launcher survey: Clone State read on {states} of {} accounts", out.len());
+            return Ok(format!("Read {} accounts in the launcher, but Omega and PLEX on only {states} of them. Leave the launcher open on its EVE Online page and try again.", out.len()));
+        }
+        Ok(format!("Done: read all {} accounts in the launcher ({} s).", out.len(), started.elapsed().as_secs()))
     }
 
     pub fn record() -> Result<String, String> {
@@ -2079,8 +2134,8 @@ mod imp {
     /// 30 Nov: press one of the right panel's tabs ("EVE Online", "Account Settings"…).
     fn press_tab(ua: &IUIAutomation, root: &IUIAutomationElement, tab: &str) -> bool {
         let nodes = scan(ua, root);
-        let launch = nodes.iter().position(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().eq_ignore_ascii_case("launch")).unwrap_or(0);
-        let Some(button) = nodes[launch..].iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && n.name.trim().to_lowercase().starts_with(&tab.to_lowercase())) else { return false };
+        let launch = panel_at(&nodes).unwrap_or(0);
+        let Some(button) = nodes[launch..].iter().find(|n| n.kind == UIA_ButtonControlTypeId.0 && super::is_tab(&n.name, tab)) else { return false };
         let pressed = press(&button.el);
         std::thread::sleep(Duration::from_millis(700));
         pressed
@@ -2339,6 +2394,32 @@ mod tests {
         assert!(!row_of_account("Tsawind2", "tsawind"));
         assert!(!row_of_account("tsawind10", "tsawind1"));
         assert!(!row_of_account("Tsawind2", ""));
+    }
+
+    #[test]
+    fn the_panel_is_found_without_a_launch_group() {
+        let buttons = |names: &[&str]| names.iter().enumerate().map(|(i, n)| (i * 2, n.to_string())).collect::<Vec<_>>();
+        // Tsa's: with launch groups there's a LAUNCH button.
+        let with = buttons(&["EVE Online", "VIEW NEWS ARCHIVE", "one", "ADD ACCOUNT", "LAUNCH", "EVE Online Ready", "PLEX 25", "Clone State Omega", "Account Settings", "PLAY NOW"]);
+        assert_eq!(super::panel_start(&with), Some(9));
+        // Dagwar's: none yet, so no LAUNCH; the sidebar's own "EVE Online" isn't the tab.
+        let without = buttons(&["EVE Online", "VIEW NEWS ARCHIVE", "one", "ADD ACCOUNT", "EVE Online Ready", "PLEX 0", "Clone State Alpha", "Settings", "PLAY NOW"]);
+        assert_eq!(super::panel_start(&without), Some(7));
+        // The panel before the accounts in the tree: from the tab before PLEX.
+        let turned = buttons(&["EVE Online", "EVE Online Ready", "PLEX 0", "Clone State Alpha", "one", "ADD ACCOUNT"]);
+        assert_eq!(super::panel_start(&turned), Some(2));
+        assert_eq!(super::panel_start(&buttons(&["EVE Online", "ADD ACCOUNT"])), None);
+        assert!(super::is_tab("Settings", "Account Settings") && super::is_tab("Account Settings", "Account Settings"));
+        assert!(!super::is_tab("Settings", "PLEX") && super::is_tab("Clone State Omega", "Clone State"));
+    }
+
+    #[test]
+    fn an_account_without_characters_is_opened() {
+        assert!(super::row_closed("observer6", "observer6"));
+        assert!(super::row_closed("Create a Capsuleer observer6", "observer6"));
+        assert!(!super::row_closed("Observer89 Create a Capsuleer observer5", "observer5"));
+        assert_eq!(super::account_of_row("Create a Capsuleer"), None);
+        assert_eq!(super::account_of_row("Create a Capsuleer observer6").as_deref(), Some("observer6"));
     }
 
     #[test]
