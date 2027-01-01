@@ -322,15 +322,20 @@ fn walk_size(dir: &Path) -> u64 {
     total
 }
 
-/// Open a session's folder, or star / unstar it (kept past 14 days).
-#[tauri::command]
-pub fn sessions_act(app: AppHandle, path: String, what: String) -> Result<(), String> {
-    let r = root(&app)?;
-    let dir = PathBuf::from(&path);
-    // Only folders inside Sessions.
-    if !dir.starts_with(&r) || !dir.is_dir() {
+/// A session's folder as a page names it: only folders inside Sessions.
+pub fn folder(app: &AppHandle, path: &str) -> Result<PathBuf, String> {
+    let dir = PathBuf::from(path);
+    let up = dir.components().any(|c| matches!(c, std::path::Component::ParentDir));
+    if up || !dir.starts_with(root(app)?) || !dir.is_dir() {
         return Err("not a session folder".into());
     }
+    Ok(dir)
+}
+
+/// Open a session's folder, or star / unstar it (kept past 4 days).
+#[tauri::command]
+pub fn sessions_act(app: AppHandle, path: String, what: String) -> Result<(), String> {
+    let dir = folder(&app, &path)?;
     match what.as_str() {
         "keep" => std::fs::write(dir.join("keep"), b"kept from the Recordings page").map_err(|e| e.to_string()),
         "unkeep" => std::fs::remove_file(dir.join("keep")).map_err(|e| e.to_string()),

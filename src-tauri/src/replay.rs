@@ -402,9 +402,48 @@ pub fn replay_parts(files: &[(PathBuf, u64, SystemTime)], now: SystemTime, minut
     list.into_iter().map(|(p, _, _)| p.clone()).collect()
 }
 
+/// The parts joined into one file with the last `minutes` of them. Its length in seconds.
+fn as_one(parts: &[PathBuf], out: &Path, minutes: u32) -> Result<f64, String> {
+    use crate::mp4cut::{join, Cut, Piece};
+    let pieces: Vec<Piece> = parts.iter().map(|p| Piece::read(p)).collect::<Result<_, _>>()?;
+    let mut too_long = (pieces.iter().map(|p| p.seconds).sum::<f64>() - minutes as f64 * 60.0).max(0.0);
+    let mut cuts = Vec::with_capacity(pieces.len());
+    for piece in &pieces {
+        let from = too_long.min(piece.seconds);
+        too_long -= from;
+        if from < piece.seconds {
+            cuts.push(Cut { piece, from, to: piece.seconds });
+        }
+    }
+    join(&cuts, out, pieces.first().map_or(0, |p| p.started)).map(|(_, seconds)| seconds)
+}
+
+/// "5 min", "2 min 30 s", "40 s"
+fn minutes_text(seconds: f64) -> String {
+    let s = seconds.round() as u64;
+    match (s / 60, s % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
+    }
+}
+
+/// Heard over EVE: Windows' own short sounds, for a save asked for with the key (nothing on the
+/// screen says it worked).
+fn say_saved(ok: bool) {
+    #[cfg(windows)]
+    // SAFETY: a plain call that plays a system sound and returns at once.
+    unsafe {
+        use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONASTERISK, MB_ICONHAND};
+        MessageBeep(if ok { MB_ICONASTERISK } else { MB_ICONHAND });
+    }
+    let _ = ok;
+}
+
 /// Save the last N minutes of one client's instant replay: the part being written is finished
-/// first, then the parts are copied (the buffer keeps running) into Videos\Saved\<name> <time>\
-/// with a playlist that plays them in order.
+/// first, then the parts are joined into `Videos\Saved\<name> <time>.mp4` (the buffer keeps
+/// running), or copied into a folder with a playlist when they don't fit together.
 pub fn save(app: &AppHandle, name: &str) -> Result<String, String> {
     let p = prefs(app);
     if !camrec::is_running(name, Purpose::Replay) {
@@ -422,7 +461,19 @@ pub fn save(app: &AppHandle, name: &str) -> Result<String, String> {
         return Err(format!("Nothing in {name}'s replay yet (it starts filling when the client is open)."));
     }
     let root = saved_root(app)?;
-    let out = camrec::unused_path(&root, &format!("{} {}", camrec::safe_name(name), stamp()));
+    let named = format!("{} {}", camrec::safe_name(name), stamp());
+    // 31 Dec: one video. In parts only when they can't be one (the window changed size in between,
+    // or an older kind of file).
+    let whole = camrec::unused_path(&root, &format!("{named}.mp4"));
+    match as_one(&parts, &whole, p.replay_minutes) {
+        Ok(seconds) => {
+            let mb = std::fs::metadata(&whole).map_or(0, |m| m.len() >> 20);
+            log::info!("replay: saved {name}: {seconds:.0} s, {mb} MB in {}", whole.display());
+            return Ok(format!("Saved the last {} of {name} ({mb} MB) to {}", minutes_text(seconds), whole.display()));
+        }
+        Err(why) => log::info!("replay: {name}: saved in parts: {why}"),
+    }
+    let out = camrec::unused_path(&root, &named);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let mut list = String::from("#EXTM3U\n");
     let mut bytes = 0u64;
@@ -448,19 +499,23 @@ pub fn save_from_hotkey(app: &AppHandle) {
     };
     if who.is_empty() {
         log::info!("replay hotkey: no client has an instant replay running");
+        say_saved(false);
         return;
     }
     let app = app.clone();
     // Copying takes a moment: never on the hotkey's own thread.
     std::thread::spawn(move || {
+        let mut all = true;
         for name in who {
             match save(&app, &name) {
-                Ok(text) => {
-                    log::info!("replay hotkey: {text}");
+                Ok(text) => log::info!("replay hotkey: {text}"),
+                Err(e) => {
+                    all = false;
+                    log::warn!("replay hotkey: {e}");
                 }
-                Err(e) => log::warn!("replay hotkey: {e}"),
             }
         }
+        say_saved(all);
     });
 }
 
@@ -607,6 +662,11 @@ pub fn replay_open(app: AppHandle, what: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_long_a_replay_is() {
+        assert_eq!(["5 min", "2 min 30 s", "40 s"], [300.2, 150.0, 39.6].map(minutes_text).each_ref().map(String::as_str));
+    }
 
     fn at(secs_ago: u64) -> SystemTime {
         SystemTime::now() - Duration::from_secs(secs_ago)

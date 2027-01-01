@@ -4,7 +4,7 @@
 //! It reads the picture Windows already composes; nothing touches the game.
 
 use windows::core::Interface;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
@@ -58,6 +58,10 @@ pub struct Capture {
     /// again every so often (the window can move between screens or change size).
     area: Option<(u32, u32, u32, u32)>,
     area_age: u32,
+    /// The newest picture `freshen` found, for the next `look`.
+    waiting: Option<Direct3D11CaptureFrame>,
+    /// Windows draws its yellow border around the window while it's captured (Windows 10).
+    pub border: bool,
 }
 
 impl Capture {
@@ -80,9 +84,9 @@ impl Capture {
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).map_err(why)?;
             let session = pool.CreateCaptureSession(&item).map_err(why)?;
             let _ = session.SetIsCursorCaptureEnabled(false);
-            let _ = session.SetIsBorderRequired(false);
+            let border = session.SetIsBorderRequired(false).is_err();
             session.StartCapture().map_err(why)?;
-            Ok(Capture { hwnd, device, context, d3d, pool, session, _item: item, size: (size.Width, size.Height), staging: None, looks: Vec::new(), shrink: None, area: None, area_age: 0 })
+            Ok(Capture { hwnd, device, context, d3d, pool, session, _item: item, size: (size.Width, size.Height), staging: None, looks: Vec::new(), shrink: None, area: None, area_age: 0, waiting: None, border })
         }
     }
 
@@ -180,18 +184,34 @@ pub struct Look {
 }
 
 impl Capture {
+    /// Lets go of all waiting pictures but the newest.
+    fn newest(&mut self) {
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            if let Some(old) = self.waiting.replace(frame) {
+                let _ = old.Close();
+            }
+        }
+    }
+
+    /// 31 Dec: for whoever looks only once or twice a second: Windows stops at two waiting
+    /// pictures, so the newest of those is as old as the last look. This makes room and waits a
+    /// moment for what's on the window now.
+    pub fn freshen(&mut self, wait: std::time::Duration) {
+        let until = std::time::Instant::now() + wait;
+        self.newest();
+        while std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.newest();
+        }
+    }
+
     /// The newest picture, but only `boxes` of it (0–1 of the window's inside) read back from the
     /// card, and with `small` the whole inside halved there until it's at most that wide. None
     /// when the window drew nothing new.
     pub fn look(&mut self, boxes: &[crate::nativewatch::Rect], small: Option<u32>) -> Result<Option<Look>, String> {
         // The newest one: two can be waiting.
-        let mut newest = None;
-        while let Ok(frame) = self.pool.TryGetNextFrame() {
-            if let Some(old) = newest.replace(frame) {
-                let _ = windows::Graphics::Capture::Direct3D11CaptureFrame::Close(&old);
-            }
-        }
-        let Some(frame) = newest else { return Ok(None) };
+        self.newest();
+        let Some(frame) = self.waiting.take() else { return Ok(None) };
         let content = frame.ContentSize().map_err(why)?;
         if (content.Width, content.Height) != self.size {
             let _ = frame.Close();
@@ -310,6 +330,9 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        if let Some(frame) = self.waiting.take() {
+            let _ = frame.Close();
+        }
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
@@ -461,6 +484,74 @@ mod tests {
         eprintln!("COMES AND GOES: {pictures} pictures over 60 watches");
     }
 
+    static SHADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// The whole window in the grey of SHADE.
+    unsafe extern "system" fn paint_shade(hwnd: f::HWND, msg: u32, w: f::WPARAM, l: f::LPARAM) -> f::LRESULT {
+        // SAFETY: as `paint`.
+        unsafe {
+            if msg == wm::WM_PAINT {
+                let mut ps: gdi::PAINTSTRUCT = std::mem::zeroed();
+                let dc = gdi::BeginPaint(hwnd, &mut ps);
+                let brush = gdi::CreateSolidBrush(SHADE.load(std::sync::atomic::Ordering::SeqCst) * 0x010101);
+                gdi::FillRect(dc, &f::RECT { left: 0, top: 0, right: W, bottom: H }, brush);
+                gdi::DeleteObject(brush as _);
+                gdi::EndPaint(hwnd, &ps);
+                return 0;
+            }
+            wm::DefWindowProcW(hwnd, msg, w, l)
+        }
+    }
+
+    /// Recording twice a second: each picture is what's on the window then, not half a second ago;
+    /// and a recording's pictures come from the card, at the window's own size.
+    #[test]
+    #[ignore = "needs a Windows desktop: check.yml runs it by itself"]
+    fn records_what_is_there_now() {
+        use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+        static WINDOW: AtomicIsize = AtomicIsize::new(0);
+        static DONE: AtomicBool = AtomicBool::new(false);
+        // The window draws all the time on a thread of its own, as EVE does.
+        let window = std::thread::spawn(|| unsafe {
+            let class: Vec<u16> = "devils-now-test\0".encode_utf16().collect();
+            let mut wc: wm::WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(paint_shade);
+            wc.lpszClassName = class.as_ptr();
+            wm::RegisterClassW(&wc);
+            // SAFETY: a plain window of this thread's own, closed at the end.
+            let hwnd = wm::CreateWindowExW(wm::WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), wm::WS_POPUP | wm::WS_VISIBLE, 0, 0, W, H, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            WINDOW.store(hwnd as isize, Ordering::SeqCst);
+            while !DONE.load(Ordering::SeqCst) {
+                gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+                let mut msg: wm::MSG = std::mem::zeroed();
+                while wm::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, wm::PM_REMOVE) != 0 {
+                    wm::DispatchMessageW(&msg);
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            wm::DestroyWindow(hwnd);
+        });
+        while WINDOW.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut source = crate::camrec::Source::new("nobody", WINDOW.load(Ordering::SeqCst), 1920, 2);
+        let (mut seen, mut late) = (0, 0);
+        for n in 1..=10u32 {
+            SHADE.store(n * 20, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(400));
+            if let crate::camrec::Got::New(pic) = source.look() {
+                assert_eq!((pic.width, pic.height), (W as u32, H as u32));
+                seen += 1;
+                late += u32::from(pic.bgra[0].abs_diff((n * 20) as u8) > 3);
+            }
+        }
+        DONE.store(true, Ordering::SeqCst);
+        window.join().unwrap();
+        eprintln!("NOW TEST: {seen} pictures, {late} late, from the card: {}", source.on_card());
+        assert!(seen >= 8, "only {seen} pictures");
+        assert_eq!(late, 0);
+    }
+
     /// Several clients watched at once: each thread captures and writes its own clips, starting and
     /// stopping them, while a window comes and goes.
     #[test]
@@ -536,6 +627,16 @@ mod tests {
             mp4.picture(&vec![n * 10; 959 * 512 * 4], 959).expect("a picture");
         }
         mp4.finish().expect("finished");
+        // And the highlights can cut it (mp4cut.rs): 2 of its 5 seconds or more, from a whole picture.
+        let piece = crate::mp4cut::Piece::read(&file).expect("its index");
+        assert!((piece.seconds - 5.0).abs() < 0.3, "{}", piece.seconds);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert!(piece.started.abs_diff(now) < 120, "started {} now {now}", piece.started);
+        let part = file.with_extension("part.mp4");
+        let (_, seconds) = crate::mp4cut::join(&[crate::mp4cut::Cut { piece: &piece, from: 2.0, to: 4.0 }], &part, now).expect("a cut");
+        eprintln!("CUT TEST: {seconds} s");
+        assert!((2.0..=4.1).contains(&seconds));
+        let _ = std::fs::remove_file(&part);
         let bytes = std::fs::read(&file).expect("the file");
         let _ = std::fs::remove_file(&file);
         eprintln!("CLIP TEST: {} bytes", bytes.len());
