@@ -101,6 +101,15 @@
       and every jump is logged, in Sessions\&lt;character&gt;\&lt;time system&gt;. Kept 4 days; ☆ keeps one for good.</p>
     <table id="sessions"></table>
   </div>
+  <div class="card" id="moments" hidden>
+    <div class="row"><b id="mTitle"></b><span style="flex:1"></span><button class="btn small" id="mClose">✕ Close</button></div>
+    <div class="row" id="mGroups" style="margin:8px 0"></div>
+    <div class="row">
+      <button class="btn" id="mMake" title="18 seconds around each ticked moment, one after the other, with subtitles that say what and when. It stays in Videos\Highlights.">🎬 One video of these</button>
+      <span class="note" id="mSay" style="margin:0"></span>
+    </div>
+    <div style="max-height:340px; overflow:auto; margin-top:8px"><table id="mList"></table></div>
+  </div>
   <div class="status" id="say"></div>
 </main>
 <script>
@@ -207,13 +216,73 @@
       open.addEventListener("click", () => invoke("sessions_act", { path: x.path, what: "open" }).catch(e => say(String(e), "bad")));
       const keep = document.createElement("button"); keep.className = "btn small"; keep.textContent = x.kept ? "★ kept" : "☆ keep";
       keep.addEventListener("click", async () => { await invoke("sessions_act", { path: x.path, what: x.kept ? "unkeep" : "keep" }).catch(e => say(String(e), "bad")); sessions(); });
-      b.append(open, " ", keep);
+      const look = document.createElement("button"); look.className = "btn small"; look.textContent = "🎬 Moments";
+      look.title = "What happened, with a video of each moment or of all of them";
+      look.addEventListener("click", () => moments(x));
+      b.append(look, " ", open, " ", keep);
       tr.append(a, n, b);
       t.append(tr);
     }
   }
   sessions();
   setInterval(sessions, 15000);
+  // 31 Dec: what happened in a session, cut out of its recordings (highlights.rs).
+  const GROUPS = [["hole", "⚡ Jumps we didn't make, and the hole itself", true], ["seen", "👀 Overview and Local", true], ["sigs", "📡 Signatures", true], ["ours", "Our own jumps", false], ["copies", "D-scans and other copies", false]];
+  let mOpen = null;
+  async function moments(x) {
+    mOpen = { path: x.path, list: [], on: new Set(GROUPS.filter(g => g[2]).map(g => g[0])) };
+    const mine = mOpen;
+    $("moments").hidden = false;
+    $("mTitle").textContent = x.character + " · " + x.folder;
+    $("mSay").textContent = "Reading…";
+    $("mGroups").innerHTML = ""; $("mList").innerHTML = "";
+    $("moments").scrollIntoView({ block: "nearest" });
+    try { mine.list = await invoke("session_moments", { path: x.path }); } catch (e) { if (mOpen === mine) $("mSay").textContent = String(e); return; }
+    if (mOpen !== mine) return;
+    $("mSay").textContent = "";
+    for (const [id, label] of GROUPS) {
+      const n = mine.list.filter(m => m.group === id).length;
+      if (!n) { mine.on.delete(id); continue; }
+      const l = document.createElement("label"); l.className = "note"; l.style.margin = "0";
+      const c = document.createElement("input"); c.type = "checkbox"; c.checked = mine.on.has(id);
+      c.addEventListener("change", () => { c.checked ? mine.on.add(id) : mine.on.delete(id); drawMoments(); });
+      l.append(c, ` ${label} (${n})`);
+      $("mGroups").append(l);
+    }
+    drawMoments();
+  }
+  function drawMoments() {
+    const t = $("mList"); t.innerHTML = "";
+    const shown = mOpen.list.filter(m => mOpen.on.has(m.group));
+    const ready = shown.filter(m => m.recorded).length;
+    $("mMake").disabled = !ready;
+    $("mMake").textContent = ready ? `🎬 One video of these ${ready}` : "🎬 One video of these";
+    if (!shown.length) { t.innerHTML = '<tr><td class="note">Nothing ticked happened here.</td></tr>'; return; }
+    for (const m of shown) {
+      const tr = document.createElement("tr");
+      const at = document.createElement("td"); at.className = "n"; at.style.textAlign = "left"; at.textContent = new Date(m.t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+      const what = document.createElement("td"); what.textContent = m.text;
+      const play = document.createElement("td"); play.className = "n";
+      if (m.recorded) {
+        const b = document.createElement("button"); b.className = "btn small"; b.textContent = "▶ Watch";
+        b.addEventListener("click", () => makeVideo({ t: [m.t], groups: [] }));
+        play.append(b);
+      } else play.textContent = "no video (yet)";
+      tr.append(at, what, play);
+      t.append(tr);
+    }
+  }
+  async function makeVideo(ask) {
+    const mine = mOpen;
+    $("mSay").textContent = "Cutting…";
+    try {
+      const r = await invoke("session_highlights", { path: mine.path, ...ask });
+      const long = r.seconds >= 60 ? `${Math.floor(r.seconds / 60)} min ${r.seconds % 60} s` : `${r.seconds} s`;
+      if (mOpen === mine) $("mSay").textContent = `${long}, in Videos\\Highlights${r.files > 1 ? ` (${r.files} files: the window changed size in between)` : ""}.${r.left_out ? ` The last ${r.left_out} moments were too many.` : ""}`;
+    } catch (e) { if (mOpen === mine) $("mSay").textContent = String(e); }
+  }
+  $("mMake").addEventListener("click", () => makeVideo({ t: [], groups: [...mOpen.on] }));
+  $("mClose").addEventListener("click", () => { $("moments").hidden = true; mOpen = null; });
   $("home").addEventListener("click", () => { location.href = PP ? "peepshow.html" : "index.html"; });
   load();
 </script>

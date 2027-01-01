@@ -30,6 +30,7 @@ mod nativepreview;
 mod tidy;
 // 7 Dec: recordings as H.265 / H.264 MP4 from the graphics card (Media Foundation).
 mod mfrec;
+mod mp4cut;
 mod nativewatch;
 // 7 Dec: Your accounts kept on this PC (Peepshow's folder), the master both programs change.
 mod youraccounts;
@@ -43,6 +44,7 @@ mod clientwindows;
 mod clipboard;
 mod cycle;
 mod groupsetup;
+mod highlights;
 mod incognito;
 // `deduce` is kept for the profile-folder cleanup (which account each folder belongs to).
 #[allow(dead_code)]
@@ -778,6 +780,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             replay::replay_open,
             sessions::sessions_list,
             sessions::sessions_act,
+            highlights::session_moments,
+            highlights::session_highlights,
             previews::preview_clients,
             previews::preview_frame,
             previews::preview_gpu,
