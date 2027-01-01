@@ -441,8 +441,133 @@ fn start_purpose(app: &AppHandle, name: &str, fps: u32, kind: &str, purpose: Pur
     Ok(())
 }
 
+/// What a look at a client gave.
+pub enum Got {
+    New(crate::capture::Picture),
+    /// It drew nothing new: the last picture still holds.
+    Same,
+    /// Minimized, closed, or another window by now.
+    Nothing,
+}
+
+/// 31 Dec (local-gpu-plan: "recording on the GPU"): where a recording's pictures come from:
+/// Windows' own capture on the graphics card, as the watching uses. Asking the window to print
+/// itself, as before, made the client and the processor do that work for every picture. It's still
+/// the way where Windows can't capture, or would draw its yellow border around the client.
+pub struct Source {
+    name: String,
+    handle: isize,
+    width: u32,
+    #[cfg(windows)]
+    capture: Option<crate::planetscan::wgc::Capture>,
+    old_way: bool,
+    failures: u32,
+    last_new: Instant,
+    /// How long a look waits for a picture of right now (`Capture::freshen`); only when looking
+    /// so seldom that the waiting ones are old.
+    fresh: Duration,
+}
+
+/// EVE draws all the time: a client that's quiet this long is minimized, closed or restarted.
+const QUIET: Duration = Duration::from_secs(3);
+
+impl Source {
+    /// `width`: pictures about this wide at most (0: the client's own size); `fps`: how often it
+    /// will be looked at.
+    pub fn new(name: &str, handle: isize, width: u32, fps: u32) -> Source {
+        Source {
+            name: name.to_string(),
+            handle,
+            width: if width == 0 { 8192 } else { width },
+            #[cfg(windows)]
+            capture: None,
+            old_way: cfg!(not(windows)),
+            failures: 0,
+            last_new: Instant::now(),
+            fresh: Duration::from_millis(if fps <= 5 { 60 } else { 0 }),
+        }
+    }
+
+    pub fn on_card(&self) -> bool {
+        !self.old_way
+    }
+
+    /// The client has another window now (restarted).
+    fn moved_to(&mut self, handle: isize) {
+        if handle != self.handle {
+            self.handle = handle;
+            #[cfg(windows)]
+            {
+                self.capture = None;
+            }
+            self.last_new = Instant::now();
+        }
+    }
+
+    pub fn look(&mut self) -> Got {
+        #[cfg(windows)]
+        if !self.old_way {
+            return self.from_card();
+        }
+        match crate::capture::window_picture(self.handle, self.width) {
+            Ok(pic) => Got::New(pic),
+            Err(_) => Got::Nothing,
+        }
+    }
+
+    #[cfg(windows)]
+    fn from_card(&mut self) -> Got {
+        use crate::planetscan::wgc::Capture;
+        if self.capture.is_none() {
+            match Capture::start(self.handle) {
+                Ok(c) if c.border => return self.the_old_way("Windows would draw a border around it"),
+                Ok(c) => {
+                    self.capture = Some(c);
+                    self.last_new = Instant::now();
+                }
+                Err(e) => return self.failed(&e),
+            }
+        }
+        let Some(capture) = self.capture.as_mut() else { return Got::Nothing };
+        capture.freshen(self.fresh);
+        // The card only halves: a client a bit wider than asked stays as it is.
+        match capture.look(&[], Some(self.width.saturating_mul(3) / 2)) {
+            Ok(Some(look)) => {
+                self.failures = 0;
+                self.last_new = Instant::now();
+                match look.small {
+                    Some((w, h, bgra)) => Got::New(crate::capture::Picture { width: w as u32, height: h as u32, bgra }),
+                    None => Got::Same,
+                }
+            }
+            Ok(None) if self.last_new.elapsed() > QUIET => Got::Nothing,
+            Ok(None) => Got::Same,
+            Err(e) => self.failed(&e),
+        }
+    }
+
+    /// Five times in a row without a picture, with its window there: the old way from here on.
+    #[cfg(windows)]
+    fn failed(&mut self, why: &str) -> Got {
+        self.capture = None;
+        if handle_of(&self.name) != Some(self.handle) {
+            return Got::Nothing;
+        }
+        self.failures += 1;
+        if self.failures >= 5 { self.the_old_way(why) } else { Got::Nothing }
+    }
+
+    #[cfg(windows)]
+    fn the_old_way(&mut self, why: &str) -> Got {
+        log::info!("camera: {} isn't recorded from the graphics card: {why}", self.name);
+        self.capture = None;
+        self.old_way = true;
+        self.look()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality): (u32, u8), codec: &str, part: Duration, (stop, cut): (&AtomicBool, &AtomicBool), state: &Mutex<(PathBuf, u64, u32, bool)>, sound: &Mutex<Vec<u8>>, hearing: &AtomicBool) {
+fn record(name: &str, handle: isize, dir: &Path, fps: u32, (width, quality): (u32, u8), codec: &str, part: Duration, (stop, cut): (&AtomicBool, &AtomicBool), state: &Mutex<(PathBuf, u64, u32, bool)>, sound: &Mutex<Vec<u8>>, hearing: &AtomicBool) {
     let every = Duration::from_secs_f64(1.0 / fps as f64);
     // Give the sound a moment to start, so the first file knows whether it has sound.
     std::thread::sleep(Duration::from_millis(400));
@@ -452,15 +577,25 @@ fn record(name: &str, mut handle: isize, dir: &Path, fps: u32, (width, quality):
     let mut last_jpeg: Option<Vec<u8>> = None;
     let mut gone_since: Option<Instant> = None;
     let mut total_before = 0u64;
+    let mut source = Source::new(name, handle, width, fps);
     while !stop.load(Ordering::SeqCst) {
         let tick = Instant::now();
-        let got = crate::capture::window_picture(handle, if width == 0 { 8192 } else { width }).ok().filter(|p| p.width >= 64 && p.height >= 64);
+        let got = match source.look() {
+            Got::New(pic) if pic.width >= 64 && pic.height >= 64 => Some(pic),
+            Got::New(_) | Got::Nothing => None,
+            Got::Same => {
+                gone_since = None;
+                None
+            }
+        };
+        let quiet = got.is_none() && source.last_new.elapsed() > QUIET || got.is_none() && !source.on_card();
         match &got {
             Some(_) => gone_since = None,
+            None if !quiet => {}
             None => {
                 // Closed or changed window (logged in: same window; restarted: a new one).
                 if let Some(h) = handle_of(name) {
-                    handle = h;
+                    source.moved_to(h);
                 }
                 let since = *gone_since.get_or_insert_with(Instant::now);
                 if since.elapsed() > Duration::from_secs(20) && handle_of(name).is_none() {
