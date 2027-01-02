@@ -176,10 +176,17 @@ fn report_chat_logs(app: &AppHandle, w: &Watcher, seen: &mut HashMap<String, Ins
             rows.push((name, has_log));
         }
     }
-    if rows.is_empty() {
+    rows.sort();
+    // 1 Jan: said again every two minutes (the map shows pilots by it, also ones without an EVE
+    // login), and who closed since: with two PCs, the other one's pilots aren't ours to take off.
+    let names: Vec<String> = rows.iter().map(|(n, _)| n.clone()).collect();
+    static SAID: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    let mut said = SAID.lock().unwrap();
+    let (when, before) = said.clone().unwrap_or((Instant::now(), Vec::new()));
+    let closed: Vec<String> = before.iter().filter(|n| !names.contains(n)).cloned().collect();
+    if rows.is_empty() && closed.is_empty() {
         return;
     }
-    rows.sort();
     let json = serde_json::to_string(
         &rows
             .iter()
@@ -189,23 +196,30 @@ fn report_chat_logs(app: &AppHandle, w: &Watcher, seen: &mut HashMap<String, Ins
     .unwrap_or_else(|_| "[]".into());
     {
         let mut last = CHAT_LOG_REPORT.lock().unwrap();
-        if last.as_deref() == Some(json.as_str()) {
+        let news = last.as_deref() != Some(json.as_str());
+        if !news && when.elapsed() < SAY_AGAIN {
             return;
+        }
+        if news {
+            for (name, _) in rows.iter().filter(|(_, logging)| !logging) {
+                log::info!("{name} has EVE's Log Chat to File off (no Local chat log)");
+            }
         }
         *last = Some(json.clone());
     }
-    for (name, logging) in &rows {
-        if !logging {
-            log::info!("{name} has EVE's Log Chat to File off (no Local chat log)");
-        }
-    }
-    send_chat_logs(app, &json);
+    *said = Some((Instant::now(), names));
+    drop(said);
+    send_chat_logs(app, &json, &closed);
 }
 
-fn send_chat_logs(app: &AppHandle, json: &str) {
+/// How often the mapper hears again whose clients are open (it forgets after 5 minutes).
+const SAY_AGAIN: Duration = Duration::from_secs(120);
+
+fn send_chat_logs(app: &AppHandle, json: &str, closed: &[String]) {
+    let closed = serde_json::to_string(closed).unwrap_or_else(|_| "[]".into());
     send_to_mapper(
         app,
-        &format!("window.dispatchEvent(new CustomEvent('devils-rage-app:chat-logs', {{ detail: {{ characters: {json} }} }}));"),
+        &format!("window.dispatchEvent(new CustomEvent('devils-rage-app:chat-logs', {{ detail: {{ characters: {json}, closed: {closed} }} }}));"),
     );
 }
 
@@ -222,7 +236,7 @@ pub fn resend_all(app: &AppHandle) {
     }
     let report = CHAT_LOG_REPORT.lock().unwrap().clone();
     if let Some(json) = report {
-        send_chat_logs(app, &json);
+        send_chat_logs(app, &json, &[]);
     }
 }
 
