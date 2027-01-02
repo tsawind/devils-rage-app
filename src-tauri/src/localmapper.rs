@@ -852,6 +852,48 @@ mod tests {
         assert!(p.version.is_empty() || (p.url.starts_with("https://github.com/tsawind/Devils-Rage/releases/download/") && p.sha256.len() == 64 && p.size > 1_000_000), "{p:?}");
     }
 
+    /// The real one: downloaded, checked, unpacked, started, used and stopped (the Check workflow, Windows).
+    #[test]
+    #[ignore]
+    fn runs_the_real_package() {
+        let p = package();
+        assert!(!p.version.is_empty(), "no package yet");
+        let (front, port) = Front::listen().unwrap();
+        WEB_PORT.store(port, Ordering::Relaxed);
+        let at = Instant::now();
+        let run = begin(&p, port).unwrap();
+        println!("fetched and prepared in {:?}", at.elapsed());
+        let at = Instant::now();
+        let mut it = Running { run, children: Vec::new(), full: false, stopped: Vec::new() };
+        it.adjust(false, &front).unwrap();
+        assert!(answers(), "it doesn't answer");
+        println!("standing by after {:?}", at.elapsed());
+        it.adjust(true, &front).unwrap();
+        assert_eq!(it.children.len(), WORKERS + 2);
+        assert!(tell("/local/pilots", &serde_json::json!({ "pilots": [{ "id": 2112000001, "name": "Some Pilot" }] })));
+        for system in ["J145735", "Jita"] {
+            assert!(tell("/local/report", &serde_json::json!({ "locations": [{ "id": 2112000001, "system": system }], "open": ["Some Pilot"] })), "{system}");
+        }
+        let at = Instant::now();
+        let (status, page) = ask("GET", &format!("/local/enter?key={}", KEY.lock().unwrap().clone()), None, Duration::from_secs(30)).unwrap();
+        let page = String::from_utf8_lossy(&page).to_string();
+        println!("its map after {:?} ({} bytes)", at.elapsed(), page.len());
+        assert!(status == 200 && page.contains("ShowMap") && page.contains("Some Pilot"), "{status} {}", &page[..page.len().min(300)]);
+        // The live updates and the worker come up and stay up.
+        std::thread::sleep(Duration::from_secs(8));
+        assert!(TcpStream::connect((HOST, it.run.ws)).is_ok(), "no live updates");
+        it.mend(&front).unwrap();
+        assert!(it.stopped.is_empty(), "something ended by itself");
+        it.adjust(false, &front).unwrap();
+        assert_eq!(it.children.len(), 1);
+        let log = it.run.data.join("storage/logs/laravel.log");
+        drop(it);
+        assert!(TcpStream::connect((HOST, port)).is_ok());
+        assert!(ask("GET", "/local/state", None, Duration::from_secs(5)).is_ok_and(|(s, _)| s == 502 || s == 503));
+        let log = std::fs::read_to_string(log).unwrap_or_default();
+        assert!(!log.contains(".ERROR:"), "{}", &log[..log.len().min(2000)]);
+    }
+
     #[test]
     fn requests_go_to_the_worker_with_the_least_to_do() {
         let answer = |word: &'static str, hold: u64| {
