@@ -730,8 +730,9 @@ fn picture_came(peer: &str, piece: Vec<u8>) {
 }
 
 // ------------------------------------------------------------------ Peepshow's pages
+// (async): off the window's own thread, which a slow network must never hold up.
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_state() -> Value {
     let k = kept();
     live(|l| {
@@ -754,7 +755,7 @@ pub fn link_state() -> Value {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_set(app: AppHandle, key: String, on: bool) -> Result<(), String> {
     keep(|k| match key.as_str() {
         "on" => k.on = on,
@@ -801,24 +802,24 @@ pub async fn link_pair(id: Option<String>, addr: Option<String>) -> Result<(), S
 }
 
 /// "The same digits show on both", or not.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_same(same: bool) {
     live(|l| if let Some(p) = l.pairing.as_mut().filter(|p| p.done.is_none()) { p.me = Some(same) });
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_pairing_close() {
     live(|l| l.pairing = None);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_forget(id: String) -> Result<(), String> {
     live(|l| if let Some(c) = l.conns.get(&id) { c.alive.store(false, Ordering::SeqCst) });
     keep(|k| k.peers.retain(|p| p.id != id))
 }
 
 /// Something for the other PC to do: launch, close, close-all, front.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_ask(peer: String, what: String, client: Option<String>, group: Option<String>) -> Result<(), String> {
     if !["launch", "close", "close-all", "front"].contains(&what.as_str()) {
         return Err("it can't do that".into());
@@ -873,7 +874,7 @@ fn close_view(view: u32) {
 }
 
 /// The view window is there (or its size changed): pictures this wide, this often.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_view_start(view: u32, width: u32, fps: u32) -> Result<Value, String> {
     let (peer, client) = live(|l| {
         l.views.get_mut(&view).map(|v| {
@@ -915,7 +916,7 @@ pub async fn link_view_next(view: u32) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(out))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_view_info(view: u32) -> Option<Value> {
     live(|l| {
         let v = l.views.get(&view)?;
@@ -926,7 +927,7 @@ pub fn link_view_info(view: u32) -> Option<Value> {
 }
 
 /// Hands on, hands off, and what they do (in order, as they happened).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_hands(view: u32, on: Option<bool>, hands: Option<Vec<Hand>>) -> Result<(), String> {
     let (peer, client) = live(|l| l.views.get(&view).map(|v| (v.peer.clone(), v.client.clone()))).ok_or("closed")?;
     match on {
