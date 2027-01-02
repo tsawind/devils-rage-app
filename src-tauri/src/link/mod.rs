@@ -28,6 +28,15 @@ use wire::{Secret, Wish, Writer};
 /// Where PCs call out to each other, and where they connect.
 const CALL: u16 = 47620;
 const TALK: u16 = 47621;
+
+fn talk_port() -> u16 {
+    // Two of them on one PC (the test below).
+    #[cfg(test)]
+    if let Some(port) = std::env::var("DR_LINK_PORT").ok().and_then(|p| p.parse().ok()) {
+        return port;
+    }
+    TALK
+}
 /// Silence this long ends a connection (each side says something every 2 s).
 const QUIET: Duration = Duration::from_secs(12);
 const MAX_VIEWS: usize = 4;
@@ -199,7 +208,7 @@ fn call() {
     loop {
         let k = kept();
         if k.on {
-            let hello = json!({ "link": 1, "id": k.id, "name": my_name(), "port": TALK }).to_string();
+            let hello = json!({ "link": 1, "id": k.id, "name": my_name(), "port": talk_port() }).to_string();
             let _ = socket.send_to(hello.as_bytes(), (Ipv4Addr::BROADCAST, CALL));
         }
         std::thread::sleep(Duration::from_secs(4));
@@ -249,7 +258,7 @@ fn ready(stream: &TcpStream) {
 
 fn listen() {
     let listener = loop {
-        match TcpListener::bind((Ipv4Addr::UNSPECIFIED, TALK)) {
+        match TcpListener::bind((Ipv4Addr::UNSPECIFIED, talk_port())) {
             Ok(l) => break l,
             Err(e) => {
                 live(|l| l.trouble = Some(format!("other PCs can't connect: {e}")));
@@ -296,7 +305,7 @@ fn dial() {
         for peer in &k.peers {
             let addr = live(|l| if l.conns.contains_key(&peer.id) { None } else { l.found.get(&peer.id).map(|(_, a, _)| *a).or(peer.addr) });
             let Some(addr) = addr else { continue };
-            let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::new(addr, TALK), Duration::from_millis(1500)) else { continue };
+            let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::new(addr, talk_port()), Duration::from_millis(1500)) else { continue };
             ready(&stream);
             if wire::greet(&mut stream, Wish::Link).is_err() {
                 continue;
@@ -788,7 +797,7 @@ pub async fn link_pair(id: Option<String>, addr: Option<String>) -> Result<(), S
         return Err("only PCs on your own network".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let mut stream = TcpStream::connect_timeout(&SocketAddr::new(addr, TALK), Duration::from_secs(4))
+        let mut stream = TcpStream::connect_timeout(&SocketAddr::new(addr, talk_port()), Duration::from_secs(4))
             .map_err(|e| format!("It doesn't answer. On that PC: Peepshow → Other PCs switched on, and Windows' firewall question answered with Allow. ({e})"))?;
         ready(&stream);
         wire::greet(&mut stream, Wish::Pair).map_err(|e| e.to_string())?;
@@ -1032,5 +1041,64 @@ mod tests {
         picture_came("a", p(true, 200));
         assert_eq!(live(|l| (l.views[&7].pieces.len(), l.views[&7].wants_key)), (1, false));
         live(|l| l.views.remove(&7));
+    }
+
+    fn until(what: &str, mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !ok() {
+            assert!(Instant::now() < end, "waited too long: {what}; {}", link_state());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The other PC of the test below (started by it, in a program of its own).
+    #[test]
+    #[ignore]
+    fn the_other_pc() {
+        *KEPT.lock().unwrap() = Some(Kept { id: "bb".repeat(16), on: true, ..Default::default() });
+        std::thread::spawn(listen);
+        until("somebody pairs", || live(|l| l.pairing.is_some()));
+        println!("digits {}", live(|l| l.pairing.as_ref().unwrap().digits.clone()));
+        link_same(true);
+        until("paired", || live(|l| l.pairing.as_ref().is_some_and(|p| p.done.as_deref() == Some("Paired."))));
+        until("connected", || live(|l| !l.conns.is_empty()));
+        // Until the test is done with it.
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// Two programs pair, connect, ask each other things and let go, over real connections.
+    #[test]
+    fn two_pcs_find_their_way_together() {
+        std::env::set_var("DR_LINK_PORT", "47691");
+        *KEPT.lock().unwrap() = Some(Kept { id: "aa".repeat(16), on: true, ..Default::default() });
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["link::tests::the_other_pc", "--exact", "--ignored", "--nocapture"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let addr: IpAddr = "127.0.0.1".parse().unwrap();
+        until("it listens", || TcpStream::connect((addr, talk_port())).is_ok());
+        tauri::async_runtime::block_on(link_pair(None, Some("127.0.0.1".into()))).unwrap();
+        until("digits", || live(|l| l.pairing.is_some()));
+        let digits = live(|l| l.pairing.as_ref().unwrap().digits.clone());
+        assert!(digits.chars().filter(|c| c.is_ascii_digit()).count() == 6, "{digits}");
+        link_same(true);
+        until("paired", || live(|l| l.pairing.as_ref().is_some_and(|p| p.done.as_deref() == Some("Paired."))));
+        std::thread::spawn(dial);
+        let peer = "bb".repeat(16);
+        until("its status", || link_state()["peers"][0]["status"]["do"] == "status");
+        assert_eq!(link_state()["peers"][0]["id"], peer.as_str());
+        link_ask(peer.clone(), "launch".into(), None, Some("Nobody's".into())).unwrap();
+        until("its answer", || link_state()["peers"][0]["said"] == "There's no such launch group there.");
+        // It doesn't let itself be flown, and says so.
+        send(&peer, &json!({ "do": "fly", "client": "x" })).unwrap();
+        until("no flying", || link_state()["peers"][0]["said"].as_str().is_some_and(|s| s.contains("doesn't let other PCs fly")));
+        assert!(link_ask(peer.clone(), "format-the-disk".into(), None, None).is_err());
+        let _ = other.kill();
+        let out = other.wait_with_output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains(&digits), "the digits differ");
+        until("it's gone", || live(|l| l.conns.is_empty()));
+        link_forget(peer).unwrap();
+        assert!(kept().peers.is_empty());
     }
 }
