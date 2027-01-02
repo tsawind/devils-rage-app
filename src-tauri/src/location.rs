@@ -45,6 +45,16 @@ pub fn system_of(name: &str) -> Option<String> {
     LATEST.lock().unwrap().as_ref()?.get(&id).cloned()
 }
 
+/// 1 Jan: where everyone is now, by character id, as their Local chat logs say.
+pub fn places() -> Vec<(i64, String)> {
+    LATEST.lock().unwrap().as_ref().map(|m| m.iter().map(|(id, s)| (*id, s.clone())).collect()).unwrap_or_default()
+}
+
+/// 1 Jan: every character with chat logs here, and its id.
+pub fn characters_by_name() -> Vec<(String, i64)> {
+    IDS.lock().unwrap().as_ref().map(|m| m.iter().map(|(n, id)| (n.clone(), *id)).collect()).unwrap_or_default()
+}
+
 /// 31 Dec: every character whose chat logs are on this PC.
 pub fn characters_with_logs() -> Vec<String> {
     IDS.lock().unwrap().as_ref().map(|ids| ids.keys().cloned().collect()).unwrap_or_default()
@@ -239,14 +249,13 @@ pub fn send_to_mapper(app: &AppHandle, js: &str) {
 }
 
 fn send_now(app: &AppHandle, js: &str) {
-    let mapper_host = crate::host_of(crate::MAPPER_URL);
     let mut windows: Vec<_> = app
         .webviews()
         .into_iter()
         .filter(|(label, _)| !label.starts_with("scanner-") && label != "bar")
         .filter_map(|(label, w)| {
             let url = w.url().ok()?;
-            (url.host_str() == Some(mapper_host)).then(|| (label, url.path().starts_with("/maps/"), w))
+            crate::is_mapper(&url).then(|| (label, url.path().starts_with("/maps/"), w))
         })
         .collect();
     // Map pages first, the main window first among equals.

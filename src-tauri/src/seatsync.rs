@@ -12,11 +12,18 @@ use tauri::AppHandle;
 use tauri::Url;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
+/// A whole map.
+const MAX_MAP: usize = 64 * 1024 * 1024;
 
 /// Whether a drcap request is one of ours (the rest is the camera capture).
 pub fn wants(request: &Request<Vec<u8>>) -> bool {
     let path = crate::capture::path_and_query(&request.uri().to_string()).0;
-    path.starts_with("/launch-") || path == "/pc-accounts" || path == "/incognito-hide"
+    path.starts_with("/launch-") || path.starts_with("/mapper-") || path == "/pc-accounts" || path == "/incognito-hide"
+}
+
+/// 1 Jan: /mapper-… is for the corp's mapper page (this PC's own copy of its map).
+fn from_mapper(origin: &str) -> bool {
+    Url::parse(origin).is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some(crate::host_of(crate::MAPPER_URL)))
 }
 
 fn allowed(origin: &str) -> bool {
@@ -44,6 +51,17 @@ fn reply(status: StatusCode, body: Vec<u8>, origin: &str) -> Response<Vec<u8>> {
 
 pub fn handle(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let origin = request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let (path, query) = crate::capture::path_and_query(&request.uri().to_string());
+    if let Some(what) = path.strip_prefix("/mapper-") {
+        if !from_mapper(&origin) {
+            return reply(StatusCode::FORBIDDEN, b"{}".to_vec(), "");
+        }
+        if request.body().len() > MAX_MAP {
+            return reply(StatusCode::PAYLOAD_TOO_LARGE, b"{}".to_vec(), &origin);
+        }
+        let (status, body) = crate::localmapper::from_page(what, &query, request.method().as_str(), request.body());
+        return reply(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body, &origin);
+    }
     if !allowed(&origin) {
         log::warn!("launch sync from {origin:?} refused (only our SeAT may)");
         return reply(StatusCode::FORBIDDEN, b"{\"error\":\"not for this page\"}".to_vec(), "");
@@ -52,7 +70,6 @@ pub fn handle(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     if method == tauri::http::Method::OPTIONS {
         return reply(StatusCode::NO_CONTENT, Vec::new(), &origin);
     }
-    let (path, _) = crate::capture::path_and_query(&request.uri().to_string());
     log::info!("SeAT page → app: {} {path} ({} bytes)", method.as_str(), request.body().len());
     match (method.as_str(), path.as_str()) {
         ("POST", "/launch-sync") => {

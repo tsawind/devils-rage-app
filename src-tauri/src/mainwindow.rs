@@ -277,7 +277,7 @@ pub fn follow_pages(app: AppHandle) {
 /// mapper / SeAT pages are remembered for next time.
 fn note_page(app: &AppHandle, url: &Url) {
     let host = url.host_str().unwrap_or_default();
-    if host == crate::host_of(crate::MAPPER_URL) {
+    if crate::is_mapper(url) {
         // A mapper page (re)opened: once it's listening, tell it where everyone is.
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;

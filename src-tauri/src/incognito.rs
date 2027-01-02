@@ -114,6 +114,11 @@ pub fn from_mapper(app: &AppHandle, characters: Vec<(u64, String)>) {
     crate::location::resend_all(app);
 }
 
+/// Whether the corp's sites have told this app about anyone at all (false: an app on its own).
+pub fn knows_anyone() -> bool {
+    KNOWN.lock().unwrap().as_ref().is_none_or(|k| !k.names.is_empty())
+}
+
 /// Whether this character may be named to the mapper or SeAT.
 pub fn is_public_name(name: &str) -> bool {
     let name = key(name);

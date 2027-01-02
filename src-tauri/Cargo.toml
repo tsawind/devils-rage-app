@@ -32,11 +32,15 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 arboard = { version = "3", default-features = false }
 # Cameras: each EVE client's picture for the share page (capture.rs).
 jpeg-encoder = "0.6"
+# 1 Jan 2027: the mapper's package (checksum, unpacking) and the link between PCs. Both are in the
+# app already, through the updater and its TLS.
+ring = "0.17"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # The title of the window in front ("EVE - <character>"), to know whose scan was copied.
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"
-features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Threading", "Win32_Security", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_Storage_FileSystem"]
+features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Threading", "Win32_Security", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_Storage_FileSystem", "Win32_System_JobObjects"]
 
 # The planet scan: Windows' own window capture (full size, as fast as EVE draws), via Direct3D.
 [target.'cfg(windows)'.dependencies.windows]

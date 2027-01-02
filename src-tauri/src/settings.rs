@@ -93,6 +93,12 @@ pub struct Settings {
     /// the app's own folder (e.g. C:\Devils Rage).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recordings_dir: Option<String>,
+    /// 1 Jan 2027: the mapper on this PC too (localmapper.rs), and whether the Mapper tab opens it
+    /// instead of the corp's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_mapper: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mapper_on_pc: bool,
     /// Show the developer section in Settings.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub developer: bool,

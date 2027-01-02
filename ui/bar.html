@@ -20,6 +20,8 @@
   /* Dev mode only: record everything, snapshot. */
   .dev { display: none; }
   body.devmode .dev { display: flex; }
+  .tab.which { font-size: 11px; color: #8a8a92; padding: 0 8px 0 0; margin-left: -4px; }
+  .tab.which.away { color: #fff; background: #7a1a1f; padding: 0 8px; margin: 0 4px; }
   .tab.rec { color: #ff6a5a; }
   .ver { color: var(--muted); font-size: 11px; display: flex; align-items: center; padding: 0 10px; }
   .win { width: 42px; display: flex; align-items: center; justify-content: center; color: var(--text); }
@@ -32,6 +34,8 @@
   <div class="logo" data-drag><span>DR</span></div>
   <button class="tab" data-act="home">Home</button>
   <button class="tab" data-act="mapper">Mapper</button>
+  <!-- 1 Jan: with a mapper on this PC too (Settings): which one the Mapper tab opens. -->
+  <button class="tab which" id="which" hidden></button>
   <button class="tab" data-act="reload" title="Reload this page (F5)">Reload</button>
   <button class="tab" data-act="pi">PI</button>
   <button class="tab" data-act="assets">Assets</button>
@@ -50,6 +54,18 @@
 <script>
   const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
   const act = (action) => invoke("bar_action", { action }).catch(() => {});
+
+  const which = document.getElementById("which");
+  which.addEventListener("click", () => act(which.dataset.to));
+  function showWhich(st) {
+    which.hidden = !st.mapper;
+    if (!st.mapper) return;
+    const here = st.mapper === "here";
+    which.dataset.to = here ? "mapper-corp" : "mapper-here";
+    which.classList.toggle("away", st.mapper_away);
+    which.textContent = here ? "on this PC" : st.mapper_away ? "Mapper away: use this PC's" : "corp's";
+    which.title = here ? "The Mapper tab shows the one on this PC. Click for the corp's." : st.mapper_away ? "The corp's mapper doesn't answer. Yours has the map as it was last copied." : "The Mapper tab shows the corp's. Click for the one on this PC.";
+  }
 
   document.querySelectorAll("[data-act]").forEach((el) => {
     el.addEventListener("click", () => act(el.dataset.act));
@@ -84,6 +100,7 @@
         const vid = document.getElementById("video");
         vid.classList.toggle("rec", st.video != null);
         vid.textContent = st.video != null ? `● Video ${Math.floor(st.video / 60)}:${String(st.video % 60).padStart(2, "0")}` : "Capture…";
+        showWhich(st);
         document.getElementById("snap").textContent = st.snapshot ? "Saved ✓" : "Snapshot";
         document.getElementById("ver").textContent = st.channel === "stable" ? st.version : `${st.version} · ${st.channel}`;
       }

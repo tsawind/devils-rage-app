@@ -116,6 +116,20 @@
     </div>
   </section>
 
+  <section id="mapper">
+    <h2>Mapper on this PC</h2>
+    <div class="row">
+      <div class="l"><span id="lmWhat">The whole mapper on your own PC, without any server</span><small id="lmWhere">It keeps a copy of the corp's map and works when the corp's mapper doesn't. Nobody has to log in. The first time it downloads a package from our GitHub.</small></div>
+      <button class="b" id="lmAgain" hidden>Try again</button>
+      <button class="tg" id="lmOn" aria-label="Mapper on this PC"></button>
+    </div>
+    <div class="row" id="lmUseRow" hidden>
+      <div class="l">The Mapper tab opens<small>What you do on this PC's copy of the corp's map can go back to the corp's map: its mapper asks you</small></div>
+      <div class="seg" id="lmUse"><button data-v="corp">The corp's</button><button data-v="here">This PC's</button></div>
+    </div>
+    <div id="lmMaps"></div>
+  </section>
+
   <section>
     <h2>Parsec</h2>
     <div class="row">
@@ -212,11 +226,11 @@
 
   function render() {
     $("ver").textContent = `${state.version} · ${state.channel}`;
-    document.querySelectorAll(".seg").forEach(seg => {
+    document.querySelectorAll(".seg[data-key]").forEach(seg => {
       const value = state[seg.dataset.key];
       seg.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.v === value));
     });
-    document.querySelectorAll(".tg").forEach(t => t.classList.toggle("on", !!state[t.dataset.key]));
+    document.querySelectorAll(".tg[data-key]").forEach(t => t.classList.toggle("on", !!state[t.dataset.key]));
     document.getElementById("startMinRow").hidden = !state.autostart;
     document.querySelectorAll(".dev").forEach(r => r.hidden = !state.developer);
     if (state.last_check_secs_ago != null) {
@@ -273,11 +287,11 @@
     }
   }
 
-  document.querySelectorAll(".seg").forEach(seg => seg.addEventListener("click", e => {
+  document.querySelectorAll(".seg[data-key]").forEach(seg => seg.addEventListener("click", e => {
     const b = e.target.closest("button");
     if (b) set(seg.dataset.key, b.dataset.v);
   }));
-  document.querySelectorAll(".tg").forEach(t => t.addEventListener("click", () => set(t.dataset.key, !state[t.dataset.key])));
+  document.querySelectorAll(".tg[data-key]").forEach(t => t.addEventListener("click", () => set(t.dataset.key, !state[t.dataset.key])));
 
   $("checkNow").addEventListener("click", () => {
     invoke("check_updates");
@@ -323,6 +337,50 @@
   $("back").addEventListener("click", () => {
     if (history.length > 1) history.back(); else location.href = "index.html";
   });
+
+  // 1 Jan: the mapper on this PC (localmapper.rs).
+  let lm = {};
+  const mb = (n) => `${Math.round(n / 1048576)} MB`;
+  async function mapperState() {
+    try { lm = await invoke("local_mapper_state"); } catch (e) { return; }
+    $("lmOn").classList.toggle("on", lm.on);
+    $("lmOn").hidden = !lm.possible;
+    $("lmUseRow").hidden = !lm.on;
+    $("lmAgain").hidden = lm.phase !== "error";
+    $("lmUse").querySelectorAll("button").forEach((b) => b.classList.toggle("on", (b.dataset.v === "here") === lm.in_use));
+    $("lmWhat").textContent = !lm.possible ? "Not in this version of the app" : {
+      off: "The whole mapper on your own PC, without any server",
+      downloading: `Downloading: ${mb(lm.got)} of ${mb(lm.size)}`,
+      unpacking: "Unpacking…",
+      starting: "Starting…",
+      ready: lm.server_away ? "Ready. The corp's mapper doesn't answer right now" : lm.in_use ? "Running" : "Ready, and keeping a copy of the corp's map",
+      error: `It didn't work: ${lm.error}`,
+    }[lm.phase];
+    const box = $("lmMaps");
+    box.replaceChildren();
+    for (const m of (lm.on && Array.isArray(lm.maps) ? lm.maps : [])) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const l = document.createElement("div");
+      l.className = "l";
+      l.textContent = m.name;
+      const s = document.createElement("small");
+      s.textContent = `${m.systems} systems` + (m.copied_at ? ` · copied ${ago((Date.now() - new Date(m.copied_at)) / 1000)}${m.changed_here ? " · changed here since" : ""}` : " · only on this PC");
+      l.append(s);
+      row.append(l);
+      box.append(row);
+    }
+  }
+  const setMapper = async (on, inUse) => {
+    try { await invoke("local_mapper_set", { on, inUse }); } catch (e) { toast(String(e)); }
+    mapperState();
+  };
+  $("lmOn").addEventListener("click", () => setMapper(!lm.on, lm.in_use));
+  $("lmAgain").addEventListener("click", () => setMapper(true, lm.in_use));
+  $("lmUse").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setMapper(true, b.dataset.v === "here"); });
+  mapperState();
+  setInterval(mapperState, 1500);
+  if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
 
   load();
   setInterval(load, 60000);
