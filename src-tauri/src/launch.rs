@@ -86,8 +86,7 @@ fn store_path(app: &AppHandle) -> Option<PathBuf> {
 
 fn load(app: &AppHandle) -> Groups {
     store_path(app)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(crate::safefile::read_json)
         .unwrap_or_default()
 }
 
@@ -139,9 +138,7 @@ pub fn save_launch_groups(app: AppHandle, groups: Vec<Group>) -> Result<(), Stri
         })
         .collect();
     let text = serde_json::to_string_pretty(&Groups { groups: cleaned }).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    crate::safefile::save(&path, text).map_err(|e| e.to_string())?;
     #[cfg(desktop)]
     register_cycle_hotkeys(&app);
     crate::previews::refresh_modes(&app);
@@ -325,9 +322,7 @@ fn write_json(path: PathBuf, value: &impl Serialize) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::safefile::save(&path, text).map_err(|e| e.to_string())
 }
 
 /// 30 Nov (Tsa: "we need a warning check if logging into characters that are in space").
@@ -480,14 +475,13 @@ pub async fn pi_login_plan(app: &AppHandle, due: &[String]) -> serde_json::Value
 #[tauri::command]
 pub fn launcher_group_names(app: AppHandle) -> Vec<String> {
     let survey: serde_json::Value = crate::shared::app_config(&app, "launcher-survey.json")
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(crate::safefile::read_json)
         .unwrap_or_default();
     survey["manage_launch_groups"]["groups"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str().map(str::to_string)).collect()
 }
 
 pub fn read_survey(app: &AppHandle) -> serde_json::Value {
-    crate::shared::app_config(app, "launcher-survey.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::shared::app_config(app, "launcher-survey.json").and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 /// 30 Nov: the launcher's accounts (login names, in its order), from the last "Read every account".
@@ -630,7 +624,7 @@ fn remember_launcher_group(app: &AppHandle, group: &str, rows: Option<&[Launcher
         }
     }
     if let Ok(text) = serde_json::to_string_pretty(&survey) {
-        let _ = std::fs::write(path, text);
+        let _ = crate::safefile::save(path, text);
     }
 }
 
@@ -786,7 +780,7 @@ fn in_launcher(app: &AppHandle, group: &str) -> bool {
 #[tauri::command]
 pub fn launcher_board(app: AppHandle) -> serde_json::Value {
     let survey = read_survey(&app);
-    let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(crate::safefile::read_json).unwrap_or_default();
     let seat = load_seat(&app);
     let mut accounts = Vec::new();
     for a in survey["accounts"].as_array().into_iter().flatten() {
@@ -848,7 +842,7 @@ pub async fn launch_character_named(app: AppHandle, character: String) -> Result
 
 /// The launcher's name for an EVE account number (its login, as the clients' sign-ins said).
 pub fn login_of_account(app: &AppHandle, number: u64) -> Option<String> {
-    let info: serde_json::Value = crate::shared::app_config(app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok())?;
+    let info: serde_json::Value = crate::shared::app_config(app, "pc-account-info.json").and_then(crate::safefile::read_json)?;
     info["accounts"][number.to_string()]["login"].as_str().map(str::to_string)
 }
 
@@ -952,7 +946,7 @@ pub fn follow_launcher_survey(app: AppHandle) {
                 continue;
             }
             let survey: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-            let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let info: serde_json::Value = crate::shared::app_config(&app, "pc-account-info.json").and_then(crate::safefile::read_json).unwrap_or_default();
             let seat = load_seat(&app);
             if seat.accounts.is_empty() {
                 // Your accounts not read yet: look again in a while.
@@ -1003,7 +997,7 @@ pub fn load_seat(app: &AppHandle) -> SeatData {
 }
 
 fn load_prefs(app: &AppHandle) -> SeatPrefs {
-    config_file(app, "seat-group-prefs.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    config_file(app, "seat-group-prefs.json").and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 /// Sort key for an account nickname, numbers by value ("2" before "10"), like the pages do.
@@ -1339,7 +1333,7 @@ fn percent_decode(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+            if let Some(b) = text.get(i + 1..i + 3).and_then(|two| u8::from_str_radix(two, 16).ok()) {
                 out.push(b);
                 i += 3;
                 continue;
@@ -1894,7 +1888,7 @@ fn place_in_stacks(defs: &[StackDef], groups: &[Group], order: &[String]) -> Has
 
 /// The launch groups' order on the page (names), which decides ties between groups.
 fn load_group_order(app: &AppHandle) -> Vec<String> {
-    config_file(app, "group-order.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    config_file(app, "group-order.json").and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 /// 7 Dec (Tsa: "enough room for all of those launch groups, and more, on the home screen"): the
@@ -1903,7 +1897,7 @@ fn load_group_order(app: &AppHandle) -> Vec<String> {
 /// set (Home then takes what the app's window had).
 #[tauri::command]
 pub fn home_launch(app: AppHandle) -> Option<Vec<String>> {
-    config_file(&app, "home-launch.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok())
+    config_file(&app, "home-launch.json").and_then(crate::safefile::read_json)
 }
 
 #[tauri::command]
@@ -2106,7 +2100,7 @@ fn stack_as_group(d: &StackDef, index: usize, groups: &[Group], placed: &HashMap
 /// on the same profile): each character's order of the stack squares, "name|profile" -> stack
 /// ids (first = furthest right on its preview).
 fn square_orders(app: &AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
-    config_file(app, "square-order.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    config_file(app, "square-order.json").and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 fn square_order_of(app: &AppHandle, name: &str, profile: &str) -> Vec<String> {
@@ -2117,7 +2111,7 @@ fn square_order_of(app: &AppHandle, name: &str, profile: &str) -> Vec<String> {
 /// 7 Dec (Tsa: "for Tsawind I want the green and red, but not the – or blue"): squares a
 /// character doesn't show, "name|profile" -> stack ids (and "none" for the pill's "–").
 fn square_hides(app: &AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
-    config_file(app, "square-hide.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    config_file(app, "square-hide.json").and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -2165,7 +2159,7 @@ pub struct LoginKeys {
 
 /// The login keys; the first time, a launch group's login keys if one had them.
 pub fn login_keys(app: &AppHandle, groups: &[Group]) -> LoginKeys {
-    if let Some(keys) = config_file(app, "login-keys.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()) {
+    if let Some(keys) = config_file(app, "login-keys.json").and_then(crate::safefile::read_json) {
         return keys;
     }
     let set = |h: &Option<String>| h.clone().filter(|h| !h.trim().is_empty());
@@ -2266,7 +2260,7 @@ pub fn stacks_save(app: AppHandle, stacks: Vec<StackDef>) -> Result<(), String> 
 }
 
 fn load_stack_order(app: &AppHandle) -> Vec<String> {
-    config_file(app, "stack-order.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    config_file(app, "stack-order.json").and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 /// Patch 120: the stacks in order (first = the square furthest right on the previews).
@@ -2299,7 +2293,7 @@ fn running_profile(name: &str) -> String {
 /// squares a character shows although none of its launch groups joined that stack, from its
 /// preview's right-click menu. "name|profile" -> stack ids.
 fn square_shows(app: &AppHandle) -> std::collections::BTreeMap<String, Vec<String>> {
-    config_file(app, "square-show.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    config_file(app, "square-show.json").and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 /// Every stack for this character's preview, in its square order, with its state ("on" cycled,

@@ -29,12 +29,12 @@ fn notes_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn load(app: &AppHandle) -> Written {
-    notes_path(app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    notes_path(app).and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 fn save(app: &AppHandle, w: &Written) {
     if let Some(p) = notes_path(app) {
-        let _ = std::fs::write(p, serde_json::to_string_pretty(w).unwrap_or_default());
+        let _ = crate::safefile::save(p, serde_json::to_string_pretty(w).unwrap_or_default());
     }
 }
 

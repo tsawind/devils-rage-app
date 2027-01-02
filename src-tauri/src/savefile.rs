@@ -37,6 +37,10 @@ pub fn leave_out(name: &str, include: Include) -> bool {
         || lower.ends_with(".lock")
         || lower.ends_with(".saving")
         || lower.ends_with(".tmp")
+        // safefile.rs' copies: never in a save file, whatever they're copies of.
+        || lower.ends_with(".last")
+        || lower.ends_with(".broken")
+        || lower.contains(".json.new")
 }
 
 fn saves_dir() -> Result<PathBuf, String> {
@@ -269,6 +273,9 @@ mod tests {
     fn spies_and_login_names_stay_out_unless_ticked() {
         let none = Include::default();
         assert!(leave_out("incognito.json", none));
+        for copy in ["incognito.json.last", "incognito.json.broken", "incognito.json.new42-0", "settings.json.last"] {
+            assert!(leave_out(copy, none) && leave_out(copy, Include { eve: true, spies: true, logins: true }));
+        }
         assert!(leave_out("pc-account-info.json", none));
         assert!(leave_out("assets-snapshot-home-4.json", none));
         assert!(!leave_out("your-accounts.json", none));

@@ -34,7 +34,7 @@ impl Default for Hold {
 }
 
 fn load(app: &AppHandle) -> Hold {
-    crate::launch::hold_file(app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::launch::hold_file(app).and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -46,7 +46,7 @@ pub fn pedal_hold_get(app: AppHandle) -> Hold {
 pub fn pedal_hold_set(app: AppHandle, hold: Hold) -> Result<(), String> {
     let hold = Hold { ms: hold.ms.clamp(MIN_MS, MAX_MS), ..hold };
     let path = crate::launch::hold_file(&app).ok_or("no config folder")?;
-    std::fs::write(path, serde_json::to_string(&hold).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    crate::safefile::save(path, serde_json::to_string(&hold).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
 /// The cycle key that is down now, and when it went down.

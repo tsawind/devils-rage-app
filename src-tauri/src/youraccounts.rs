@@ -406,9 +406,7 @@ fn stamp(p: &std::path::Path) -> Option<SystemTime> {
 }
 
 fn read_disk() -> Option<Store> {
-    let p = path()?;
-    let text = std::fs::read_to_string(&p).ok()?;
-    serde_json::from_str::<Store>(&text).map_err(|e| log::warn!("Your accounts on this PC: couldn't read {} ({e})", p.display())).ok()
+    crate::safefile::read_json(path()?)
 }
 
 /// Your accounts as this PC has them (made from SeAT's copy the first time).
@@ -465,9 +463,7 @@ fn save_new(store: &Store) -> Result<(), String> {
 }
 
 fn write_atomic(p: &std::path::Path, store: &Store) -> Result<(), String> {
-    let tmp = p.with_extension("json.saving");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, p).map_err(|e| e.to_string())
+    crate::safefile::save(p, serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
 /// Change Your accounts: `f` runs on the newest copy; saved only if nobody else saved in between

@@ -278,7 +278,7 @@ fn app_key(data: &Path) -> std::io::Result<String> {
         }
     }
     let key = random_hex(16);
-    std::fs::write(&file, &key)?;
+    crate::safefile::swap(&file, &key)?;
     Ok(key)
 }
 
