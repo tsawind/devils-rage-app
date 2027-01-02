@@ -296,6 +296,8 @@ struct Run {
 impl Run {
     fn settings(&self) -> Vec<(&'static str, String)> {
         let text = |p: PathBuf| p.display().to_string();
+        // Once: a lock taken inside the list is held to its end, and a second one there waits for ever.
+        let key = KEY.lock().unwrap().clone();
         vec![
             ("APP_NAME", "Devils Mapper".into()),
             ("APP_ENV", "production".into()),
@@ -303,7 +305,7 @@ impl Run {
             ("APP_KEY", self.app_key.clone()),
             ("APP_URL", format!("http://{HOST}:{}", self.web)),
             ("LOCAL_MAPPER", "true".into()),
-            ("LOCAL_MAPPER_KEY", KEY.lock().unwrap().clone()),
+            ("LOCAL_MAPPER_KEY", key.clone()),
             ("LOCAL_MAPPER_REVERB_PORT", self.ws.to_string()),
             ("CONTACT_EMAIL", "devils-rage-app@users.noreply.github.com".into()),
             ("DB_CONNECTION", "sqlite".into()),
@@ -323,7 +325,7 @@ impl Run {
             ("LARAVEL_STORAGE_PATH", text(self.data.join("storage"))),
             ("REVERB_APP_ID", "local".into()),
             ("REVERB_APP_KEY", self.app_key.chars().take(16).collect()),
-            ("REVERB_APP_SECRET", KEY.lock().unwrap().clone()),
+            ("REVERB_APP_SECRET", key),
             ("REVERB_HOST", HOST.into()),
             ("REVERB_PORT", self.ws.to_string()),
             ("REVERB_SCHEME", "http".into()),
@@ -894,7 +896,8 @@ mod tests {
             assert!(tell("/local/report", &serde_json::json!({ "locations": [{ "id": 2112000001, "system": system }], "open": ["Some Pilot"] })), "{system}");
         }
         let at = Instant::now();
-        let (status, page) = ask("GET", &format!("/local/enter?key={}", KEY.lock().unwrap().clone()), None, Duration::from_secs(30)).unwrap();
+        let key = KEY.lock().unwrap().clone();
+        let (status, page) = ask("GET", &format!("/local/enter?key={key}"), None, Duration::from_secs(30)).unwrap();
         let page = String::from_utf8_lossy(&page).to_string();
         println!("its map after {:?} ({} bytes)", at.elapsed(), page.len());
         assert!(status == 200 && page.contains("ShowMap") && page.contains("Some Pilot"), "{status} {}", &page[..page.len().min(300)]);
