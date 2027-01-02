@@ -897,8 +897,25 @@ mod tests {
         }
         let at = Instant::now();
         let key = KEY.lock().unwrap().clone();
-        let (status, page) = ask("GET", &format!("/local/enter?key={key}"), None, Duration::from_secs(30)).unwrap();
-        let page = String::from_utf8_lossy(&page).to_string();
+        // As the window does: it gets a cookie, and goes on with it.
+        let (status, page) = tauri::async_runtime::block_on(async {
+            let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let mut url = format!("http://{HOST}:{port}/local/enter?key={key}");
+            let mut cookies: HashMap<String, String> = HashMap::new();
+            loop {
+                let cookie = cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
+                let r = client.get(&url).header("Cookie", cookie).send().await.unwrap();
+                for c in r.headers().get_all("set-cookie") {
+                    if let Some((k, v)) = c.to_str().unwrap().split(';').next().and_then(|c| c.split_once('=')) {
+                        cookies.insert(k.into(), v.into());
+                    }
+                }
+                match r.headers().get("location").map(|l| l.to_str().unwrap().to_string()) {
+                    Some(to) => url = to,
+                    None => break (r.status().as_u16(), r.text().await.unwrap()),
+                }
+            }
+        });
         println!("its map after {:?} ({} bytes)", at.elapsed(), page.len());
         assert!(status == 200 && page.contains("ShowMap") && page.contains("Some Pilot"), "{status} {}", &page[..page.len().min(300)]);
         // The live updates and the worker come up and stay up.
