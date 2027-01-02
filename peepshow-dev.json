@@ -1,15 +1,15 @@
 {
-  "version": "0.1.9-dev.456",
+  "version": "0.1.9-dev.457",
   "notes": "Devil's Peepshow",
-  "pub_date": "2027-01-01T18:23:07Z",
+  "pub_date": "2027-01-02T04:50:01Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aFQrcUxmZlM5Zmc4RS84WjQwanYxblo4VEl3bU1xUzNzVm5zZDRNZm9HMTZGY09MOFkxMksvNk45U1BBMnE1QXM4anN1bDRiWkV4S3JqaFN6eFFYeWdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODI3NTk0CWZpbGU6RGV2aWxzIFBlZXBzaG93XzAuMS45LWRldi40NTZfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS45LWRldi40NTYKYjQ0TzlKcG5jSGNzalZVMkhvUERLZHAwTEFFandOZjVRblpTSTFRRy9TMHBBM3V6Wm1KVTd0eDJhKzFUNCtaZ2w3WmJ3L1o1VnArUmZSY3VkVk0xQ2c9PQo=",
-      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.456/devils-peepshow_0.1.9-dev.456_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aFMxN1YrNUF1R1orV3BDNldJN0x2R2dWekl1UDhLNXRmd29aMTRpTENtc1VFV3pxZDlJZnU4eGFaTGJyQ1lHYmZrZmZNSnZiMnZwKzVGN2JoaGtpOEFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODY1MjA5CWZpbGU6RGV2aWxzIFBlZXBzaG93XzAuMS45LWRldi40NTdfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS45LWRldi40NTcKbjByNFlCQlUrRGVLdTFjNzVlYmhVVjV3THBOdUFkWHNJejBTVFlFOTV4RmJsWDB2S0h0c0thayt1RFpDaFV4U0hLU2U4b0N4Y3BnZjFuVG83eUJGQnc9PQo=",
+      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.457/devils-peepshow_0.1.9-dev.457_x64-setup.exe"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aFQrcUxmZlM5Zmc4RS84WjQwanYxblo4VEl3bU1xUzNzVm5zZDRNZm9HMTZGY09MOFkxMksvNk45U1BBMnE1QXM4anN1bDRiWkV4S3JqaFN6eFFYeWdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODI3NTk0CWZpbGU6RGV2aWxzIFBlZXBzaG93XzAuMS45LWRldi40NTZfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS45LWRldi40NTYKYjQ0TzlKcG5jSGNzalZVMkhvUERLZHAwTEFFandOZjVRblpTSTFRRy9TMHBBM3V6Wm1KVTd0eDJhKzFUNCtaZ2w3WmJ3L1o1VnArUmZSY3VkVk0xQ2c9PQo=",
-      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.456/devils-peepshow_0.1.9-dev.456_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSOFFNZU15T2p5aFMxN1YrNUF1R1orV3BDNldJN0x2R2dWekl1UDhLNXRmd29aMTRpTENtc1VFV3pxZDlJZnU4eGFaTGJyQ1lHYmZrZmZNSnZiMnZwKzVGN2JoaGtpOEFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODY1MjA5CWZpbGU6RGV2aWxzIFBlZXBzaG93XzAuMS45LWRldi40NTdfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS45LWRldi40NTcKbjByNFlCQlUrRGVLdTFjNzVlYmhVVjV3THBOdUFkWHNJejBTVFlFOTV4RmJsWDB2S0h0c0thayt1RFpDaFV4U0hLU2U4b0N4Y3BnZjFuVG83eUJGQnc9PQo=",
+      "url": "https://github.com/tsawind/devils-rage-app/releases/download/v0.1.9-dev.457/devils-peepshow_0.1.9-dev.457_x64-setup.exe"
     }
   }
 }
