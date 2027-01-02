@@ -7,10 +7,11 @@ watching, client previews, hotkeys).
 
 Plan and decisions: `claude/desktop-app-plan.md` in the Devils Rage VPS project.
 
-## Status
-- [x] Phase 0: window around the mapper and SeAT, self-update (stable / beta / dev), settings, developer and admin panels
-- [x] Phase 1 so far: scanner pop-out on top of EVE, instant location from EVE's chat logs, probe scans pasted from the clipboard, the jump prompt over EVE
-- [ ] Next: your accounts overview, PI, client previews, hotkeys, tray
+## What's in it
+- **Devil's Rage app**: the mapper (the corp's, or a copy of it on your own PC), SeAT, PI, Assets,
+  Your accounts, client settings and setups, cameras.
+- **Devil's Peepshow**: previews, client bars, launch groups, pedal cycling, recordings, planet
+  scanner, your other PCs. It works on its own, without any server.
 
 ## Getting the app
 Download the `-setup.exe` from the **Releases** page (Windows may warn that it is unsigned:
@@ -46,24 +47,20 @@ Builds are signed with the key in the repo secrets `TAURI_SIGNING_PRIVATE_KEY` a
 2. In this folder: `npm install`, then `npm run dev` to run it, or `npm run build` for an installer.
 
 ## CCP rules we follow
-The app only reads EVE's chat/combat log files, the clipboard and ESI. It never sends input to
-the EVE client and never reads game memory.
+Nothing plays EVE for you. The programs read EVE's log files, the clipboard, its settings files and
+the pictures of its windows, never its memory. They never press a key or click in a client by
+themselves, and one press never reaches more than one client. The one thing that passes presses on is
+Peepshow's "Fly it" for a client on another of your own PCs: one press there is one press here, in
+the one client you're looking at, and it's off until you switch it on.
 
 ## Privacy
 What the app reads, what it sends and how to switch it off: [PRIVACY.md](PRIVACY.md). The installer shows the
 same summary before installing.
 
-## Code signing policy
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
-
-- Only release builds made by this repository's GitHub Actions from this repository's source are signed.
-- Every signing request is approved by hand.
-- Team: Tsawind — author, reviewer and approver. Changes from anyone outside the team are reviewed by Tsawind
-  before they are merged.
-- Privacy policy: [PRIVACY.md](PRIVACY.md).
-
-Signing is being set up; until it is, Windows may show an "unknown publisher" warning (More info → Run anyway).
+## Code signing
+The installers aren't signed, so Windows may show an "unknown publisher" warning (More info → Run
+anyway). Every build is made by this repository's GitHub Actions from this repository's source, and
+updates are checked against our own key before they install.
 
 ## License
 [MIT](LICENSE). Third-party code and its licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
