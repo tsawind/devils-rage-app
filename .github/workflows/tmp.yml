@@ -1,0 +1,12 @@
+name: Try PHP
+on: { push: { branches: [tmp-php] } }
+jobs:
+  t:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          curl -sL -o dm.zip https://github.com/tsawind/Devils-Rage/releases/download/local-28e9175/devils-mapper-28e9175.zip
+          7z x -y -omapper dm.zip > /dev/null
+          python tools/t.py
