@@ -431,7 +431,9 @@ fn talk(stream: TcpStream, started: bool, addr: IpAddr) -> Result<(), String> {
         let (writer, alive) = (writer.clone(), alive.clone());
         std::thread::spawn(move || {
             while alive.load(Ordering::SeqCst) {
-                if writer.lock().unwrap().send(1, status().to_string().as_bytes()).is_err() {
+                // Worked out first: nothing else may wait for it.
+                let now = status().to_string();
+                if writer.lock().unwrap().send(1, now.as_bytes()).is_err() {
                     break;
                 }
                 std::thread::sleep(Duration::from_secs(2));
