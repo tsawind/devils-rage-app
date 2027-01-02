@@ -57,6 +57,18 @@
   awake();
 
   // ------------------------------------------------------------ the picture
+  // High profile, level 5.1: enough for 4K. H.264 as a stream carries its own settings.
+  const how = { codec: "avc1.640033", optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" };
+  async function decoderFor() {
+    if (!("VideoDecoder" in window)) return false;
+    // A PC whose graphics card can't: the processor does it.
+    for (const accel of ["prefer-hardware", "no-preference"]) {
+      how.hardwareAcceleration = accel;
+      const r = await VideoDecoder.isConfigSupported({ ...how, codedWidth: 1920, codedHeight: 1080 }).catch(() => null);
+      if (r && r.supported) return true;
+    }
+    return false;
+  }
   function fresh(w, h) {
     if (decoder && decoder.state !== "closed") decoder.close();
     canvas.width = w;
@@ -65,8 +77,7 @@
       output: (frame) => { ctx.drawImage(frame, 0, 0); frame.close(); frames++; },
       error: (e) => { console.warn(e); decoder = null; size = ""; start(); },
     });
-    // High profile, level 5.1: enough for 4K. H.264 as a stream carries its own settings.
-    decoder.configure({ codec: "avc1.640033", codedWidth: w, codedHeight: h, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" });
+    decoder.configure({ ...how, codedWidth: w, codedHeight: h });
   }
   function piece(buf, at, len) {
     const v = new DataView(buf, at, len);
@@ -173,9 +184,11 @@
     start.lost = !info.connected;
   }, 1000);
 
-  if (!("VideoDecoder" in window)) note("This PC's web view can't show video this way. Update Windows' WebView2.", 0);
-  start();
-  pull();
+  decoderFor().then((ok) => {
+    if (!ok) { note("This PC's web view can't show video this way. Update Windows' WebView2.", 0); return; }
+    start();
+    pull();
+  });
 </script>
 </body>
 </html>
