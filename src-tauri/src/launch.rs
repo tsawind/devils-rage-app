@@ -1333,7 +1333,7 @@ fn percent_decode(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+            if let Some(b) = text.get(i + 1..i + 3).and_then(|two| u8::from_str_radix(two, 16).ok()) {
                 out.push(b);
                 i += 3;
                 continue;
