@@ -179,7 +179,9 @@ fn download(p: &Package, to: &Path) -> Result<(), String> {
     let url = p.url.clone();
     let to = to.to_path_buf();
     tauri::async_runtime::block_on(async move {
-        let mut response = crate::http_client().get(url).send().await.map_err(|e| e.to_string())?;
+        // A line that went dead must not leave it "downloading" for ever.
+        let client = reqwest::Client::builder().user_agent(concat!("DevilsRage-App/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(60)).build().map_err(|e| e.to_string())?;
+        let mut response = client.get(url).send().await.map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             return Err(format!("GitHub answered {}", response.status()));
         }
@@ -575,7 +577,19 @@ fn begin(p: &Package, web: u16) -> Result<Run, String> {
     *KEY.lock().unwrap() = random_hex(24);
     let run = Run { app_key: app_key(&data).map_err(|e| e.to_string())?, ws: free_port().ok_or("no free port")?, folder, data, web };
     let template = run.folder.join("start.sqlite").display().to_string();
-    let status = run.php(&["artisan", "local:prepare", &template], "").status().map_err(|e| format!("couldn't start it: {e}"))?;
+    let mut child = run.php(&["artisan", "local:prepare", &template], "").spawn().map_err(|e| format!("couldn't start it: {e}"))?;
+    job::add(&child);
+    let until = Instant::now() + Duration::from_secs(240);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            return Err(format!("making its database ready took too long: see {}", run.data.join("storage/logs").display()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     if !status.success() {
         return Err(format!("its database couldn't be made ready ({status}): see {}", run.data.join("storage/logs").display()));
     }
@@ -858,6 +872,11 @@ mod tests {
     fn runs_the_real_package() {
         let p = package();
         assert!(!p.version.is_empty(), "no package yet");
+        std::thread::spawn(|| loop {
+            let s = state();
+            println!("… {} {} MB", s.phase, s.got / 1_048_576);
+            std::thread::sleep(Duration::from_secs(5));
+        });
         let (front, port) = Front::listen().unwrap();
         WEB_PORT.store(port, Ordering::Relaxed);
         let at = Instant::now();
