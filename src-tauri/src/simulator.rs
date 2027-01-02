@@ -293,7 +293,7 @@ fn write_dat(p: &Path, f: &blueraw::File) -> Result<(), String> {
 
 /// No client may be using the profile (a running client writes its own copy over ours when it
 /// closes). A client whose profile isn't known yet counts as using it.
-fn require_closed(profile: &str) -> Result<(), String> {
+pub(crate) fn require_closed(profile: &str) -> Result<(), String> {
     let using: Vec<String> = crate::clipboard::open_eve_windows()
         .into_iter()
         .filter(|(_, h)| crate::startline::settings_folder_of_window(*h).is_none_or(|p| p.eq_ignore_ascii_case(profile)))
@@ -324,7 +324,7 @@ fn back_up(profile: &str, files: &[&Path]) -> Result<String, String> {
 // ---- Reading -------------------------------------------------------------------------------
 
 /// The client's size in UI units (what EVE's window spots are kept in) and how it opens.
-fn client_of(yaml: &str) -> serde_json::Value {
+pub(crate) fn client_of(yaml: &str) -> serde_json::Value {
     let mode = crate::setups::device_value(yaml, "WindowMode").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1);
     let block = |key: &str| -> BTreeMap<String, i64> {
         let mut out = BTreeMap::new();

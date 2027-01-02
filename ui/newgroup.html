@@ -121,7 +121,6 @@
       <button class="kind" id="kindStack"><b>🛰 Alt stack</b><span>A PvP stack's alts on one shared profile, cycled with the pedal: Alts graphics, identical clients, one window spot.</span></button>
       <button class="kind" id="kindDaily"><b>📅 Daily login</b><span>Every account, sitting at the login screen. Daily-login sound &amp; graphics (all off), and every client in one spot at EVE's smallest window (1024×768).</span></button>
     </div>
-    <p class="muted" style="font-size:12px;margin:8px 0 0">Copying chosen parts of a template character (windows, chat, overview, keys) onto the alts, with save points and drift checks, comes with the settings-file writer.</p>
     <div id="madeCard" hidden style="margin-top: 14px">
       <h3 style="margin: 0 0 6px; font-size: 14px">Your launch groups</h3>
       <div id="made"></div>
@@ -180,6 +179,7 @@
     <h2>Main window</h2>
     <p class="lead">One window for every client of the group: they all open in the same spot and size (they share this profile). Peepshow's previews show which client is which.</p>
     <label class="choice"><input type="checkbox" id="winOn"><div>Set the window for this group<span>Untick to keep whatever the baseline's profile has.</span></div></label>
+    <div class="row" id="winFromRow" style="margin: 8px 0" hidden>Same window as <select id="winFrom"></select></div>
     <div id="winBox">
       <div class="row" style="margin: 8px 0">Mode <span class="seg"><button id="modeWindow">Window</button><button id="modeFixed">Fixed</button></span>
         <span class="muted" style="font-size: 12px" id="modeWhy"></span></div>
@@ -195,7 +195,7 @@
     <h2>In-game windows &amp; settings</h2>
     <p class="lead">What each grouping's characters get from its copy-from character (step 4).</p>
     <div id="ingame"></div>
-    <p class="muted" style="font-size: 12px; margin-top: 8px">Today a copy is the whole character file (windows, chat, overview tabs it keeps per character) and account file (keys, overview, module layout per ship). Copying only some parts (just the overview, just the module layout onto each alt's own ships) comes with the settings writer.</p>
+    <p class="muted" style="font-size: 12px; margin-top: 8px">Module layouts, auto-repeat and bookmarks stay each character's own when it keeps its own settings. Later, <a href="same.html" style="color: inherit">Same setup</a> shows who drifted and makes them the same again.</p>
   </section>
 
   <section class="page" data-step="review">
@@ -252,7 +252,8 @@
   // 7 Dec (Tsa: groupings): characters that share a profile. profile: "new" (made for it),
   // "own" (each account's own), "same:<i>" (grouping i's), or "pick:<folder>".
   let groupings = [], memberG = {}, curG = 0, stacksList = [], board = { accounts: [], profiles: [] }, madeList = [];
-  const newGrouping = (n) => ({ name: n === 1 ? "Everyone" : "Grouping " + n, profile: "new", copyChar: null, copyProfile: "", charsFrom: "own", preset: "alt", values: {}, prefs: {}, stacks: [], profiles: [] });
+  const newGrouping = (n) => ({ name: n === 1 ? "Everyone" : "Grouping " + n, profile: "new", copyChar: null, copyProfile: "", charsFrom: "own", preset: "alt", values: {}, prefs: {}, stacks: [], profiles: [], parts: [], fit: true });
+  let inParts = [];
   let win = { on: false, fixed: false, w: 1024, h: 768, left: 0, top: 0 };
   let placing = false, placingTimer = null;
 
@@ -501,10 +502,35 @@
         const l = el("label", "choice"); const r = el("input"); r.type = "radio"; r.name = "cf" + i; r.checked = g.charsFrom === v;
         r.addEventListener("change", () => { g.charsFrom = v; });
         const d = el("div", null, t); d.append(el("span", null, sub)); l.append(r, d); card.append(l);
+        // 1 Jan: its own, and chosen parts of the copy-from character's (parts.rs).
+        if (v === "own") card.append(partsBox(g, r, i));
       });
       host.append(card);
     });
     if (!host.children.length) host.append(el("div", "muted", "No grouping gets a profile made, so nothing is copied."));
+  }
+  function partsBox(g, radio, i) {
+    const box = el("details"); box.style.cssText = "margin: 2px 0 8px 26px; font-size: 13px"; box.open = g.parts.length > 0;
+    const sum = el("summary", "muted"); sum.style.cursor = "pointer"; box.append(sum);
+    const say = () => { sum.textContent = g.parts.length ? `and gets ${g.parts.length} part${g.parts.length === 1 ? "" : "s"} of ${g.copyChar ? nameOf(g.copyChar) : "the copy-from character"}'s` : "and gets chosen parts of the copy-from character's…"; };
+    const line = el("div", "row"); line.style.margin = "6px 0";
+    const all = el("button", "btn small", "The usual ones"), none = el("button", "btn small", "None"); line.append(all, none); box.append(line);
+    const grid = el("div"); grid.style.cssText = "display: grid; grid-template-columns: 1fr 1fr; gap: 3px 14px";
+    const ticks = inParts.map((p) => {
+      const l = el("label"); l.title = p.hint;
+      const c = el("input"); c.type = "checkbox"; c.checked = g.parts.includes(p.id);
+      c.addEventListener("change", () => { g.parts = c.checked ? [...g.parts, p.id] : g.parts.filter((x) => x !== p.id); if (c.checked && !radio.checked) { radio.checked = true; g.charsFrom = "own"; } say(); });
+      l.append(c, " " + p.label); grid.append(l);
+      return [c, p];
+    });
+    const fitL = el("label"); fitL.style.cssText = "display: block; margin-top: 8px"; const fit = el("input"); fit.type = "checkbox"; fit.checked = g.fit; fit.addEventListener("change", () => { g.fit = fit.checked; });
+    fitL.append(fit, " Fit the window layout to this group's client size");
+    const set = (ids) => { g.parts = ids; ticks.forEach(([c, p]) => { c.checked = ids.includes(p.id); }); if (ids.length) { radio.checked = true; g.charsFrom = "own"; } say(); };
+    all.addEventListener("click", () => set(inParts.filter((p) => p.usual).map((p) => p.id)));
+    none.addEventListener("click", () => set([]));
+    say();
+    box.append(grid, fitL);
+    return box;
   }
   $("addGrouping").addEventListener("click", () => { groupings.push(newGrouping(groupings.length + 1)); render(); });
   $("soundGrouping").addEventListener("change", () => { keepSound(); switchSound(Number($("soundGrouping").value)); });
@@ -517,6 +543,8 @@
     const f = folder($("name").value);
     $("folderHint").textContent = f ? `→ client profile “${f}” (settings_${f})` : "";
     $("name").disabled = !!editing;
+    // Who a grouping copies from is picked by itself: before asking whether anything is missing.
+    if (STEPS[step][0] === "groups") ensureGroupings();
     const why = valid(step);
     $("needs").textContent = why;
     $("next").disabled = !!why;
@@ -591,7 +619,7 @@
       const m = membersOf(i); if (!m.length) return;
       const prof = g.profile === "new" ? `new profile <code>settings_${esc(folderOf(i))}</code>` : g.profile === "own" ? "each account's own profile" : g.profile.startsWith("same:") ? `the same profile as “${esc(groupings[Number(g.profile.slice(5))]?.name || "?")}”` : `profile <code>${esc(g.profile.slice(5))}</code>`;
       const p = PRESETS.find(x => x.id === g.preset);
-      li(`<b>${esc(g.name)}</b> (${m.length}): ${prof}` + (g.profile === "new" ? `; copies from ${esc(nameOf(g.copyChar))}${g.copyProfile ? " on " + esc(g.copyProfile) : ""} (${g.charsFrom === "own" ? "each keeps its own windows" : "everyone gets its windows"}); ${esc(p ? p.name : "—")}` : "") + (g.stacks.length ? `; stacks: ${esc(g.stacks.map(id => stacksList.find(s => s.id === id)?.name || id).join(", "))}` : ""));
+      li(`<b>${esc(g.name)}</b> (${m.length}): ${prof}` + (g.profile === "new" ? `; copies from ${esc(nameOf(g.copyChar))}${g.copyProfile ? " on " + esc(g.copyProfile) : ""} (${g.charsFrom !== "own" ? "everyone gets all of it" : g.parts.length ? "each keeps its own, and gets " + esc(inParts.filter((x) => g.parts.includes(x.id)).map((x) => x.label.toLowerCase()).join(", ")) : "each keeps its own"}); ${esc(p ? p.name : "—")}` : "") + (g.stacks.length ? `; stacks: ${esc(g.stacks.map(id => stacksList.find(s => s.id === id)?.name || id).join(", "))}` : ""));
     });
     $("howNone").hidden = !logins.length;
     $("howTo").hidden = !!editing;
@@ -806,6 +834,7 @@
       window: win.on ? { fixed: win.fixed, left: win.left, top: win.top, width: win.w, height: win.h } : null,
       profile_name: multi ? folderOf(i) : null,
       seat_group: multi ? name : null,
+      parts: g.charsFrom === "own" ? g.parts || [] : [], parts_fit: !!g.fit,
     };
   }
 
@@ -948,6 +977,15 @@
     try { await invoke("seat_refresh"); } catch (e) { status("Your accounts: " + e, "bad"); }
     const lg = await invoke("seat_launch_groups").catch(() => ({ accounts: [] }));
     accounts = lg.accounts || [];
+    inParts = await invoke("same_parts").catch(() => []);
+    const seats = await invoke("profile_windows").catch(() => ({}));
+    const spotOf = (s) => s && (s.mode === 2 ? s.fixed_width && { on: true, fixed: true, w: s.fixed_width, h: s.fixed_height, left: 0, top: 0 } : s.width && s.left != null && { on: true, fixed: false, w: s.width, h: s.height, left: s.left, top: s.top });
+    const winFrom = $("winFrom"); winFrom.append(new Option("pick a group or profile…", ""));
+    const sameAs = {};
+    (lg.groups || []).forEach(({ group, prefs }) => { const s = spotOf(seats[(prefs || {}).launcher_profile]); if (s) { sameAs["g" + group.id] = s; winFrom.append(new Option(`${group.name} (${s.w} × ${s.h})`, "g" + group.id)); } });
+    Object.keys(seats).sort(natural).forEach((n) => { const s = spotOf(seats[n]); if (s) { sameAs["p" + n] = s; winFrom.append(new Option(`Profile ${n} (${s.w} × ${s.h})`, "p" + n)); } });
+    $("winFromRow").hidden = winFrom.options.length < 2;
+    winFrom.addEventListener("change", () => { const s = sameAs[winFrom.value]; if (s) { win = { ...s }; if (placing) showStandin(); renderWindow(); } });
     // 30 Nov (Tsa: "divide all my accounts into 3 groups"): the corp slots Main / Second / Third.
     slotGroups = ["Main", "Second", "Third"].map(n => new Set((((lg.groups || []).map(x => x.group).find(g => g && g.name === n)) || { members: [] }).members.map(m => m.character_id)));
     loginNames = await invoke("account_login_names").catch(() => ({}));

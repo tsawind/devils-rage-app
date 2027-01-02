@@ -53,6 +53,8 @@ mod eveptemplates;
 mod launcherintel;
 mod launch;
 mod link;
+mod parts;
+mod samesetup;
 mod lastlogin;
 mod launchergroup;
 mod pctune;
@@ -747,6 +749,20 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             localmapper::local_mapper_state,
+            samesetup::same_look,
+            samesetup::same_parts,
+            samesetup::same_write,
+            samesetup::same_undo_look,
+            samesetup::same_undo,
+            samesetup::setup_make,
+            samesetup::setups_kept,
+            samesetup::setup_remove,
+            samesetup::setup_import,
+            samesetup::setup_export,
+            samesetup::setups_corp,
+            samesetup::setup_share,
+            samesetup::setup_unshare,
+            samesetup::setup_fetch,
             link::link_state,
             link::link_set,
             link::link_pair,
@@ -946,6 +962,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             profiles::tuning_apply,
             setups::setups_look,
             setups::setups_compare,
+            setups::profile_windows,
             clientbar::clientbar_state,
             clientbar::clientbar_login_account,
             incognito::incognito_state,

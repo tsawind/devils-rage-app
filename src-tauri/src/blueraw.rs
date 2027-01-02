@@ -284,6 +284,19 @@ impl Node {
         }
     }
 
+    /// Text, or the name of a Python thing (0x02).
+    pub fn text_lossy(&self) -> Option<String> {
+        match &self.body {
+            Body::Raw(bytes) if self.op & 0x3f == 0x02 => Some(String::from_utf8_lossy(bytes).into_owned()),
+            _ => self.text(),
+        }
+    }
+
+    /// A dict's own count, after entries were taken out of its body.
+    pub fn set_dict_size(&mut self, n: usize) {
+        self.head = size_head(n);
+    }
+
     /// The entry under a text key of a dict (the first; keys stored as REFs aren't followed).
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Node> {
         let Body::Dict(entries) = &mut self.body else { return None };
@@ -479,6 +492,51 @@ impl File {
             node = node_now.entry_of(key, &shared).map(|i| &node_now.entries()[i].0)?;
         }
         Some(node.detached(&shared))
+    }
+}
+
+/// 1 Jan: many entries of one section at once (parts.rs), with one tidy-up at the end.
+impl File {
+    /// Every entry of a section whose key `want` says yes to: (key, value) ready for another file.
+    pub fn take_many(&self, section: &str, want: &dyn Fn(&Value) -> bool) -> Vec<(Node, Node)> {
+        let shared = self.shared();
+        let Some(dict) = self.root.entry_of(&section.into(), &shared).and_then(|i| self.root.entries()[i].0.follow(&shared)) else { return Vec::new() };
+        dict.entries().iter().filter(|(_, k)| want(&k.value(&shared))).map(|(v, k)| (k.detached(&shared), v.detached(&shared))).collect()
+    }
+
+    /// A section's entries `drop` says yes to become exactly `new` (same keys keep their place).
+    pub fn set_many(&mut self, section: &str, drop: &dyn Fn(&Value) -> bool, new: Vec<(Node, Node)>) -> Result<(), String> {
+        let before = self.shared();
+        if self.root.entry_of(&section.into(), &before).is_none() {
+            if new.is_empty() {
+                return Ok(());
+            }
+            self.root.push_entry(Node::from_value(&Value::Text(section.into()))?, Node::from_value(&Value::Dict(vec![]))?)?;
+        }
+        let dict = self.root.private_path(&[section.into()], &before)?;
+        let mut new: Vec<(Value, Node, Option<Node>)> = new.into_iter().map(|(k, v)| (k.value(&before), k.detached(&before), Some(v.detached(&before)))).collect();
+        let entries = std::mem::take(dict.entries_mut());
+        for (v, k) in entries {
+            let key = k.value(&before);
+            if let Some(n) = new.iter_mut().find(|n| n.0 == key && n.2.is_some()) {
+                dict.entries_mut().push((n.2.take().expect("checked"), k));
+            } else if !drop(&key) {
+                dict.entries_mut().push((v, k));
+            }
+        }
+        for (_, k, v) in new {
+            if let Some(v) = v {
+                dict.entries_mut().push((v, k));
+            }
+        }
+        dict.head = size_head(dict.entries().len());
+        heal(&mut self.root, &before);
+        Ok(())
+    }
+
+    /// An empty settings file (only to carry parts in).
+    pub fn empty() -> File {
+        File { root: Node { op: 0x16, head: vec![0], body: Body::Dict(vec![]), slot: None }, tail: vec![] }
     }
 }
 

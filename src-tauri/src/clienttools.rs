@@ -270,7 +270,7 @@ pub fn peepshow_app_installed() -> bool {
 /// The app's "Open Devil's Peepshow": bring its window up (start it first if needed).
 #[tauri::command]
 pub fn open_peepshow(page: Option<String>) -> Result<String, String> {
-    let page = page.filter(|p| ["peepshow.html", "previews.html", "setups.html", "launch.html", "link.html"].contains(&p.as_str()));
+    let page = page.filter(|p| ["peepshow.html", "previews.html", "setups.html", "same.html", "launch.html", "link.html"].contains(&p.as_str()));
     if held(PEEPSHOW_LOCK) {
         crate::mailbox::send(crate::mailbox::To::Peepshow, serde_json::json!({ "do": "show", "page": page }));
         return Ok("Opened Devil's Peepshow.".into());

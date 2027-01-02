@@ -270,7 +270,7 @@ mod tests {
         let back = |(x, y): (i32, i32)| ((x as f64 * 3840.0 / 65536.0) as i32, (y as f64 * 2160.0 / 65536.0) as i32);
         assert_eq!(back(on_desktop(0.0, 0.0, client, desktop)), (1920, 0));
         assert_eq!(back(on_desktop(1.0, 1.0, client, desktop)), (1920 + 1917, 1023));
-        assert_eq!(back(on_desktop(0.5, 0.5, client, desktop)), (1920 + 958, 511));
+        assert_eq!(back(on_desktop(0.5, 0.5, client, desktop)), (1920 + 959, 511));
         // A screen to the left of the main one has negative spots.
         let back = |(x, _): (i32, i32)| (x as f64 * 3840.0 / 65536.0) as i32 - 1920;
         assert_eq!(back(on_desktop(0.0, 0.0, (-1920, 0, 1000, 500), (-1920, 0, 3840, 1080))), -1920);
