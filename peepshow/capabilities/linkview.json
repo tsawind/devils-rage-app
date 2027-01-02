@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "linkview",
+  "description": "1 Jan: a client on another of your PCs, shown in a window here (linkview-*). Local page only.",
+  "windows": ["linkview-*"],
+  "webviews": ["linkview-*"],
+  "permissions": ["core:default", "core:window:allow-set-fullscreen"]
+}

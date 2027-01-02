@@ -52,6 +52,7 @@ mod pcaccounts;
 mod eveptemplates;
 mod launcherintel;
 mod launch;
+mod link;
 mod lastlogin;
 mod launchergroup;
 mod pctune;
@@ -746,6 +747,18 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             localmapper::local_mapper_state,
+            link::link_state,
+            link::link_set,
+            link::link_pair,
+            link::link_same,
+            link::link_pairing_close,
+            link::link_forget,
+            link::link_ask,
+            link::link_watch,
+            link::link_view_start,
+            link::link_view_next,
+            link::link_view_info,
+            link::link_hands,
             localmapper::local_mapper_set,
             commands::open_site,
             commands::check_updates,

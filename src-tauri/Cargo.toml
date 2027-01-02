@@ -71,6 +71,10 @@ features = [
     "Win32_Media_MediaFoundation",
 ]
 
+# Its own part that `#[implement]` needs by name (link/video.rs).
+[target.'cfg(windows)'.dependencies.windows-core]
+version = "0.62"
+
 # Cameras: one EVE client's own sound (Windows process loopback) for the hole watch.
 # Pinned to the commit whose API clientaudio.rs was written against.
 [target.'cfg(windows)'.dependencies.wasapi]

@@ -270,7 +270,7 @@ pub fn peepshow_app_installed() -> bool {
 /// The app's "Open Devil's Peepshow": bring its window up (start it first if needed).
 #[tauri::command]
 pub fn open_peepshow(page: Option<String>) -> Result<String, String> {
-    let page = page.filter(|p| ["peepshow.html", "previews.html", "setups.html", "launch.html"].contains(&p.as_str()));
+    let page = page.filter(|p| ["peepshow.html", "previews.html", "setups.html", "launch.html", "link.html"].contains(&p.as_str()));
     if held(PEEPSHOW_LOCK) {
         crate::mailbox::send(crate::mailbox::To::Peepshow, serde_json::json!({ "do": "show", "page": page }));
         return Ok("Opened Devil's Peepshow.".into());
@@ -436,6 +436,11 @@ fn peepshow_message(_app: &AppHandle, message: serde_json::Value) {
     }
 }
 
+/// 1 Jan: another PC wants to pair: its digits are on the Other PCs page.
+pub fn open_link_page() {
+    std::thread::spawn(|| open_window(Some("link.html".into())));
+}
+
 /// Peepshow's own window (peepshow.html, or `page`): shown, or built (call from a thread of its
 /// own: building a window inside main-thread work can lock up on Windows).
 pub fn open_window(page: Option<String>) {
@@ -597,6 +602,8 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     tray(app)?;
     crate::mailbox::start(crate::mailbox::To::Peepshow, peepshow_message);
     follow_app_files();
+    // 1 Jan: your other PCs (off until switched on).
+    crate::link::start(app);
     let _ = crate::previews::open_previews(app.clone());
     // "--hidden": the Devils app started it (it runs alongside, in the tray). Started with
     // Windows: in the tray too unless Settings → Start minimized is off (17 Dec).

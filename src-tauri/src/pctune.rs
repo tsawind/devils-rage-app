@@ -27,6 +27,22 @@ pub struct PcStatus {
     pub eve_clients: usize,
 }
 
+/// 1 Jan: memory in use and in all, in MB (a quick question, unlike the rest here).
+pub fn memory_mb() -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: a zeroed MEMORYSTATUSEX with its length set, filled by Windows.
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: as above.
+        if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
+            return Some(((m.ullTotalPhys - m.ullAvailPhys.min(m.ullTotalPhys)) / 1_048_576, m.ullTotalPhys / 1_048_576));
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn pc_tune_status() -> PcStatus {
     tauri::async_runtime::spawn_blocking(imp::status).await.unwrap_or_default()
