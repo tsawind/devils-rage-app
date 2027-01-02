@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Client</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #e6e6ea; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; user-select: none; }
+  #stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; outline: none; }
+  body.fly canvas { outline: 2px solid #d6242c; outline-offset: -2px; }
+  #bar { position: absolute; top: 0; left: 0; right: 0; display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: rgba(13, 13, 16, .88); transition: opacity .15s; }
+  body.quiet #bar { opacity: 0; pointer-events: none; }
+  #bar .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a8a8b0; }
+  button, select { background: #16161a; border: 1px solid #3a3a42; border-radius: 6px; color: #e6e6ea; font: inherit; padding: 2px 9px; cursor: pointer; }
+  button:hover { border-color: #5a5a64; }
+  button.on { background: #a8181f; border-color: #a8181f; }
+  #note { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(13, 13, 16, .92); border: 1px solid #34343c; border-radius: 8px; padding: 6px 14px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" tabindex="0"></canvas></div>
+<div id="bar">
+  <div class="l" id="what"></div>
+  <select id="how" aria-label="How smooth">
+    <option value="1920x60">Smooth (60 a second)</option>
+    <option value="1920x30" selected>30 a second</option>
+    <option value="1280x15">Light (15 a second)</option>
+    <option value="1280x2">Just watching (2 a second)</option>
+  </select>
+  <button id="full">Full screen</button>
+  <button id="fly" title="Your keys and mouse go into this client. Leave: right Ctrl.">Fly it</button>
+</div>
+<div id="note" hidden></div>
+<script>
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  const $ = (id) => document.getElementById(id);
+  const view = Number(new URLSearchParams(location.search).get("view"));
+  const canvas = $("c"), ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+  let decoder = null, size = "", flying = false, mayFly = false, frames = 0, late = 0, info = null, closed = false, behind = false;
+
+  function note(text, ms = 4000) {
+    $("note").textContent = text;
+    $("note").hidden = !text;
+    clearTimeout(note.t);
+    if (text && ms) note.t = setTimeout(() => { $("note").hidden = true; }, ms);
+  }
+
+  // The bar goes away while nobody moves the mouse (and while you're flying).
+  let quiet;
+  function awake() {
+    document.body.classList.remove("quiet");
+    clearTimeout(quiet);
+    quiet = setTimeout(() => document.body.classList.add("quiet"), 2500);
+  }
+  addEventListener("mousemove", () => { if (!flying) awake(); });
+  awake();
+
+  // ------------------------------------------------------------ the picture
+  // High profile, level 5.1: enough for 4K. H.264 as a stream carries its own settings.
+  const how = { codec: "avc1.640033", optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" };
+  async function decoderFor() {
+    if (!("VideoDecoder" in window)) return false;
+    // A PC whose graphics card can't: the processor does it.
+    for (const accel of ["prefer-hardware", "no-preference"]) {
+      how.hardwareAcceleration = accel;
+      const r = await VideoDecoder.isConfigSupported({ ...how, codedWidth: 1920, codedHeight: 1080 }).catch(() => null);
+      if (r && r.supported) return true;
+    }
+    return false;
+  }
+  // As big as the window allows, in its own shape.
+  function place() {
+    const k = Math.min(innerWidth / canvas.width, innerHeight / canvas.height);
+    canvas.style.width = Math.floor(canvas.width * k) + "px";
+    canvas.style.height = Math.floor(canvas.height * k) + "px";
+  }
+  addEventListener("resize", place);
+  function fresh(w, h) {
+    if (decoder && decoder.state !== "closed") decoder.close();
+    canvas.width = w;
+    canvas.height = h;
+    place();
+    decoder = new VideoDecoder({
+      output: (frame) => { ctx.drawImage(frame, 0, 0); frame.close(); frames++; },
+      error: (e) => { console.warn(e); decoder = null; size = ""; start(); },
+    });
+    decoder.configure({ ...how, codedWidth: w, codedHeight: h });
+  }
+  function piece(buf, at, len) {
+    const v = new DataView(buf, at, len);
+    const w = v.getUint32(4, true), h = v.getUint32(8, true), key = v.getUint8(12) === 1, time = Number(v.getBigUint64(13, true));
+    if (key && (!decoder || size !== `${w}x${h}`)) { fresh(w, h); size = `${w}x${h}`; }
+    // Too far behind: on from the next whole picture (the ones between build on each other).
+    if (key) behind = false;
+    else if (decoder && decoder.decodeQueueSize > 60) behind = true;
+    if (!decoder || behind) { late++; return; }
+    decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: time, data: new Uint8Array(buf, at + 21, len - 21) }));
+  }
+  async function pull() {
+    while (!closed) {
+      try {
+        const buf = await invoke("link_view_next", { view });
+        const data = buf instanceof ArrayBuffer ? buf : new Uint8Array(buf).buffer;
+        let at = 0;
+        while (at + 4 <= data.byteLength) {
+          const len = new DataView(data, at, 4).getUint32(0, true);
+          piece(data, at + 4, len);
+          at += 4 + len;
+        }
+      } catch (e) {
+        if (String(e).includes("closed")) { closed = true; note("Closed", 0); return; }
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+  }
+  async function start() {
+    const [width, fps] = $("how").value.split("x").map(Number);
+    try { await invoke("link_view_start", { view, width, fps }); } catch (e) { note(String(e)); }
+  }
+  $("how").addEventListener("change", () => { localStorage.setItem("link-how", $("how").value); start(); });
+  try { const kept = localStorage.getItem("link-how"); if (kept && [...$("how").options].some((o) => o.value === kept)) $("how").value = kept; } catch (e) { /* as it is */ }
+
+  // ------------------------------------------------------------ hands
+  let hands = [], sending = false, lastMove = null;
+  async function flush() {
+    if (sending) return;
+    sending = true;
+    while (hands.length || lastMove) {
+      const now = hands;
+      hands = [];
+      if (lastMove) { now.push(lastMove); lastMove = null; }
+      try { await invoke("link_hands", { view, hands: now }); } catch (e) { fly(false); note(String(e)); break; }
+    }
+    sending = false;
+  }
+  // In the order they happened: where the mouse was goes before the press.
+  const put = (hand) => { if (lastMove) { hands.push(lastMove); lastMove = null; } hands.push(hand); flush(); };
+  const spot = (e) => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; };
+  async function fly(on) {
+    if (on === flying) return;
+    if (on && !mayFly) { note("That PC doesn't let its clients be flown. Switch it on there: Peepshow → Other PCs."); return; }
+    flying = on;
+    hands = []; lastMove = null;
+    document.body.classList.toggle("fly", on);
+    $("fly").classList.toggle("on", on);
+    $("fly").textContent = on ? "Flying (right Ctrl leaves)" : "Fly it";
+    if (on) { canvas.focus(); document.body.classList.add("quiet"); note("You're flying it. Right Ctrl lets go."); } else awake();
+    try { await invoke("link_hands", { view, on }); } catch (e) { if (on) { flying = false; note(String(e)); } }
+  }
+  $("fly").addEventListener("click", () => fly(!flying));
+  addEventListener("keydown", (e) => {
+    if (!flying) { if (e.key === "F11") { e.preventDefault(); $("full").click(); } return; }
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.code === "ControlRight") { fly(false); return; }
+    if (!e.repeat) put({ k: "key", code: e.code, down: true });
+  }, true);
+  addEventListener("keyup", (e) => { if (flying) { e.preventDefault(); put({ k: "key", code: e.code, down: false }); } }, true);
+  canvas.addEventListener("pointermove", (e) => { if (flying) { lastMove = { k: "move", ...spot(e) }; flush(); } });
+  canvas.addEventListener("pointerdown", (e) => {
+    // (No preventDefault here: it would take the mouse's own events away.)
+    if (flying) canvas.setPointerCapture(e.pointerId);
+  });
+  for (const [what, down] of [["mousedown", true], ["mouseup", false]]) {
+    addEventListener(what, (e) => {
+      if (!flying || (down && e.target !== canvas)) return;
+      e.preventDefault();
+      put({ k: "button", b: e.button, down, ...spot(e) });
+    });
+  }
+  canvas.addEventListener("wheel", (e) => { if (flying) { e.preventDefault(); put({ k: "wheel", n: -Math.sign(e.deltaY) * Math.max(1, Math.round(Math.abs(e.deltaY) / 100)) }); } }, { passive: false });
+  addEventListener("contextmenu", (e) => e.preventDefault());
+  // Another window takes over here: nothing stays pressed there.
+  addEventListener("blur", () => fly(false));
+
+  $("full").addEventListener("click", () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); });
+
+  // ------------------------------------------------------------ how it goes
+  let was = null, before = 0;
+  setInterval(async () => {
+    try { info = await invoke("link_view_info", { view }); } catch (e) { return; }
+    if (!info) return;
+    mayFly = info.may_fly;
+    $("fly").hidden = !mayFly && !flying;
+    const fps = frames - before;
+    before = frames;
+    $("what").textContent = info.connected ? `${info.client} on ${info.peer} · ${size.replace("x", " × ") || "waiting for a picture"} · ${fps} a second${late ? ` · ${late} skipped` : ""}` : `${info.client}: that PC isn't there`;
+    if (info.said && info.said !== was) note(info.said);
+    was = info.said;
+    if (!info.connected && flying) fly(false);
+    // It was gone and is back.
+    if (info.connected && start.lost) start();
+    start.lost = !info.connected;
+  }, 1000);
+
+  decoderFor().then((ok) => {
+    if (!ok) { note("This PC's web view can't show video this way. Update Windows' WebView2.", 0); return; }
+    start();
+    pull();
+  });
+</script>
+</body>
+</html>

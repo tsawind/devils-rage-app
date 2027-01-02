@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Same setup</title>
+<style>
+  :root { --bg:#0d0d10; --card:#16161a; --line:#2c2c33; --text:#e6e6ea; --muted:#8a8a92; --red:#a8181f; --red-hi:#d6242c; --ok:#4ec28a; --warn:#f0c9a8; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; user-select: none; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header .logo { border: 2px solid var(--red); border-radius: 8px; padding: 1px 8px; color: var(--red-hi); font-weight: 700; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .grow { flex: 1; }
+  button, select, input { font: inherit; }
+  button { cursor: pointer; }
+  .back { background: none; border: 0; color: var(--muted); }
+  .back:hover { color: var(--text); }
+  main { flex: 1; overflow: auto; padding: 18px 20px 40px; max-width: 1080px; width: 100%; margin: 0 auto; }
+  h2 { font-size: 15px; margin: 22px 0 6px; }
+  main > h2:first-child { margin-top: 0; }
+  .note, .muted { color: var(--muted); }
+  .note { font-size: 13px; margin: 0 0 10px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px 14px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--line); border-radius: 8px; background: #121216; color: var(--text); padding: 5px 12px; }
+  .btn:hover { border-color: var(--red-hi); }
+  .btn.go { background: var(--red); border-color: var(--red); color: #fff; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn.small { padding: 2px 9px; font-size: 12px; }
+  select, input[type=text] { background: #0d0d10; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip { border: 1px solid var(--line); border-radius: 8px; padding: 3px 10px; background: #0d0d10; color: var(--muted); font-size: 13px; }
+  .chip.on { border-color: var(--red-hi); color: var(--text); background: #1c0d0e; }
+  .chip small { color: var(--muted); }
+  .chip.bad { border-style: dashed; }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 6px 8px; border-top: 1px solid #222228; vertical-align: top; }
+  tr:first-child td { border-top: 0; }
+  td.c { width: 30px; }
+  td small { display: block; color: var(--muted); font-size: 12px; }
+  td.s { width: 46%; font-size: 13px; }
+  tr.off { opacity: .5; }
+  .same { color: var(--ok); }
+  .diff { color: var(--warn); }
+  input[type=checkbox] { accent-color: var(--red); width: 15px; height: 15px; }
+  .status { min-height: 1.5em; margin-top: 8px; color: var(--muted); }
+  .status.bad { color: #f08a8a; } .status.ok { color: var(--ok); }
+  .setup { display: flex; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid #222228; }
+  .setup:first-child { border-top: 0; }
+  .setup .l { flex: 1; min-width: 0; }
+  .setup small { display: block; color: var(--muted); font-size: 12px; }
+  :focus-visible { outline: 2px solid var(--red-hi); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo" id="logo">DR</span>
+  <h1>Same setup</h1>
+  <span class="grow"></span>
+  <button class="back" id="home">← Home</button>
+</header>
+<script src="setuptabs.js"></script>
+<main>
+  <h2>1 · Copy from</h2>
+  <div class="card">
+    <div class="row">
+      <select id="who" aria-label="Copy from"></select>
+      <select id="whoProfile" aria-label="In which profile"></select>
+      <span class="muted" id="fromSize"></span>
+    </div>
+  </div>
+
+  <h2>2 · Onto</h2>
+  <div class="card">
+    <div class="row">
+      <select id="group" aria-label="Launch group"></select>
+      <button class="btn small" id="all">All</button><button class="btn small" id="none">None</button>
+      <span class="muted" id="count"></span>
+    </div>
+    <div class="chips" id="clients"></div>
+  </div>
+
+  <h2>3 · What</h2>
+  <p class="note">Everything not ticked stays each client's own: module layouts, auto-repeat, bookmarks, market and inventory are never touched, and warp-to stays 0 km. Shortcuts, overview and sound belong to the account, so its other characters get them too.</p>
+  <div class="card">
+    <table id="parts"></table>
+    <label class="row" style="margin-top: 10px"><input type="checkbox" id="fit"> Fit the window layout to clients of another size</label>
+  </div>
+  <div class="row" style="margin-top: 12px">
+    <button class="btn go" id="write" disabled>Make them the same</button>
+    <button class="btn" id="undo" hidden>Take it back</button>
+    <span class="muted" id="undoWhat"></span>
+  </div>
+  <div class="status" id="status"></div>
+
+  <h2>Setups to keep and share</h2>
+  <p class="note">A setup is the ticked parts of step 3 in one file. Left out: chat channels, folders, anything with an item or a person in it.</p>
+  <div class="card">
+    <div class="row">
+      <input type="text" id="name" maxlength="60" placeholder="Name, like “PvP stack”" style="width: 220px">
+      <input type="text" id="noteText" maxlength="300" placeholder="What it's for" style="flex: 1; min-width: 180px">
+      <button class="btn" id="make">Make it from step 1</button>
+      <button class="btn" id="import">Open a file…</button>
+    </div>
+    <div id="kept" style="margin-top: 8px"></div>
+  </div>
+  <div id="corpBox" hidden>
+    <h2>From the corp</h2>
+    <div class="card"><div id="corp"></div></div>
+  </div>
+</main>
+<script>
+  const PEEP = !!window.__PEEPSHOW__;
+  if (PEEP) { const l = document.getElementById("logo"); l.textContent = "DP"; l.style.borderColor = "#ff40aa"; l.style.color = "#ff40aa"; }
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const day = (ms) => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const keep = (k, v) => { try { localStorage.setItem("same-" + k, JSON.stringify(v)); } catch (e) { /* only a convenience */ } };
+  const kept = (k, d) => { try { return JSON.parse(localStorage.getItem("same-" + k)) ?? d; } catch (e) { return d; } };
+  const status = (text, kind) => { $("status").textContent = text || ""; $("status").className = "status" + (kind ? " " + kind : ""); };
+
+  let profiles = [], accounts = [], groups = [], names = {}, parts = [], setups = [];
+  let list = [], picked = new Set(), ticked = new Set(), look = null, busy = false, turn = 0;
+  const keyOf = (c) => c.profile + "/" + c.character;
+  const nameOf = (id) => names[id] || "Character " + id;
+  const source = () => {
+    const v = $("who").value;
+    if (v.startsWith("setup:")) return { kind: "setup", file: v.slice(6) };
+    return v && $("whoProfile").value ? { kind: "client", character: Number(v), profile: $("whoProfile").value } : null;
+  };
+
+  async function load() {
+    parts = await invoke("same_parts");
+    const was = kept("parts", null);
+    ticked = new Set(was || parts.filter((p) => p.usual).map((p) => p.id));
+    $("fit").checked = kept("fit", true);
+    try { profiles = (await invoke("profiles_scan")).profiles; } catch (e) { status(String(e), "bad"); return; }
+    const seat = await invoke("seat_launch_groups").catch(() => ({ accounts: [], groups: [] }));
+    accounts = seat.accounts || [];
+    groups = seat.groups || [];
+    accounts.forEach((a) => (a.characters || []).forEach((c) => { names[c.id] = c.name; }));
+    if (!accounts.length) Object.assign(names, await invoke("profiles_names", { ids: [...new Set(profiles.flatMap((p) => p.chars.map((c) => c.id)))].slice(0, 300) }).catch(() => ({})));
+    await loadSetups();
+    fillWho(kept("who", ""));
+    fillGroups(kept("group", ""));
+    refresh();
+    undoLook();
+    if (!PEEP) loadCorp();
+  }
+
+  // ---- where from ----
+  const placesOf = (id) => profiles.map((p) => ({ p, c: p.chars.find((c) => c.id === id) })).filter((x) => x.c).sort((a, b) => b.c.modified - a.c.modified);
+  function fillWho(want) {
+    const sel = $("who");
+    sel.replaceChildren(new Option("Pick a client or a setup…", ""));
+    const box = (label, options) => { if (!options.length) return; const g = document.createElement("optgroup"); g.label = label; g.append(...options); sel.append(g); };
+    box("Setups", setups.filter((s) => !s.error).map((s) => new Option(s.name, "setup:" + s.file)));
+    const ids = Object.keys(names).map(Number).filter((id) => placesOf(id).length).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    box("Your clients", ids.map((id) => new Option(nameOf(id), String(id))));
+    sel.value = want;
+    if (sel.selectedIndex < 0) sel.value = "";
+    fillProfiles(kept("whoProfile", ""));
+  }
+  function fillProfiles(want) {
+    const v = $("who").value, sel = $("whoProfile");
+    sel.hidden = !v || v.startsWith("setup:");
+    sel.replaceChildren(...placesOf(Number(v)).map(({ p, c }) => new Option(`on ${p.name} (saved ${day(c.modified)})`, p.name)));
+    if (want && [...sel.options].some((o) => o.value === want)) sel.value = want;
+  }
+
+  // ---- onto whom ----
+  function fillGroups(want) {
+    const sel = $("group");
+    sel.replaceChildren(new Option("Every client of yours", ""));
+    groups.forEach(({ group }) => sel.append(new Option(group.name, String(group.id))));
+    sel.value = want;
+    if (sel.selectedIndex < 0) sel.value = "";
+    fillClients();
+  }
+  function fillClients() {
+    const g = groups.find((x) => String(x.group.id) === $("group").value);
+    const own = (id) => { const a = accounts.find((x) => (x.characters || []).some((c) => c.id === id)); return a && a.profile; };
+    const has = (profile, id) => profiles.some((p) => p.name === profile && p.chars.some((c) => c.id === id));
+    if (g) {
+      const prefs = g.prefs || {}, hidden = new Set(prefs.hidden || []);
+      list = g.group.members.filter((m) => !hidden.has(m.name)).map((m) => {
+        const profile = (prefs.member_profiles || {})[m.name] || prefs.launcher_profile || own(m.character_id);
+        return { character: m.character_id, profile: profile && has(profile, m.character_id) ? profile : null, wanted: profile };
+      });
+    } else {
+      list = Object.keys(names).map(Number).map((id) => { const at = own(id); const places = placesOf(id); return { character: id, profile: at && has(at, id) ? at : places[0] && places[0].p.name }; }).filter((c) => c.profile);
+    }
+    picked = new Set(list.filter((c) => c.profile && (g || false)).map(keyOf));
+  }
+
+  // ---- how they compare ----
+  async function refresh() {
+    const from = source(), mine = ++turn;
+    draw();
+    look = null;
+    if (from) {
+      status("Reading…");
+      try {
+        const got = await invoke("same_look", { from, clients: list.filter((c) => c.profile).map(({ profile, character }) => ({ profile, character })), fitted: $("fit").checked });
+        if (mine !== turn) return;
+        look = got;
+        status(got.clientsOpen ? `${got.clientsOpen} client${got.clientsOpen === 1 ? " is" : "s are"} open: what it changed since it started isn't in its files yet.` : "");
+      } catch (e) { if (mine === turn) status(String(e), "bad"); }
+    } else status("");
+    draw();
+  }
+  const rowOf = (c) => look && look.clients.find((r) => r.profile === c.profile && r.character === c.character);
+  function draw() {
+    const from = source();
+    $("fromSize").textContent = look && look.size ? `made for ${look.size[0]} × ${look.size[1]}` : "";
+    const many = new Set(list.map((c) => c.profile)).size > 1;
+    $("clients").replaceChildren(...list.map((c) => {
+      const row = rowOf(c), itself = row && row.itself;
+      const b = el("button", "chip" + (picked.has(keyOf(c)) && c.profile && !itself ? " on" : "") + (!c.profile || (row && row.error) ? " bad" : ""));
+      b.append(nameOf(c.character));
+      const n = row && !row.error ? Object.entries(row.parts).filter(([id, d]) => ticked.has(id) && d > 0).length : null;
+      b.append(el("small", "", " " + [!c.profile ? "no settings there yet" : many ? c.profile : "", itself ? "copied from" : row && row.error ? "can't be read" : n == null ? "" : n ? `${n} part${n === 1 ? " differs" : "s differ"}` : "✓"].filter(Boolean).join(" · ")));
+      b.disabled = !c.profile || itself;
+      if (!c.profile) b.title = `Log it in once on ${c.wanted || "its profile"} first: EVE makes its settings then.`;
+      if (row && row.error) b.title = row.error;
+      b.addEventListener("click", () => { const k = keyOf(c); if (picked.has(k)) picked.delete(k); else picked.add(k); draw(); });
+      return b;
+    }));
+    const onto = chosen();
+    $("count").textContent = list.length ? `${onto.length} of ${list.length}` : "";
+    $("parts").replaceChildren(...parts.map((p) => {
+      const has = !look || look.has[p.id] != null;
+      const tr = el("tr", has ? "" : "off");
+      const box = el("input"); box.type = "checkbox"; box.checked = ticked.has(p.id) && has; box.disabled = !has; box.id = "p-" + p.id;
+      box.addEventListener("change", () => { if (box.checked) ticked.add(p.id); else ticked.delete(p.id); keep("parts", [...ticked]); draw(); });
+      const c = el("td", "c"); c.append(box);
+      const l = el("td"); const lab = el("label", "", p.label); lab.htmlFor = box.id; l.append(lab, el("small", "", p.hint));
+      const s = el("td", "s");
+      if (look && !has) s.textContent = "Not in this setup";
+      else if (look && onto.length) {
+        const rows = onto.map((x) => [x, rowOf(x)]).filter(([, r]) => r && !r.error);
+        const off = rows.filter(([, r]) => r.parts[p.id] > 0), unknown = rows.filter(([, r]) => r.parts[p.id] == null);
+        if (!off.length && rows.length > unknown.length) s.append(el("span", "same", "✓ the same"));
+        else if (off.length) { s.append(el("span", "diff", off.length === rows.length && rows.length > 1 ? "All differ" : "Differs: " + off.slice(0, 6).map(([x]) => nameOf(x.character)).join(", ") + (off.length > 6 ? ` and ${off.length - 6} more` : ""))); }
+      }
+      tr.append(c, l, s);
+      return tr;
+    }));
+    const todo = look ? onto.filter((c) => { const r = rowOf(c); return r && !r.error && [...ticked].some((id) => r.parts[id] > 0); }) : [];
+    $("write").disabled = busy || !from || !todo.length;
+    $("write").textContent = from && look && onto.length && !todo.length ? "They're the same" : todo.length ? `Make ${todo.length} client${todo.length === 1 ? "" : "s"} the same` : "Make them the same";
+    $("make").disabled = busy || !from || from.kind !== "client";
+  }
+  const chosen = () => list.filter((c) => c.profile && picked.has(keyOf(c)) && !(rowOf(c) || {}).itself);
+
+  // ---- doing it ----
+  $("write").addEventListener("click", async () => {
+    const from = source(), clients = chosen().map(({ profile, character }) => ({ profile, character }));
+    const ids = [...ticked].filter((id) => look.has[id] != null);
+    busy = true; draw(); status("Saving a copy of each profile, then writing…");
+    try {
+      const r = await invoke("same_write", { from, clients, partsIds: ids, fitted: $("fit").checked, what: `${ids.length} parts from ${$("who").selectedOptions[0].textContent} onto ${clients.length} client${clients.length === 1 ? "" : "s"}` });
+      busy = false;
+      await refresh();
+      status(`Done: ${r.files} file${r.files === 1 ? "" : "s"} in ${r.profiles} profile${r.profiles === 1 ? "" : "s"}.` + (r.without.length ? " Some have no settings there yet: log them in once." : ""), "ok");
+    } catch (e) { busy = false; draw(); status(String(e), "bad"); }
+    undoLook();
+  });
+  async function undoLook() {
+    const u = await invoke("same_undo_look").catch(() => null);
+    $("undo").hidden = !u;
+    $("undoWhat").textContent = u ? `${u.what}, ${new Date(u.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "";
+  }
+  $("undo").addEventListener("click", async () => {
+    status("Putting them back…");
+    try { const said = await invoke("same_undo"); await refresh(); status(said, "ok"); } catch (e) { status(String(e), "bad"); }
+    undoLook();
+  });
+
+  // ---- setups ----
+  async function loadSetups() { setups = await invoke("setups_kept").catch(() => []); drawSetups(); }
+  const partNames = (ids) => ids.map((id) => (parts.find((p) => p.id === id) || {}).label).filter(Boolean).join(", ");
+  function drawSetups() {
+    $("kept").replaceChildren(...setups.map((s) => {
+      const row = el("div", "setup"), l = el("div", "l", s.name);
+      l.append(el("small", "", s.error || [s.note, partNames(s.parts)].filter(Boolean).join(" · ")));
+      row.append(l);
+      const act = (text, go, title) => { const b = el("button", "btn small", text); if (title) b.title = title; b.addEventListener("click", async () => { try { await go(); } catch (e) { status(String(e), "bad"); } }); row.append(b); };
+      if (!s.error) {
+        act("Use", () => { $("who").value = "setup:" + s.file; whoChanged(); document.querySelector("main").scrollTop = 0; });
+        if (!PEEP) act("Share with the corp", async () => { status("Sending…"); status(await invoke("setup_share", { file: s.file }), "ok"); loadCorp(); });
+        act("Save as…", async () => { const to = await invoke("setup_export", { file: s.file }); if (to) status("Saved: " + to, "ok"); });
+      }
+      act("Remove", async () => { await invoke("setup_remove", { file: s.file }); await loadSetups(); fillWho($("who").value); refresh(); }, "To the Recycle Bin");
+      return row;
+    }));
+  }
+  $("make").addEventListener("click", async () => {
+    try {
+      const { profile, character } = source();
+      await invoke("setup_make", { from: { profile, character }, partsIds: [...ticked], name: $("name").value, note: $("noteText").value });
+      const was = $("who").value, at = $("whoProfile").value;
+      $("name").value = $("noteText").value = "";
+      await loadSetups(); fillWho(was); fillProfiles(at);
+      status("Made. Use it, save it as a file, or share it below.", "ok");
+    } catch (e) { status(String(e), "bad"); }
+  });
+  $("import").addEventListener("click", async () => {
+    try { const file = await invoke("setup_import"); if (!file) return; await loadSetups(); fillWho("setup:" + file); refresh(); } catch (e) { status(String(e), "bad"); }
+  });
+  async function loadCorp() {
+    let all;
+    try { all = await invoke("setups_corp"); } catch (e) { return; }
+    $("corpBox").hidden = !all.length;
+    $("corp").replaceChildren(...all.filter((f) => f.shared || f.mine).map((f) => {
+      const row = el("div", "setup"), l = el("div", "l", String(f.name).replace(/\.devilsetup$/, ""));
+      l.append(el("small", "", [f.mine ? "yours" : f.by, f.at ? day(f.at * 1000) : ""].filter(Boolean).join(" · ")));
+      const take = el("button", "btn small", "Take it");
+      take.addEventListener("click", async () => { try { const file = await invoke("setup_fetch", { id: f.id }); await loadSetups(); fillWho("setup:" + file); refresh(); status("It's in your setups. Pick who gets it.", "ok"); document.querySelector("main").scrollTop = 0; } catch (e) { status(String(e), "bad"); } });
+      row.append(l, take);
+      if (f.mine) { const no = el("button", "btn small", "Stop sharing"); no.addEventListener("click", async () => { try { await invoke("setup_unshare", { id: f.id }); loadCorp(); } catch (e) { status(String(e), "bad"); } }); row.append(no); }
+      return row;
+    }));
+  }
+
+  function whoChanged() { keep("who", $("who").value); fillProfiles(""); refresh(); }
+  $("who").addEventListener("change", whoChanged);
+  $("whoProfile").addEventListener("change", () => { keep("whoProfile", $("whoProfile").value); refresh(); });
+  $("group").addEventListener("change", () => { keep("group", $("group").value); fillClients(); refresh(); });
+  $("all").addEventListener("click", () => { picked = new Set(list.filter((c) => c.profile).map(keyOf)); draw(); });
+  $("none").addEventListener("click", () => { picked.clear(); draw(); });
+  $("fit").addEventListener("change", () => { keep("fit", $("fit").checked); refresh(); });
+  $("home").addEventListener("click", () => { location.href = PEEP ? "peepshow.html" : "index.html"; });
+  load();
+</script>
+</body>
+</html>

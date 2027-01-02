@@ -397,6 +397,21 @@ pub fn setups_look() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "folders": folders, "clientsOpen": crate::profiles::clients_open() }))
 }
 
+/// 1 Jan: just where each profile's clients open (the wizard's "Same window as").
+#[tauri::command]
+pub async fn profile_windows() -> Result<BTreeMap<String, Seat>, String> {
+    let mut out = BTreeMap::new();
+    for entry in std::fs::read_dir(root()?).map_err(|e| e.to_string())?.flatten() {
+        let dir = entry.file_name().to_string_lossy().to_string();
+        if let Some(name) = profile_of(&dir) {
+            if let Some(seat) = std::fs::read_to_string(entry.path().join("core_public__.yaml")).ok().and_then(|y| seat_of(&y)) {
+                out.insert(name.to_string(), seat);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// One readable line per setting: (part, setting, value).
 fn rows_of(kind: Kind, root: &Blue) -> Vec<(String, String, String)> {
     let mut rows = Vec::new();

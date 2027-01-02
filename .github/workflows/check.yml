@@ -50,12 +50,17 @@ jobs:
         shell: bash
         run: |
           set +e; bad=0
+          # 1 Jan: the mapper's own package, as the app fetches and runs it.
+          timeout 400 cargo test --manifest-path src-tauri/Cargo.toml --lib runs_the_real_package -- --ignored --nocapture --test-threads=1 || { bad=1; tasklist | grep -i php; tail -c 3000 "$LOCALAPPDATA/com.tsawind.devilsrage/mapper/data/storage/logs/laravel.log"; }
           cargo test --manifest-path src-tauri/Cargo.toml --lib looks_at_a_real_window -- --ignored --nocapture --test-threads=1 || bad=1
           cargo test --manifest-path src-tauri/Cargo.toml --lib clicks_go_through -- --ignored --nocapture --test-threads=1 || bad=1
           cargo test --manifest-path src-tauri/Cargo.toml --lib writes_a_clip -- --ignored --nocapture --test-threads=1 || bad=1
           cargo test --manifest-path src-tauri/Cargo.toml --lib records_what_is_there_now -- --ignored --nocapture --test-threads=1 || bad=1
           for again in 1 2 3 4; do cargo test --manifest-path src-tauri/Cargo.toml --lib comes_and_goes -- --ignored --nocapture --test-threads=1 || bad=1; done
           for again in 1 2 3; do cargo test --manifest-path src-tauri/Cargo.toml --lib several_at_once -- --ignored --nocapture --test-threads=1 || bad=1; done
+          # 1 Jan: a client's picture, encoded here, shown by the page in Edge (what the app's pages run in).
+          LINK_OUT="$PWD/link.bin" cargo test --manifest-path src-tauri/Cargo.toml --lib pictures_come_out_as_h264 -- --nocapture || bad=1
+          (mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm install --no-audit --no-fund playwright-core@1 >/dev/null && cp "$OLDPWD/tools/linkview-test.mjs" . && node linkview-test.mjs "$(cygpath -m "$OLDPWD")" ) || bad=1
           exit $bad
 
       # 22 Nov: Devil's Peepshow, built on the app's library, in the app's target folder.

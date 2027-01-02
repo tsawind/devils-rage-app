@@ -61,7 +61,7 @@ pub fn sound_time(bytes: u64) -> i64 {
 }
 
 #[cfg(windows)]
-pub use imp::Mp4;
+pub use imp::{started as start_media_foundation, Mp4};
 
 #[cfg(windows)]
 mod imp {
@@ -86,7 +86,7 @@ mod imp {
         written: u64,
     }
 
-    fn started() -> windows::core::Result<()> {
+    pub fn started() -> windows::core::Result<()> {
         static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // SAFETY: COM for this thread (recording threads are their own) and Media Foundation for
         // the program, once.

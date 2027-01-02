@@ -143,6 +143,7 @@
     <button id="qLaunch" title="Start this launch group in the EVE launcher (it must be open and signed in): Peepshow picks the group in the launcher's &quot;Pick a launch group&quot; box and presses its LAUNCH button. Right-click to choose another group.">Launch DailyLogin</button>
     <button id="qCloseAll" title="Close every EVE client, as the taskbar's &quot;Close all windows&quot; would (EVE may ask each one to confirm)">Close all clients</button>
     <button id="qCloseSome" title="Close only the clients of one profile, for example DailyLogin, and keep the rest">Close a profile…</button>
+    <button id="qLink" title="Your other PCs: see their clients, start them, watch or fly one from here">Other PCs</button>
     <button id="qApp" title="The corp's Devils Rage app (mapper, SeAT, cameras)" hidden>Devils Rage app</button>
   </div>
   <div class="pcard" id="closeBox" hidden>
@@ -259,6 +260,7 @@
       soon.textContent = `${n} preview${n === 1 ? "" : "s"} open. Click one to bring that client to the front.`;
     } catch (e) { soon.textContent = String(e); }
   });
+  document.getElementById("qLink").addEventListener("click", () => { location.href = "link.html"; });
   document.getElementById("qSetups").addEventListener("click", () => { location.href = "setups.html"; });
   document.getElementById("qGroups").addEventListener("click", () => { location.href = "launch.html"; });
   const qApp = document.getElementById("qApp");

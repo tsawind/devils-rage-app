@@ -52,6 +52,9 @@ mod pcaccounts;
 mod eveptemplates;
 mod launcherintel;
 mod launch;
+mod link;
+mod parts;
+mod samesetup;
 mod lastlogin;
 mod launchergroup;
 mod pctune;
@@ -65,6 +68,7 @@ mod mailbox;
 mod mainthread;
 mod shared;
 mod eveapps;
+mod localmapper;
 mod location;
 mod mainwindow;
 mod parsec;
@@ -118,7 +122,12 @@ fn in_app_host(host: &str) -> bool {
 /// Whether `url` belongs in the mapper's own page ("main"): any mapper page except the
 /// app's admin page, which opens with the app's other pages.
 fn is_mapper_page(url: &Url) -> bool {
-    url.host_str() == Some(host_of(MAPPER_URL)) && !url.path().starts_with("/desktop-app/")
+    is_mapper(url) && !url.path().starts_with("/desktop-app/")
+}
+
+/// The corp's mapper, or the one on this PC (localmapper.rs).
+pub(crate) fn is_mapper(url: &Url) -> bool {
+    url.host_str() == Some(host_of(MAPPER_URL)) || localmapper::is_ours(url)
 }
 
 /// Where a page in the main window may go (`me` = "main" or "pages"). The mapper stays in
@@ -133,7 +142,7 @@ fn main_view_may_go(app: &AppHandle, me: &str, url: &Url) -> bool {
         _ => return true,
     }
     let host = url.host_str().unwrap_or_default();
-    let ours = host == "tauri.localhost" || host == "localhost" || in_app_host(host);
+    let ours = host == "tauri.localhost" || host == "localhost" || in_app_host(host) || localmapper::is_ours(url);
     if !ours {
         open_in_browser(app, me, url.as_str());
         return false;
@@ -373,11 +382,17 @@ pub(crate) fn go(app: &AppHandle, url: Url) {
 
 /// The Mapper tab: the mapper as you left it (no reload); loads it if it isn't there yet.
 pub(crate) fn show_mapper(app: &AppHandle) {
-    let loaded = main_view(app)
-        .and_then(|view| view.url().ok())
-        .is_some_and(|url| url.host_str() == Some(host_of(MAPPER_URL)));
+    // 1 Jan: the corp's, or this PC's own, whichever the tab is set to.
+    let here = settings::load(app).mapper_on_pc;
+    let loaded = main_view(app).and_then(|view| view.url().ok()).is_some_and(|url| is_mapper(&url) && localmapper::is_ours(&url) == here);
     if loaded {
         show_view(app, MAPPER_VIEW);
+    } else if here {
+        match localmapper::enter_url(None) {
+            Some(url) => go(app, url),
+            // Still starting: Settings says how far it is.
+            None => go(app, app_url("settings.html#mapper")),
+        }
     } else if let Some(url) = site_url(app, "mapper") {
         go(app, url);
     }
@@ -441,6 +456,9 @@ pub fn bar_action(app: &AppHandle, action: &str) {
     match action {
         "home" => go(app, home_url()),
         "mapper" => show_mapper(app),
+        // 1 Jan: this PC's own mapper, or back to the corp's.
+        "mapper-here" => localmapper::switch(app, true),
+        "mapper-corp" => localmapper::switch(app, false),
         "accounts" | "pi" => show_kept(app, action),
         "seat" => {
             if let Some(url) = site_url(app, action) {
@@ -730,6 +748,34 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
     builder
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            localmapper::local_mapper_state,
+            samesetup::same_look,
+            samesetup::same_parts,
+            samesetup::same_write,
+            samesetup::same_undo_look,
+            samesetup::same_undo,
+            samesetup::setup_make,
+            samesetup::setups_kept,
+            samesetup::setup_remove,
+            samesetup::setup_import,
+            samesetup::setup_export,
+            samesetup::setups_corp,
+            samesetup::setup_share,
+            samesetup::setup_unshare,
+            samesetup::setup_fetch,
+            link::link_state,
+            link::link_set,
+            link::link_pair,
+            link::link_same,
+            link::link_pairing_close,
+            link::link_forget,
+            link::link_ask,
+            link::link_watch,
+            link::link_view_start,
+            link::link_view_next,
+            link::link_view_info,
+            link::link_hands,
+            localmapper::local_mapper_set,
             commands::open_site,
             commands::check_updates,
             commands::get_settings,
@@ -916,6 +962,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             profiles::tuning_apply,
             setups::setups_look,
             setups::setups_compare,
+            setups::profile_windows,
             clientbar::clientbar_state,
             clientbar::clientbar_login_account,
             incognito::incognito_state,
@@ -1085,7 +1132,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             // powers), and gives it a stand-in for Chrome's picture-in-picture so
             // its scanner pop-out opens as a pinned app window (see pip.js).
             let marker = format!(
-                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 6, nativeWatch: {}, clientAudio: true, capture: true }});\n{}\n{}\n{}",
+                "window.__DEVILS_RAGE_APP__ = Object.freeze({{ version: {version:?}, channel: {:?}, parsec: true, cameras: 6, nativeWatch: {}, clientAudio: true, capture: true, localMapper: true }});\n{}\n{}\n{}",
                 channel.as_str(),
                 cfg!(windows),
                 SHORTCUTS,
@@ -1202,6 +1249,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             mainwindow::follow_pages(handle.clone());
             refresh_kept();
             location::start(handle.clone());
+            localmapper::start(handle.clone());
             eveptemplates::start(handle.clone());
             incognito::load(&handle);
             devrec::move_old_recordings(&handle);
@@ -1382,7 +1430,10 @@ fn new_window_handler(
                     }
                 }
                 // Patch 74: the mapper says which characters are linked to your login (incognito.rs).
-                "/known-characters" if from_mapper(&app, &me) => {
+                // 1 Jan: this PC's own mapper, or the corp's (the mapper's pages offer it).
+                "/mapper-here" | "/mapper-corp" if from_mapper(&app, &me) => localmapper::switch(&app, url.path() == "/mapper-here"),
+                // Only the corp's mapper says who the corp knows.
+                "/known-characters" if from_mapper(&app, &me) && !from_local(&app, &me) => {
                     let characters: Vec<(u64, String)> = url
                         .query_pairs()
                         .filter(|(k, _)| k == "c")
@@ -1767,7 +1818,7 @@ fn new_window_handler(
         // A link of ours that asks for a new tab (SeAT's Discord connector "register" button,
         // target="_blank"): the app has no tabs, and an allowed new window never showed, so
         // the button did nothing. It opens in the app's page instead.
-        let our_site = url.host_str().is_some_and(|host| host == host_of(SEAT_URL) || host == host_of(MAPPER_URL));
+        let our_site = url.host_str() == Some(host_of(SEAT_URL)) || is_mapper(&url);
         if !solo && our_site {
             log::info!("new window for {} opened in the app's page instead", url.path());
             tauri::async_runtime::spawn(async move {
@@ -2078,7 +2129,7 @@ pub(crate) fn open_camera_window_at(app: &AppHandle, marker: &str, url: Url, bac
 /// Cameras: the window a camera page of the mapper opens in ("cameras" for Share a camera,
 /// "camwall" for the wall), or None for any other page.
 fn camera_window(url: &Url) -> Option<&'static str> {
-    if url.host_str() != Some(host_of(MAPPER_URL)) {
+    if !is_mapper(url) {
         return None;
     }
     let parts: Vec<&str> = url.path().trim_matches('/').split('/').collect();
@@ -2112,7 +2163,12 @@ fn open_in_browser(app: &AppHandle, from: &str, url: &str) {
 fn from_mapper(app: &AppHandle, me: &str) -> bool {
     app.get_webview(me)
         .and_then(|w| w.url().ok())
-        .is_some_and(|u| u.host_str() == Some(host_of(MAPPER_URL)))
+        .is_some_and(|u| is_mapper(&u))
+}
+
+/// Whether window `me` shows this PC's own mapper.
+fn from_local(app: &AppHandle, me: &str) -> bool {
+    app.get_webview(me).and_then(|w| w.url().ok()).is_some_and(|u| localmapper::is_ours(&u))
 }
 
 /// Whether window `me` shows a SeAT page (the PI screen's Parsec button).

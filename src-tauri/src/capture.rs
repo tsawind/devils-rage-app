@@ -21,7 +21,7 @@ const QUALITY: u8 = 75;
 pub fn allowed_origin(origin: &str) -> bool {
     Url::parse(origin)
         .ok()
-        .and_then(|url| url.host_str().map(|host| host == crate::host_of(crate::MAPPER_URL)))
+        .map(|url| crate::is_mapper(&url))
         .unwrap_or(false)
 }
 

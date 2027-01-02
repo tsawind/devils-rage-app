@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Other PCs</title>
+<style>
+  :root { --bg:#0d0d10; --card:#131317; --line:#26262c; --line2:#1e1e24; --text:#e6e6ea; --muted:#8a8a92; --red:#a8181f; --red-hi:#d6242c; --ok:#4ec28a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; user-select: none; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 20px 40px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  header h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  .back { background: none; border: 0; color: var(--red-hi); font-size: 20px; cursor: pointer; padding: 0 4px; }
+  section { border: 1px solid var(--line); border-radius: 10px; padding: 6px 16px; margin-bottom: 14px; background: var(--card); }
+  section h2 { font-size: 14px; font-weight: 600; margin: 10px 0 4px; display: flex; gap: 8px; align-items: baseline; }
+  section h2 small { color: var(--muted); font-weight: 400; font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line2); }
+  h2 + .row { border-top: 0; }
+  .l { flex: 1; min-width: 0; }
+  .l small { display: block; color: var(--muted); font-size: 12px; }
+  .b { background: none; border: 1px solid #3a3a42; border-radius: 7px; padding: 4px 11px; color: #d0d0d6; font: inherit; font-size: 13px; cursor: pointer; flex-shrink: 0; }
+  .b:hover { border-color: #5a5a64; color: #fff; }
+  .b.go { background: var(--red); border-color: var(--red); color: #fff; }
+  .b:focus-visible, .tg:focus-visible { outline: 2px solid var(--red-hi); outline-offset: 2px; }
+  .tg { width: 36px; height: 20px; border-radius: 11px; background: #34343c; position: relative; border: 0; cursor: pointer; flex-shrink: 0; }
+  .tg::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #bbb; transition: left .12s; }
+  .tg.on { background: var(--red); } .tg.on::after { left: 19px; background: #fff; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #55555c; flex: none; align-self: center; } .dot.on { background: var(--ok); }
+  select, input { background: #101014; border: 1px solid #34343c; border-radius: 7px; padding: 4px 8px; color: inherit; font: inherit; font-size: 13px; }
+  .digits { font: 600 40px/1.2 Consolas, monospace; letter-spacing: 4px; text-align: center; margin: 8px 0; }
+  .said { color: #f0c9a8; font-size: 13px; padding: 4px 0 8px; }
+  .trouble { color: #f08a8f; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header><button class="back" id="back" aria-label="Back">←</button><h1>Other PCs</h1></header>
+
+  <section>
+    <h2><span id="me">This PC</span></h2>
+    <div class="row">
+      <div class="l">Link with my other PCs<small>The Peepshows in your house find each other and talk straight from PC to PC. Nothing goes over the internet.</small></div>
+      <button class="tg" data-key="on" aria-label="Link with my other PCs"></button>
+    </div>
+    <div class="row more">
+      <div class="l">My other PCs may fly the clients here<small>Your keys and mouse there go into the one client you're looking at, one press for one press. It moves the mouse on this PC.</small></div>
+      <button class="tg" data-key="fly" aria-label="May fly the clients here"></button>
+    </div>
+    <div class="row more">
+      <div class="l">Somebody else is using this PC<small>Nothing is started, shown or flown from another PC until this is off</small></div>
+      <button class="tg" data-key="busy" aria-label="Somebody else is using this PC"></button>
+    </div>
+    <div class="said trouble" id="trouble" hidden></div>
+  </section>
+
+  <section id="pairing" hidden>
+    <h2 id="pTitle"></h2>
+    <div id="pAsk">
+      <div class="digits" id="pDigits"></div>
+      <div class="row">
+        <div class="l" id="pWhat">Does the other PC show the same six digits? Say it on both.</div>
+        <button class="b" id="pNo">No</button>
+        <button class="b go" id="pYes">Yes, the same</button>
+      </div>
+    </div>
+    <div class="row" id="pDone" hidden><div class="l" id="pSays"></div><button class="b" id="pClose">Close</button></div>
+  </section>
+
+  <div id="peers"></div>
+
+  <section class="more">
+    <h2>Pair a PC <small>once per PC</small></h2>
+    <div id="found"></div>
+    <div class="row">
+      <div class="l" id="foundNone">Switch this on in Peepshow on the other PC too. Windows may ask there whether Peepshow may use the network: allow private networks.</div>
+      <input id="addr" placeholder="or its address" size="14" spellcheck="false" aria-label="Its address">
+      <button class="b" id="pairAddr">Pair</button>
+    </div>
+    <div class="said" id="pairSays" hidden></div>
+  </section>
+</main>
+<script>
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  let shown = "";
+  const picked = {};
+
+  function button(text, go, cls) {
+    const b = el("button", "b" + (cls ? " " + cls : ""), text);
+    b.addEventListener("click", async () => {
+      try { await go(); } catch (e) { says(String(e)); }
+      refresh(true);
+    });
+    return b;
+  }
+  function says(text) {
+    $("pairSays").textContent = text;
+    $("pairSays").hidden = !text;
+  }
+
+  function peerCard(p) {
+    const s = p.status || {};
+    const box = el("section");
+    const h = el("h2");
+    h.append(el("span", "dot" + (p.connected ? " on" : "")), document.createTextNode(p.name));
+    const memory = Array.isArray(s.memory) ? `memory ${Math.round(s.memory[0] / 1024)} of ${Math.round(s.memory[1] / 1024)} GB` : "";
+    h.append(el("small", "", !p.connected ? "not there right now" : s.busy ? "somebody is using it" : [memory, s.fly ? "may be flown" : "watching only"].filter(Boolean).join(" · ")));
+    box.append(h);
+    if (p.connected && !s.busy) {
+      for (const c of s.clients || []) {
+        const row = el("div", "row");
+        const l = el("div", "l", c.name);
+        l.append(el("small", "", c.w ? `${c.w} × ${c.h}${c.front ? " · in front" : ""}` : "minimised"));
+        row.append(l, button("Show here", () => invoke("link_watch", { peer: p.id, client: c.name }), "go"), button("To the front", () => invoke("link_ask", { peer: p.id, what: "front", client: c.name })), button("Close", () => invoke("link_ask", { peer: p.id, what: "close", client: c.name })));
+        box.append(row);
+      }
+      if (s.hidden) box.append(el("div", "said", `${s.hidden} more ${s.hidden === 1 ? "client is" : "clients are"} hidden on that PC.`));
+      const row = el("div", "row");
+      const pick = el("select");
+      pick.setAttribute("aria-label", "Launch group");
+      for (const g of s.groups || []) pick.append(new Option(g, g));
+      if (picked[p.id]) pick.value = picked[p.id];
+      pick.addEventListener("change", () => { picked[p.id] = pick.value; });
+      row.append(el("div", "l", (s.clients || []).length ? "" : "No clients open"), pick, button("Launch there", () => pick.value && invoke("link_ask", { peer: p.id, what: "launch", group: pick.value })));
+      if ((s.clients || []).length) row.append(button("Close all", () => invoke("link_ask", { peer: p.id, what: "close-all" })));
+      if ((s.groups || []).length || (s.clients || []).length) box.append(row);
+    }
+    if (p.said) box.append(el("div", "said", p.said));
+    const last = el("div", "row");
+    last.append(el("div", "l"), button("Forget this PC", () => invoke("link_forget", { id: p.id })));
+    box.append(last);
+    return box;
+  }
+
+  async function refresh(now) {
+    let st;
+    try { st = await invoke("link_state"); } catch (e) { return; }
+    const key = JSON.stringify(st);
+    // Not under somebody's mouse: an open list stays open.
+    if ((key === shown && !now) || document.activeElement?.tagName === "SELECT") return;
+    shown = key;
+    $("me").textContent = st.name;
+    document.querySelectorAll(".tg").forEach((t) => t.classList.toggle("on", !!st[t.dataset.key]));
+    document.querySelectorAll(".more").forEach((m) => { m.hidden = !st.on; });
+    $("trouble").hidden = !st.trouble || !st.on;
+    $("trouble").textContent = st.trouble || "";
+    const p = st.pairing;
+    $("pairing").hidden = !p;
+    if (p) {
+      $("pTitle").textContent = `Pairing with ${p.name}`;
+      $("pDigits").textContent = p.digits;
+      $("pAsk").hidden = !!p.done;
+      $("pDone").hidden = !p.done;
+      $("pSays").textContent = p.done || "";
+      $("pYes").hidden = $("pNo").hidden = p.me != null;
+      $("pWhat").textContent = p.me ? "Now say it on the other PC." : p.them ? "The other PC says they're the same. Are they?" : "Does the other PC show the same six digits? Say it on both.";
+    }
+    $("peers").replaceChildren(...(st.on ? st.peers.map(peerCard) : []));
+    $("found").replaceChildren(...st.found.map((f) => {
+      const row = el("div", "row");
+      const l = el("div", "l", f.name);
+      l.append(el("small", "", f.addr));
+      row.append(l, button("Pair", () => { says(""); return invoke("link_pair", { id: f.id }); }, "go"));
+      return row;
+    }));
+  }
+
+  document.querySelectorAll(".tg").forEach((t) => t.addEventListener("click", async () => {
+    try { await invoke("link_set", { key: t.dataset.key, on: !t.classList.contains("on") }); } catch (e) { says(String(e)); }
+    refresh(true);
+  }));
+  $("pYes").addEventListener("click", () => invoke("link_same", { same: true }).then(() => refresh(true)));
+  $("pNo").addEventListener("click", () => invoke("link_same", { same: false }).then(() => refresh(true)));
+  $("pClose").addEventListener("click", () => invoke("link_pairing_close").then(() => refresh(true)));
+  $("pairAddr").addEventListener("click", async () => {
+    says("Connecting…");
+    try { await invoke("link_pair", { addr: $("addr").value }); says(""); } catch (e) { says(String(e)); }
+    refresh(true);
+  });
+  $("back").addEventListener("click", () => { location.href = "peepshow.html"; });
+  refresh(true);
+  setInterval(refresh, 1000);
+</script>
+</body>
+</html>

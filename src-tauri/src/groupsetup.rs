@@ -52,6 +52,12 @@ pub struct NewGroup {
     /// beside the other groupings' and launch with this grouping's profile.
     #[serde(default)]
     pub seat_group: Option<String>,
+    /// 1 Jan: parts of the in-game setup (parts.rs) every member gets from the copy-from character,
+    /// keeping the rest of its own; `parts_fit`: the window layout made to fit this group's size.
+    #[serde(default)]
+    pub parts: Vec<String>,
+    #[serde(default)]
+    pub parts_fit: bool,
 }
 
 /// EVE's window for the whole group: Fixed Window or Window mode, its size as EVE shows it (the
@@ -323,6 +329,10 @@ pub async fn group_setup_create(app: AppHandle, setup: NewGroup) -> Result<serde
         if let Some(spot) = setup.window {
             write_spot(&building, spot)?;
         }
+        if setup.characters_from == "own" {
+            let account = crate::samesetup::account_beside(&base_dir, setup.baseline_id).or_else(|| base_user.clone());
+            crate::samesetup::into_new_profile(&building, &base_char, account.as_deref(), &setup.parts, setup.parts_fit)?;
+        }
         Ok(())
     })();
     if let Err(e) = result {
@@ -575,6 +585,10 @@ pub async fn group_setup_update(app: AppHandle, profile: String, setup: NewGroup
     }
     if let Some(spot) = setup.window {
         write_spot(&dir, spot)?;
+    }
+    if !setup.parts.is_empty() {
+        let account = base_char.parent().and_then(|d| crate::samesetup::account_beside(d, setup.baseline_id)).or_else(|| base_user.clone());
+        crate::samesetup::into_new_profile(&dir, &base_char, account.as_deref(), &setup.parts, setup.parts_fit)?;
     }
 
     // 28 Nov: the folder is already changed by now; when SeAT can't be reached the group keeps
