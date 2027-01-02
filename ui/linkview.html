@@ -6,7 +6,7 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #e6e6ea; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; user-select: none; }
   #stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
-  canvas { max-width: 100%; max-height: 100%; display: block; outline: none; }
+  canvas { display: block; outline: none; }
   body.fly canvas { outline: 2px solid #d6242c; outline-offset: -2px; }
   #bar { position: absolute; top: 0; left: 0; right: 0; display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: rgba(13, 13, 16, .88); transition: opacity .15s; }
   body.quiet #bar { opacity: 0; pointer-events: none; }
@@ -37,7 +37,7 @@
   const $ = (id) => document.getElementById(id);
   const view = Number(new URLSearchParams(location.search).get("view"));
   const canvas = $("c"), ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
-  let decoder = null, size = "", flying = false, mayFly = false, frames = 0, late = 0, info = null, closed = false;
+  let decoder = null, size = "", flying = false, mayFly = false, frames = 0, late = 0, info = null, closed = false, behind = false;
 
   function note(text, ms = 4000) {
     $("note").textContent = text;
@@ -69,10 +69,18 @@
     }
     return false;
   }
+  // As big as the window allows, in its own shape.
+  function place() {
+    const k = Math.min(innerWidth / canvas.width, innerHeight / canvas.height);
+    canvas.style.width = Math.floor(canvas.width * k) + "px";
+    canvas.style.height = Math.floor(canvas.height * k) + "px";
+  }
+  addEventListener("resize", place);
   function fresh(w, h) {
     if (decoder && decoder.state !== "closed") decoder.close();
     canvas.width = w;
     canvas.height = h;
+    place();
     decoder = new VideoDecoder({
       output: (frame) => { ctx.drawImage(frame, 0, 0); frame.close(); frames++; },
       error: (e) => { console.warn(e); decoder = null; size = ""; start(); },
@@ -83,7 +91,10 @@
     const v = new DataView(buf, at, len);
     const w = v.getUint32(4, true), h = v.getUint32(8, true), key = v.getUint8(12) === 1, time = Number(v.getBigUint64(13, true));
     if (key && (!decoder || size !== `${w}x${h}`)) { fresh(w, h); size = `${w}x${h}`; }
-    if (!decoder || (decoder.decodeQueueSize > 20 && !key)) { late++; return; }
+    // Too far behind: on from the next whole picture (the ones between build on each other).
+    if (key) behind = false;
+    else if (decoder && decoder.decodeQueueSize > 60) behind = true;
+    if (!decoder || behind) { late++; return; }
     decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: time, data: new Uint8Array(buf, at + 21, len - 21) }));
   }
   async function pull() {
@@ -148,9 +159,8 @@
   addEventListener("keyup", (e) => { if (flying) { e.preventDefault(); put({ k: "key", code: e.code, down: false }); } }, true);
   canvas.addEventListener("pointermove", (e) => { if (flying) { lastMove = { k: "move", ...spot(e) }; flush(); } });
   canvas.addEventListener("pointerdown", (e) => {
-    if (!flying) return;
-    e.preventDefault();
-    canvas.setPointerCapture(e.pointerId);
+    // (No preventDefault here: it would take the mouse's own events away.)
+    if (flying) canvas.setPointerCapture(e.pointerId);
   });
   for (const [what, down] of [["mousedown", true], ["mouseup", false]]) {
     addEventListener(what, (e) => {
