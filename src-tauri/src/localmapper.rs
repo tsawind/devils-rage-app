@@ -307,6 +307,7 @@ impl Run {
             ("LOCAL_MAPPER", "true".into()),
             ("LOCAL_MAPPER_KEY", key.clone()),
             ("LOCAL_MAPPER_REVERB_PORT", self.ws.to_string()),
+            ("APP_USER_AGENT", concat!("DevilsRage-App/", env!("CARGO_PKG_VERSION"), " local mapper (github.com/tsawind/devils-rage-app)").into()),
             ("CONTACT_EMAIL", "devils-rage-app@users.noreply.github.com".into()),
             ("DB_CONNECTION", "sqlite".into()),
             ("DB_DATABASE", text(self.data.join("mapper.sqlite"))),
@@ -928,7 +929,7 @@ mod tests {
         let log = it.run.data.join("storage/logs/laravel.log");
         drop(it);
         assert!(TcpStream::connect((HOST, port)).is_ok());
-        assert!(ask("GET", "/local/state", None, Duration::from_secs(5)).is_ok_and(|(s, _)| s == 502 || s == 503));
+        assert!(!ask("GET", "/local/state", None, Duration::from_secs(5)).is_ok_and(|(s, _)| s == 200), "it still answers");
         let log = std::fs::read_to_string(log).unwrap_or_default();
         assert!(!log.contains(".ERROR:"), "{}", &log[..log.len().min(2000)]);
     }

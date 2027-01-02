@@ -1,21 +1,13 @@
-DEVIL'S RAGE APP: WHAT IT DOES WITH YOUR DATA
+DEVIL'S RAGE APP AND DEVIL'S PEEPSHOW: WHAT THEY DO WITH YOUR DATA
 
-The app is a window around our corp's own sites: the mapper (devilsrage.duckdns.org) and SeAT (seatdevilsrage.duckdns.org). It has no accounts of its own, holds no EVE logins or passwords, and sends nothing to anyone else.
+The app is a window around our corp's own sites: the mapper (devilsrage.duckdns.org) and SeAT (seatdevilsrage.duckdns.org). Peepshow (previews, bars, hotkeys, recordings) works on its own and sends nothing to them. Neither holds an EVE password or login.
 
-Reads on your PC:
-- EVE's Local chat logs, only to see which system each of your characters is in.
-- The clipboard, only to notice a probe scan you copied in EVE. Anything else you copy is ignored.
-- The title of the window in front ("EVE - <name>"), only to know whose probe scan was copied.
-It never reads EVE's memory and never sends keys or clicks to EVE.
-Optional: the PI screen can start Parsec on this PC when you press its button; your Parsec ID stays on this PC.
+They read on your PC: EVE's chat logs (which system each character is in), what you copy in EVE (probe scans, D-scans, structure links; anything else is ignored), your EVE clients' window titles and pictures, EVE's settings files, and the EVE launcher's logs and window.
+They never read EVE's memory and never press a key or click in an EVE client by themselves. One press of yours never reaches more than one client.
 
-Sends:
-- Your characters' current system, to our mapper (turn off: Settings > Location).
-- Probe scans you copy in EVE, to our mapper (turn off: Settings > Probe scans).
-- A request for app settings to our mapper, with nothing about you in it.
-- An update check to GitHub. Installing an update always asks you first.
+The app sends, to our mapper and SeAT only: your characters' system and open clients, the scans you copy in EVE, cameras and hole watches while you use them, and, once you're signed in to SeAT, your accounts and launch groups. Characters you mark as spies stay on your PC. Updates come from GitHub, and installing one always asks first.
 
-Full privacy note: https://github.com/tsawind/devils-rage-app/blob/main/PRIVACY.md
+The whole list, and how to switch each off: https://github.com/tsawind/devils-rage-app/blob/main/PRIVACY.md
 Uninstall any time from Windows Settings > Apps.
 
 ------------------------------------------------------------------------
