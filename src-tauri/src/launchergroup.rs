@@ -951,7 +951,7 @@ mod imp {
         let manage = sub_page(&ua, &root, "Manage Launch Groups").map(|_| read_launch_groups(hwnd, &ua, &root));
         let report = serde_json::json!({ "manage_launch_groups": manage, "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "accounts": out });
         if let (Some(path), Ok(text)) = (crate::shared::app_config_plain("launcher-survey.json"), serde_json::to_string_pretty(&report)) {
-            let _ = std::fs::write(path, text);
+            let _ = crate::safefile::save(path, text);
         }
         log::info!("launcher survey: {} accounts in {} s: {}", out.len(), started.elapsed().as_secs(), report);
         // Say so when the tabs didn't come along, instead of leaving it looking done.

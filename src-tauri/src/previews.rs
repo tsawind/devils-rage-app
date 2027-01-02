@@ -352,8 +352,7 @@ pub(crate) fn with_layout<T>(app: &AppHandle, f: impl FnOnce(&mut Layout) -> T) 
     let mut guard = LAYOUT.lock().unwrap();
     if guard.is_none() {
         let loaded = layout_path(app)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(crate::safefile::read_json)
             .unwrap_or_default();
         *guard = Some(loaded);
     }
@@ -377,10 +376,7 @@ pub(crate) fn save_soon(app: &AppHandle) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+            let _ = crate::safefile::save(&path, text);
         }
     });
 }

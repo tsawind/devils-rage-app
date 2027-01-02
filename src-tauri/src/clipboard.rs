@@ -636,7 +636,7 @@ pub fn set_account_logins(accounts: Vec<(Option<String>, Option<u64>)>, ids: Vec
 pub const LEARNED_FILE: &str = "login-accounts.json";
 
 pub fn learned_logins() -> std::collections::BTreeMap<u64, u64> {
-    crate::shared::app_config_plain(LEARNED_FILE).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::shared::app_config_plain(LEARNED_FILE).and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 fn learn_login(user: u64, account: u64) {
@@ -647,7 +647,7 @@ fn learn_login(user: u64, account: u64) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, serde_json::to_string_pretty(&all).unwrap_or_default());
+        let _ = crate::safefile::save(path, serde_json::to_string_pretty(&all).unwrap_or_default());
     }
 }
 

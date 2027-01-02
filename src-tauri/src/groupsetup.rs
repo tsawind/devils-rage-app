@@ -209,7 +209,7 @@ fn write_spot(dir: &Path, spot: WindowSpot) -> Result<(), String> {
     let path = dir.join("core_public__.yaml");
     let text = std::fs::read_to_string(&path).map_err(|_| "The baseline's profile has no core_public__.yaml to set the window in: start a client with it once.".to_string())?;
     let text = crate::placeclients::yaml_window(&text, spot.fixed, spot.left, spot.top, spot.width.max(200), spot.height.max(150), crate::tuning::file_time_now());
-    std::fs::write(&path, text).map_err(|e| e.to_string())
+    crate::safefile::swap(&path, text).map_err(|e| e.to_string())
 }
 
 /// 28 Nov: the SeAT ids of the accounts in the group at their login screen (kept in SeAT now).

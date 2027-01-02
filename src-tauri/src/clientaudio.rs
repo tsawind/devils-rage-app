@@ -62,7 +62,7 @@ fn save_print(app: &AppHandle, print: &[f32]) {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string(print) {
-            let _ = std::fs::write(path, text);
+            let _ = crate::safefile::save(path, text);
         }
     }
 }

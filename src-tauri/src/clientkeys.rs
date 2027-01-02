@@ -20,8 +20,7 @@ pub struct ClientKey {
 
 pub fn load(app: &AppHandle) -> Vec<ClientKey> {
     crate::shared::app_config(app, FILE)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<Vec<ClientKey>>(&s).ok())
+        .and_then(crate::safefile::read_json::<Vec<ClientKey>>)
         .unwrap_or_default()
         .into_iter()
         .filter(|k| !k.key.trim().is_empty() && !k.client.trim().is_empty())
@@ -59,7 +58,7 @@ pub fn client_keys_set(app: AppHandle, keys: Vec<ClientKey>) -> Result<(), Strin
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(
+    crate::safefile::save(
         &path,
         serde_json::to_string_pretty(&keys).map_err(|e| e.to_string())?,
     )

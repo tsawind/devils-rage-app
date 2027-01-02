@@ -105,7 +105,7 @@ fn prefs_file() -> Option<PathBuf> {
 }
 
 pub fn prefs(_app: &AppHandle) -> Prefs {
-    let raw = prefs_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+    let raw = prefs_file().and_then(crate::safefile::read_json::<serde_json::Value>).unwrap_or_default();
     Prefs::from_json(&raw)
 }
 

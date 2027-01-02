@@ -609,7 +609,7 @@ fn write_window(profile: &str, fixed: bool, spot: Spot) -> Result<String, String
     let snap = crate::snapshots::auto_snapshot(profile, "before Place clients set its window")?;
     let (w, h) = eve_size(spot, fixed);
     let text = yaml_window(&text, fixed, spot.x, spot.y, w, h, crate::tuning::file_time_now());
-    std::fs::write(&path, text).map_err(|e| format!("couldn't write settings_{profile}: {e}"))?;
+    crate::safefile::swap(&path, text).map_err(|e| format!("couldn't write settings_{profile}: {e}"))?;
     let (w, h) = eve_size(spot, fixed);
     log::info!("Place clients: settings_{profile} set to {} {w}x{h} (snapshot {snap})", if fixed { "Fixed Window" } else { "Window mode" });
     Ok(snap)

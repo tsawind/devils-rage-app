@@ -210,11 +210,7 @@ pub fn write_parts(path: &Path, parts_now: &[(&'static Part, Taken)]) -> Result<
             return Err(format!("{} didn't read back the same: not written", part.label));
         }
     }
-    let tmp = path.with_extension("dr-new");
-    std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    crate::safefile::swap(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -283,7 +279,7 @@ pub async fn same_write(from: Source, clients: Vec<Client>, parts_ids: Vec<Strin
         undo.profiles.push((p.clone(), crate::snapshots::auto_snapshot(p, "Before Same setup")?));
     }
     if let Some(f) = undo_file() {
-        let _ = std::fs::write(f, serde_json::to_string(&undo).unwrap_or_default());
+        let _ = crate::safefile::save(f, serde_json::to_string(&undo).unwrap_or_default());
     }
     for (i, (path, mine)) in jobs.iter().enumerate() {
         if let Err(why) = write_parts(path, mine) {
@@ -312,7 +308,7 @@ fn put_back(path: &Path, snapshots: &[(String, String)]) {
 /// The last time something was written, if it can still be taken back.
 #[tauri::command]
 pub fn same_undo_look() -> Option<Json> {
-    let undo: Undo = undo_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok())?;
+    let undo: Undo = undo_file().and_then(crate::safefile::read_json)?;
     let root = crate::profiles::root().ok()?;
     let there = undo.profiles.iter().all(|(p, id)| root.join(crate::snapshots::SNAPSHOTS).join(p).join(id).is_dir());
     there.then(|| json!({ "at": undo.at, "what": undo.what, "profiles": undo.profiles.iter().map(|(p, _)| p).collect::<Vec<_>>() }))
@@ -320,7 +316,7 @@ pub fn same_undo_look() -> Option<Json> {
 
 #[tauri::command]
 pub async fn same_undo() -> Result<String, String> {
-    let undo: Undo = undo_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).ok_or("There's nothing to take back.")?;
+    let undo: Undo = undo_file().and_then(crate::safefile::read_json).ok_or("There's nothing to take back.")?;
     for (p, _) in &undo.profiles {
         crate::simulator::require_closed(p)?;
     }

@@ -56,7 +56,7 @@ fn path(app: &AppHandle) -> Option<std::path::PathBuf> {
 fn with<T>(app: &AppHandle, f: impl FnOnce(&mut ClientLayout) -> T) -> T {
     let mut guard = LAYOUT.lock().unwrap();
     if guard.is_none() {
-        *guard = Some(path(app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default());
+        *guard = Some(path(app).and_then(crate::safefile::read_json).unwrap_or_default());
     }
     f(guard.as_mut().expect("loaded"))
 }
@@ -67,7 +67,7 @@ fn save(app: &AppHandle) {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(p, text);
+        let _ = crate::safefile::save(p, text);
     }
 }
 

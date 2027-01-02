@@ -138,15 +138,14 @@ fn path(app: &AppHandle) -> Option<std::path::PathBuf> {
 /// bad edit can never stop the app from starting.
 pub fn load(app: &AppHandle) -> Settings {
     path(app)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(crate::safefile::read_json)
         .unwrap_or_default()
 }
 
 /// Deletes the settings file (Settings → Reset the app).
 pub fn delete(app: &AppHandle) {
     if let Some(p) = path(app) {
-        let _ = std::fs::remove_file(p);
+        crate::safefile::forget(p);
     }
 }
 
@@ -156,5 +155,5 @@ pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    std::fs::write(p, text).map_err(|e| e.to_string())
+    crate::safefile::save(p, text).map_err(|e| e.to_string())
 }

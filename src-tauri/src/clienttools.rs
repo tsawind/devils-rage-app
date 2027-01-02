@@ -551,7 +551,7 @@ mod spot {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(file, serde_json::to_string(&spot).unwrap_or_default());
+        let _ = crate::safefile::save(file, serde_json::to_string(&spot).unwrap_or_default());
     }
 
     #[cfg(test)]

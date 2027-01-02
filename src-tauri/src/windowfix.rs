@@ -288,7 +288,7 @@ pub fn run(_app: AppHandle, clients: Vec<(String, isize, Spot)>, to_fixed: bool,
             }
             let key = if to_fixed { "FixedWindowSettings" } else { "WindowedSettings" };
             let changed = set_block_size(&set_window_mode(&text, if to_fixed { 2 } else { 1 }, stamp), key, width, height, stamp);
-            if let Err(err) = std::fs::write(&file, changed) {
+            if let Err(err) = crate::safefile::swap(&file, changed) {
                 tell(&app, &title, format!("Couldn't write the profile file ({err}); nothing was changed."), MessageDialogKind::Error);
                 return;
             }
@@ -362,7 +362,7 @@ fn watch_queue() {
                 let backup = file.with_file_name(format!("core_public__.yaml.before-fixed-size-{}", chrono_like_now()));
                 std::fs::write(&backup, &text).map_err(|e| e.to_string())?;
                 let changed = set_block_size(&text, "FixedWindowSettings", width, height, crate::tuning::file_time_now());
-                std::fs::write(&file, changed).map_err(|e| e.to_string())
+                crate::safefile::swap(&file, changed).map_err(|e| e.to_string())
             });
             log::info!("EVE's Fixed Window size for settings_{profile}: {}", if result.is_ok() { "written" } else { "failed" });
             let (title, text, kind) = match result {
@@ -468,7 +468,7 @@ fn sweep_fullscreen() {
             log::warn!("settings_{profile} is in Fullscreen; couldn't back it up, left as it is");
             continue;
         }
-        match std::fs::write(&file, changed) {
+        match crate::safefile::swap(&file, changed) {
             Ok(()) => log::info!("settings_{profile} was in EVE's Fullscreen: now a Fixed Window of its full-screen size"),
             Err(e) => log::warn!("settings_{profile} is in Fullscreen; couldn't change it: {e}"),
         }

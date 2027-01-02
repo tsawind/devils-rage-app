@@ -75,7 +75,7 @@ fn kept() -> Kept {
     KEPT.lock()
         .unwrap()
         .get_or_insert_with(|| {
-            let mut k: Kept = file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let mut k: Kept = file().and_then(crate::safefile::read_json).unwrap_or_default();
             if unhex::<16>(&k.id).is_none() {
                 k.id = hex(&wire::random::<16>());
             }
@@ -88,11 +88,7 @@ fn keep(change: impl FnOnce(&mut Kept)) -> Result<(), String> {
     let mut now = kept();
     change(&mut now);
     let file = file().ok_or("no settings folder")?;
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&now).unwrap_or_default()).and_then(|()| std::fs::rename(&tmp, &file)).map_err(|e| format!("couldn't save it: {e}"))?;
+    crate::safefile::save(&file, serde_json::to_string_pretty(&now).unwrap_or_default()).map_err(|e| format!("couldn't save it: {e}"))?;
     *KEPT.lock().unwrap() = Some(now);
     Ok(())
 }
@@ -964,7 +960,7 @@ mod spot {
     }
 
     fn load() -> Spots {
-        file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        file().and_then(crate::safefile::read_json).unwrap_or_default()
     }
 
     pub fn put(window: &WebviewWindow, client: &str) {
@@ -986,7 +982,7 @@ mod spot {
         let (Ok(at), Ok(size), Some(file)) = (window.outer_position(), window.inner_size(), file()) else { return };
         let mut all = load();
         all.insert(client.to_string(), [at.x, at.y, size.width as i32, size.height as i32]);
-        let _ = std::fs::write(file, serde_json::to_string(&all).unwrap_or_default());
+        let _ = crate::safefile::save(file, serde_json::to_string(&all).unwrap_or_default());
     }
 }
 

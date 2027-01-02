@@ -235,7 +235,7 @@ static SETTINGS: Mutex<Option<Power>> = Mutex::new(None);
 
 fn load(app: &AppHandle) -> Power {
     let mut s = SETTINGS.lock().unwrap();
-    s.get_or_insert_with(|| crate::shared::app_config(app, FILE).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()).clone()
+    s.get_or_insert_with(|| crate::shared::app_config(app, FILE).and_then(crate::safefile::read_json).unwrap_or_default()).clone()
 }
 
 #[tauri::command]
@@ -258,7 +258,7 @@ pub fn client_power_set(app: AppHandle, power: Power) -> Result<(), String> {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        std::fs::write(path, serde_json::to_string_pretty(&power).unwrap_or_default()).map_err(|e| e.to_string())?;
+        crate::safefile::save(path, serde_json::to_string_pretty(&power).unwrap_or_default()).map_err(|e| e.to_string())?;
     }
     *SETTINGS.lock().unwrap() = Some(power.clone());
     log::info!(
@@ -384,7 +384,7 @@ fn results_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 
 #[tauri::command]
 pub fn client_power_results(app: AppHandle) -> Vec<TestResult> {
-    results_path(&app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    results_path(&app).and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 /// Write down how the sound was with what's being tried now.
@@ -439,7 +439,7 @@ pub fn client_power_note(app: AppHandle, sound: String, note: Option<String>) ->
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(path, serde_json::to_string_pretty(&all).unwrap_or_default()).map_err(|e| e.to_string())?;
+    crate::safefile::save(path, serde_json::to_string_pretty(&all).unwrap_or_default()).map_err(|e| e.to_string())?;
     Ok(all)
 }
 

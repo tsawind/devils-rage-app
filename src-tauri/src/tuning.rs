@@ -461,7 +461,7 @@ pub fn apply_to(
             }
         }
         if changed > 0 {
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::safefile::swap(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     if !prefs.is_empty() {
@@ -481,7 +481,7 @@ pub fn apply_to(
             }
         }
         if any {
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::safefile::swap(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     Ok(changed)

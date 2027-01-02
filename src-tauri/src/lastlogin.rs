@@ -20,8 +20,7 @@ fn with<R>(f: impl FnOnce(&mut HashMap<u64, (String, u64)>) -> R) -> R {
     let mut last = LAST.lock().unwrap();
     let map = last.get_or_insert_with(|| {
         crate::shared::app_config_plain(FILE)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(crate::safefile::read_json)
             .unwrap_or_default()
     });
     f(map)
@@ -38,7 +37,7 @@ fn note(account: u64, character: &str, now: u64) -> bool {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = std::fs::write(path, text);
+            let _ = crate::safefile::save(path, text);
         }
         true
     })

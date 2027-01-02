@@ -169,7 +169,7 @@ struct Labels {
 }
 
 fn load_labels(app: &AppHandle) -> Labels {
-    labels_path(app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    labels_path(app).and_then(crate::safefile::read_json).unwrap_or_default()
 }
 
 fn modified_ms(path: &Path) -> u64 {
@@ -345,7 +345,7 @@ pub fn profiles_label(app: AppHandle, profile: String, label: String) -> Result<
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(path, serde_json::to_string_pretty(&labels).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    crate::safefile::save(path, serde_json::to_string_pretty(&labels).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
 // ---- Backup / restore ---------------------------------------------------------------------------

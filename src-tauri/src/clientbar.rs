@@ -148,7 +148,7 @@ fn path(app: &AppHandle) -> Option<std::path::PathBuf> {
 fn settings(app: &AppHandle) -> BarSettings {
     let mut guard = SETTINGS.lock().unwrap();
     if guard.is_none() {
-        *guard = Some(path(app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<BarSettings>(&t).ok()).map(BarSettings::upgrade).unwrap_or_default());
+        *guard = Some(path(app).and_then(crate::safefile::read_json::<BarSettings>).map(BarSettings::upgrade).unwrap_or_default());
     }
     guard.clone().unwrap_or_default()
 }
@@ -160,7 +160,7 @@ fn change(app: &AppHandle, f: impl FnOnce(&mut BarSettings)) {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(p, serde_json::to_string_pretty(&now).unwrap_or_default());
+        let _ = crate::safefile::save(p, serde_json::to_string_pretty(&now).unwrap_or_default());
     }
     *SETTINGS.lock().unwrap() = Some(now);
 }
@@ -1559,7 +1559,7 @@ fn cam_prefs_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 
 #[tauri::command]
 pub fn clientbar_cam_prefs(app: AppHandle) -> serde_json::Value {
-    cam_prefs_path(&app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({ "mode": "intel", "fps": { "intel": 2, "gameplay": 30 } }))
+    cam_prefs_path(&app).and_then(crate::safefile::read_json).unwrap_or_else(|| serde_json::json!({ "mode": "intel", "fps": { "intel": 2, "gameplay": 30 } }))
 }
 
 #[tauri::command]
@@ -1568,7 +1568,7 @@ pub fn clientbar_cam_prefs_set(app: AppHandle, prefs: serde_json::Value) -> Resu
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(path, serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    crate::safefile::save(path, serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
 /// Clients streaming to the mapper's cameras, started from a native bar.
@@ -3383,7 +3383,7 @@ fn save_bare(app: &AppHandle) {
     }
     if let Some(file) = bare_file(app) {
         if let Ok(text) = serde_json::to_string(&now) {
-            let _ = std::fs::write(file, text);
+            let _ = crate::safefile::save(file, text);
         }
     }
     *saved = Some(now);
@@ -3505,7 +3505,7 @@ pub fn start_frame_guard() {
                 continue;
             }
             done = true;
-            let Some(list) = crate::shared::peepshow_local("frameless-clients.json").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Vec<(isize, u32, u32)>>(&t).ok()) else { continue };
+            let Some(list) = crate::shared::peepshow_local("frameless-clients.json").and_then(crate::safefile::read_json::<Vec<(isize, u32, u32)>>) else { continue };
             let open: HashSet<isize> = crate::clipboard::open_eve_windows().into_iter().map(|(_, h)| h).collect();
             let back = list.iter().filter(|(h, bits, ex_bits)| open.contains(h) && !win::captioned(*h) && win::frame_back(*h, *bits, *ex_bits)).count();
             if back > 0 {

@@ -199,7 +199,7 @@ fn seen_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
 
 fn with_seen<T>(app: &tauri::AppHandle, f: impl FnOnce(&mut BTreeMap<String, u64>) -> T) -> T {
     let mut guard = SEEN.lock().unwrap();
-    let seen = guard.get_or_insert_with(|| seen_file(app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default());
+    let seen = guard.get_or_insert_with(|| seen_file(app).and_then(crate::safefile::read_json).unwrap_or_default());
     f(seen)
 }
 
@@ -221,7 +221,7 @@ pub fn note_running(app: &tauri::AppHandle) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = std::fs::write(path, text);
+            let _ = crate::safefile::save(path, text);
         }
         // A character just told us its EVE account: login screens of that account get its number.
         crate::launch::load_account_logins(app);
@@ -268,7 +268,7 @@ fn info_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
 
 fn with_info<T>(app: &tauri::AppHandle, f: impl FnOnce(&mut InfoStore) -> T) -> T {
     let mut guard = INFO_STORE.lock().unwrap();
-    let store = guard.get_or_insert_with(|| info_file(app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default());
+    let store = guard.get_or_insert_with(|| info_file(app).and_then(crate::safefile::read_json).unwrap_or_default());
     f(store)
 }
 
@@ -278,7 +278,7 @@ fn save_info(app: &tauri::AppHandle) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, text);
+        let _ = crate::safefile::save(path, text);
     }
 }
 

@@ -56,7 +56,7 @@ fn key(name: &str) -> String {
 
 /// Rebuild what's public from SeAT's copy (seat-groups.json) and the mapper's list.
 pub fn load(app: &AppHandle) {
-    let saved: Saved = file(app).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let saved: Saved = file(app).and_then(crate::safefile::read_json).unwrap_or_default();
     let seat = crate::launch::load_seat(app);
     let mut known = Known::default();
     for character in seat.accounts.iter().flat_map(|a| a.characters.iter()) {
@@ -83,7 +83,7 @@ fn save(app: &AppHandle, saved: &Saved) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, text);
+        let _ = crate::safefile::save(path, text);
     }
 }
 

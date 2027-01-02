@@ -35,6 +35,7 @@ mod nativewatch;
 // 7 Dec: Your accounts kept on this PC (Peepshow's folder), the master both programs change.
 mod youraccounts;
 // 7 Dec: one save file of everything, to carry to another PC.
+mod safefile;
 mod savefile;
 // 7 Dec: the Devils app's own key for SeAT and what it does with it.
 mod seatapi;
